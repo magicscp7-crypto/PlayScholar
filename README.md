@@ -1,7 +1,8 @@
 # PlayScholar
 
-**边玩边学 · 开源桌面悬浮刷题、新技能习得与 FSRS 记忆伴学工具**  
-**Learn While Playing · Open-Source Floating Study Overlay, Skill-Learning & FSRS Companion**
+**边玩边学 · 开源桌面悬浮刷题、新技能习得与 FSRS 记忆伴学工具**
+
+**简体中文** | [English](./README_EN.md)
 
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-indigo.svg)](./LICENSE)
 [![Tauri v2](https://img.shields.io/badge/Tauri-v2-24C8DB.svg)](https://tauri.app/)
