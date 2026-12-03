@@ -112,3 +112,5 @@ PlayScholar 仅使用标准 Windows 外部置顶透明窗口（`WS_EX_NOACTIVATE
 
 ## License
 MIT
+
+> Community link to [LINUX DO](https://linux.do/).
