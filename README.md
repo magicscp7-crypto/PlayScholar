@@ -1,38 +1,72 @@
 # PlayScholar
 
-**边玩边学 · 开源桌面悬浮刷题与 FSRS 记忆工具**  
-**Learn While Playing · Open-Source Floating Study Overlay & FSRS Companion**
+**边玩边学 · 开源桌面悬浮刷题、新技能习得与 FSRS 记忆伴学工具**  
+**Learn While Playing · Open-Source Floating Study Overlay, Skill-Learning & FSRS Companion**
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-indigo.svg)](#license)
 [![Tauri v2](https://img.shields.io/badge/Tauri-v2-24C8DB.svg)](https://tauri.app/)
 [![Windows](https://img.shields.io/badge/Platform-Windows%2010%2F11-0078D6.svg)](#)
+[![GitHub Release](https://img.shields.io/github/v/release/magicscp7-crypto/PlayScholar?color=emerald)](https://github.com/magicscp7-crypto/PlayScholar/releases)
 
-PlayScholar 将大学课件的 **100% 高分考点覆盖** 与 PC 游戏的 **碎片时间**（匹配排队、对手思考、动画演出、修机/观战）无缝结合，基于 **Tauri v2 + React + TypeScript + `ts-fsrs`** 构建，安装包轻量、零 Python 重型依赖，**严禁任何 DLL 注入、内存读取或图形层 Hook**，反作弊 100% 安全。
+PlayScholar 将**系统化学习（从零入门一门新技能、考证面试、外语积累、专业书精读、大学课件冲刺）**与 PC 游戏的**碎片时间**（匹配排队、对手思考、动画演出、修机/观战、单机刷图）无缝结合。
+
+基于 **Tauri v2 + React + TypeScript + `ts-fsrs`** 构建，安装包轻量、零 Python 重型依赖，**严禁任何 DLL 注入、内存读取或图形层 Hook**，反作弊 100% 安全。
 
 > 完整架构设计与分阶段路线图请参阅 [DESIGN.md](./DESIGN.md)。
 
 ---
 
-## 核心特性 / Key Features
+## 演示预览 / Preview
 
-- **100% 考点覆盖制卡流水线（零 Python 依赖）**
-  - 本地 `pdf.js` 逐页提取文本与原页渲染图，普通文字页走低成本文本 LLM，公式/图表/扫描页自动按需走视觉模型。
-  - 两阶段确认 + 断点续传：先生成「逐页覆盖热力表」标出 0 考点异常页并支持一键视觉重扫，再批量生成双轨卡片。
-- **双轨学习与 FSRS 科学调度**
-  - 同一考点同时生成「概念挖空卡」与「4选1 选择题」，基于 `ts-fsrs` 独立调度并启用姊妹卡避让（Sibling Burying），支持考前倒计时冲刺模式。
-  - 选择题采用**单键极速流**：按 `1-4` 直接判分（答错记 `Again` 并加入赛后复盘；答对记 `Good` 并支持停留期一键覆写 `Hard/Easy`）。
-- **跨游戏无感悬浮与防误触（Game Profiles）**
-  - Windows 原生外部置顶透明窗（`WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW`），永不抢占游戏焦点。
-  - 默认「全穿透锁」杜绝鼠标误触，按住 `Alt` 临时解锁；回合制预设支持 250ms 延时悬停唤醒。
-  - 内置 3 套通用原型预设（回合制胶囊 / 实时动作顶部防遮挡横条 / 通用桌面伴学），支持前台 `.exe` 自动无感切换与 **Panic Key 一键隐身 + 静音**。
-- **语音磨耳朵模式（TTS Audio Loop）**
-  - Rust 原生 Edge-TTS（免费免 Key、中英混读自然、预缓存零延迟）+ Windows 系统语音离线兜底，支持 `读题 → 默答停顿 → 报答案解析 → 自动切题`。
-- **零门槛体验（BYOK + 内置体验卡组）**
-  - 首次打开自带中英双语体验卡组，无需配置 API Key 即可立即试用悬浮窗与 FSRS 调度。
+> 💡 提示：录制好实机演示 GIF / 截图后，放入 `docs/assets/` 并替换下方占位图即可。
+>
+> - 游戏内悬浮窗实机演示 GIF（无边框窗口置顶 + 穿透防误触 + `1-4` 极速答题 + Panic Key 一键隐身）
+> - 主界面 / 动态掌握度矩阵 / PDF 逐页覆盖热力表截图
 
 ---
 
-## 快速开始 / Development
+## 下载与零门槛体验 / Download & Quick Start
+
+1. 前往 **[GitHub Releases](https://github.com/magicscp7-crypto/PlayScholar/releases)** 下载最新的 Windows 安装包（`.exe` / `.msi`）。
+2. 双击安装并启动（开源未签名包如弹出 SmartScreen 提示，见下方[安全声明](#反作弊与安全声明--anti-cheat-safety--windows-smartscreen)）。
+3. **开箱即用**：首次启动自带中英双语体验卡组，**无需配置 API Key** 即可立即体验悬浮窗、FSRS 调度与 Edge-TTS 语音磨耳朵。
+4. **BYOK（自带 Key）**：如需 AI 制卡或动态变式出题，可在设置页填入任意 **OpenAI 兼容接口（支持自定义 Base URL，兼容 DeepSeek、通义千问、OpenAI 及各类中转站/公益站）**。
+
+---
+
+## 适用场景：不止于大学课件 / Use Cases
+
+PlayScholar 不仅适合大学期末/期中课件突击，理论上可以帮你**从零开始系统学习任意一门新技能或知识领域**：
+
+- **从零学习新技能 / 技术栈**：搭配内置 **MCP Server (`playscholar-mcp`)** 接入 Claude Desktop / Cursor 等 AI Agent，直接按学习路径从零生成概念卡、场景选择题与实操辨析卡，或者导入技术文档 / Markdown 笔记。
+- **外语与跨语言学习**：支持多语种学习模式、双语揭示顺序控制与 Edge-TTS 自然中英/多语混读，在游戏间隙磨耳朵背单词与表达。
+- **考证、面试与专业书籍**：导入教材 PDF / 题库 Markdown / 现有 Anki 卡组（`.apkg`），通过 FSRS 科学复习 + 动态多维出题检验真实理解。
+- **大学课程高分复习**：课件 PDF/PPTX/DOCX 逐页解析 + 覆盖热力表审计，确保重要考点零遗漏，考前支持倒计时冲刺与模拟考。
+
+---
+
+## 核心特性 / Key Features
+
+- **多源导入与零 Python 依赖制卡流水线**
+  - **文档解析**：本地 `pdf.js` / `jszip` 直接解析 **PDF / PPTX / DOCX**，普通文字页走低成本文本 LLM，公式/图表/扫描页自动按需走视觉模型。
+  - **两阶段审计 + 断点续传**：先生成「逐页覆盖热力表」标出 0 考点异常页并支持一键视觉重扫，再批量生成双轨卡片。
+  - **生态互通**：支持 **Anki (`.apkg`)、Markdown、CSV/TSV、JSON** 导入导出，以及完整数据库一键备份/恢复。
+  - **AI Agent MCP 联动**：内置 `playscholar-mcp` 服务，可让 AI 助手直接向你的本地题库规划大纲并写入高质量卡片，实现「从零学新技能」自动化制卡。
+- **双轨卡片、FSRS 调度与动态多维检验**
+  - 同一知识点同时支持「概念挖空卡」与「4 选 1 选择题」，基于 `ts-fsrs` 独立调度并启用姊妹卡避让（Sibling Burying），支持考前倒计时冲刺模式。
+  - **动态变式出题与掌握度矩阵**：针对知识点按多维度视角动态生成新题，追踪 `未见过 / 薄弱 / 成长中 / 已验证 / 已掌握` 状态，避免只会背固定题面。
+  - **单键极速流 + 赛后复盘 + 模拟考**：游戏中按 `1-4` 直接判分（答错记 `Again` 并自动进入赛后错题复盘；答对记 `Good` 并支持停留期一键覆写 `Hard/Easy`）。
+- **跨游戏无感悬浮与多外设防误触（Game Profiles）**
+  - Windows 原生外部置顶透明窗（`WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW`），永不抢占游戏焦点。
+  - 默认「全穿透锁」杜绝鼠标误触，按住 `Alt` 临时解锁；回合制预设支持 250ms 延时悬停唤醒。
+  - 内置 3 套通用原型预设（回合制胶囊 / 实时动作顶部防遮挡横条 / 通用桌面伴学），支持前台 `.exe` 自动无感切换与 **Panic Key 一键隐身 + 静音**。
+  - 支持全局快捷键、Raw Input 鼠标侧键、XInput 手柄操控，以及**单机模拟器定时自动暂停答题模式**（含实时前台进程与倒计时诊断）。
+- **语音磨耳朵模式（TTS Audio Loop）**
+  - Rust 原生 Edge-TTS（免费免 Key、中英混读自然、预缓存零延迟）+ 自定义 TTS 接口 / 音色参考文件 + Windows 系统语音离线兜底，支持 `读题 → 默答停顿 → 报答案解析 → 自动切题`。
+
+---
+
+## 本地开发与源码构建 / Development
 
 ### 环境要求 / Prerequisites
 - **Node.js** >= 20 & **pnpm** >= 9
@@ -54,6 +88,7 @@ pnpm tauri build
 ---
 
 ## 反作弊与安全声明 / Anti-Cheat Safety & Windows SmartScreen
+
 PlayScholar 仅使用标准 Windows 外部置顶透明窗口（`WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW`）、只读前台窗口进程名查询（`PROCESS_QUERY_LIMITED_INFORMATION`）、以及按需启用的全局快捷键 / Raw Input 鼠标侧键与只读 XInput 手柄状态，**绝不进行任何 DLL 注入、进程内存读取、驱动加载或 DirectX/Vulkan Hook**。对于联网竞技游戏，系统强制处于「网游严格模式（`online_strict`）」并硬性拦截任何模拟按键输入。
 
 - **显示模式建议**：游戏内请将显示模式设为 **「无边框窗口化（Borderless Windowed）」** 以获得最佳置顶体验。
