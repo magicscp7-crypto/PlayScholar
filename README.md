@@ -18,10 +18,25 @@ PlayScholar 将**系统化学习（从零入门一门新技能、考证面试、
 
 ## 演示预览 / Preview
 
-> 💡 提示：录制好实机演示 GIF / 截图后，放入 `docs/assets/` 并替换下方占位图即可。
->
-> - 游戏内悬浮窗实机演示 GIF（无边框窗口置顶 + 穿透防误触 + `1-4` 极速答题 + Panic Key 一键隐身）
-> - 主界面 / 动态掌握度矩阵 / PDF 逐页覆盖热力表截图
+### 1. 悬浮窗 `1-4` 单键极速刷题 & 挖空翻面（GIF）
+<p align="center">
+  <img src="./docs/assets/demo-overlay-quiz.gif" alt="PlayScholar Floating Overlay Quiz Demo" width="520" />
+</p>
+
+### 2. 主界面完整导览（FSRS 总览 / 多卡组 / 动态考官掌握图谱 / 游戏预设）
+<p align="center">
+  <img src="./docs/assets/demo-app-tour.gif" alt="PlayScholar Main App Tour" width="880" />
+</p>
+
+### 3. 核心页面高清截图
+
+| 学习总览 & FSRS 记忆调度 | 课件与多技能卡组管理 |
+| :---: | :---: |
+| ![学习总览](./docs/assets/overview.png) | ![课件与卡组](./docs/assets/decks.png) |
+
+| 动态考官 & 知识掌握图谱 | 游戏预设 & 键鼠手柄自定义 |
+| :---: | :---: |
+| ![动态考官掌握图谱](./docs/assets/dynamic-mastery.png) | ![游戏预设](./docs/assets/profiles.png) |
 
 ---
 
