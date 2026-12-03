@@ -24,6 +24,7 @@ import {
 } from "../../shared/gamepad/presets";
 import {
   DEFAULT_GAMEPAD_BINDINGS,
+  getForegroundExe,
   loadOverlayThemeId,
   OVERLAY_THEME_PRESETS,
   saveOverlayThemeId,
@@ -299,6 +300,31 @@ export function ProfilesPage({
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [lastRawMouse, setLastRawMouse] = useState<string | null>(null);
   const [lastGamepad, setLastGamepad] = useState<string | null>(null);
+  const [liveFgExe, setLiveFgExe] = useState<string | null>(overlay.lastDetectedExe ?? null);
+  const [lastExternalExe, setLastExternalExe] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!draft || draft.safetyTier !== "offline_emulator") return;
+    let cancelled = false;
+    const poll = () => {
+      void getForegroundExe()
+        .then((exe) => {
+          if (cancelled || !exe) return;
+          setLiveFgExe(exe);
+          const lower = exe.toLowerCase();
+          if (lower !== "playscholar.exe" && lower !== "explorer.exe") {
+            setLastExternalExe(exe);
+          }
+        })
+        .catch(() => {});
+    };
+    poll();
+    const id = window.setInterval(poll, 800);
+    return () => {
+      cancelled = true;
+      window.clearInterval(id);
+    };
+  }, [draft?.safetyTier]);
 
   useEffect(() => {
     let cancelled = false;
@@ -1156,6 +1182,132 @@ export function ProfilesPage({
                       </div>
                     </div>
                   )}
+
+                  {/* Live Auto-Pause Diagnostics Strip */}
+                  {(() => {
+                    const isProfileActive = overlay.activeProfileId === draft.id;
+                    const fgExe = liveFgExe || overlay.lastDetectedExe || null;
+                    const fgMatched = Boolean(
+                      fgExe &&
+                        draft.processNames.some(
+                          (p) => p.trim().toLowerCase() === fgExe.trim().toLowerCase(),
+                        ),
+                    );
+                    const intervalUnsaved =
+                      isProfileActive &&
+                      draft.autoPauseIntervalSec !== overlay.autoPauseIntervalSec;
+                    const canQuickAddExternal = Boolean(
+                      lastExternalExe &&
+                        !draft.processNames.some(
+                          (p) =>
+                            p.trim().toLowerCase() === lastExternalExe.trim().toLowerCase(),
+                        ),
+                    );
+                    const countdownText =
+                      overlay.autoPauseCountdownSec !== null
+                        ? `${Math.floor(overlay.autoPauseCountdownSec / 60)}:${String(
+                            overlay.autoPauseCountdownSec % 60,
+                          ).padStart(2, "0")}`
+                        : null;
+
+                    return (
+                      <div className="space-y-1.5 rounded-md border border-zinc-800/90 bg-zinc-950/75 px-2.5 py-2 text-[10.5px]">
+                        <div className="flex flex-wrap items-center justify-between gap-1.5">
+                          <div className="flex items-center gap-1.5 text-zinc-400">
+                            <span>{isZh ? "前台进程:" : "Foreground:"}</span>
+                            <span className="font-mono text-zinc-100">
+                              {fgExe ?? (isZh ? "检测中..." : "Detecting...")}
+                            </span>
+                            <span
+                              className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${
+                                fgMatched
+                                  ? "bg-emerald-500/20 text-emerald-300"
+                                  : "bg-zinc-800 text-zinc-400"
+                              }`}
+                            >
+                              {fgMatched
+                                ? isZh
+                                  ? "已命中"
+                                  : "Matched"
+                                : isZh
+                                  ? "未命中"
+                                  : "Not matched"}
+                            </span>
+                          </div>
+                          {canQuickAddExternal && lastExternalExe && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                addProcessName(lastExternalExe);
+                                flashMessage(
+                                  isZh
+                                    ? `已将 ${lastExternalExe} 加入关联进程，点击保存生效`
+                                    : `Added ${lastExternalExe}, click Save to apply`,
+                                );
+                              }}
+                              className="rounded border border-indigo-500/40 bg-indigo-500/15 px-1.5 py-0.5 font-mono text-[10px] text-indigo-200 hover:bg-indigo-500/25"
+                              title={
+                                isZh
+                                  ? "把最近切换过的外部程序加入此预设的进程列表"
+                                  : "Add last active external process to this profile"
+                              }
+                            >
+                              + {lastExternalExe}
+                            </button>
+                          )}
+                        </div>
+
+                        <div className="flex flex-wrap items-center justify-between gap-1.5 border-t border-zinc-800/70 pt-1.5">
+                          <span className="text-zinc-400">
+                            {isZh ? "倒计时状态:" : "Timer Status:"}
+                          </span>
+                          {!isProfileActive ? (
+                            <span className="text-amber-300">
+                              {isZh
+                                ? "此预设未激活（请点右下角激活）"
+                                : "Profile not active"}
+                            </span>
+                          ) : intervalUnsaved ? (
+                            <span className="text-amber-300">
+                              {isZh
+                                ? "间隔已修改，请先点击保存生效"
+                                : "Unsaved interval change"}
+                            </span>
+                          ) : overlay.autoPauseIntervalSec <= 0 ? (
+                            <span className="text-zinc-500">
+                              {isZh ? "已关闭（间隔为 0）" : "Off (interval = 0)"}
+                            </span>
+                          ) : overlay.gamepadStudyMode &&
+                            overlay.autoPauseRemainingCards > 0 ? (
+                            <span className="rounded bg-amber-500/20 px-1.5 py-0.5 font-medium text-amber-200">
+                              {isZh
+                                ? `定时答题中 · 剩 ${overlay.autoPauseRemainingCards} 题`
+                                : `Paused · ${overlay.autoPauseRemainingCards} left`}
+                            </span>
+                          ) : countdownText ? (
+                            <span className="flex items-center gap-1.5 font-mono text-sky-300">
+                              <span>⏱ {countdownText}</span>
+                              <span className="font-sans text-[10px] text-zinc-400">
+                                {fgMatched
+                                  ? isZh
+                                    ? "(计时中)"
+                                    : "(running)"
+                                  : isZh
+                                    ? "(已暂挂，切回模拟器继续)"
+                                    : "(paused until emulator focused)"}
+                              </span>
+                            </span>
+                          ) : (
+                            <span className="text-zinc-400">
+                              {isZh
+                                ? `等待模拟器切至前台（目标 ${overlay.autoPauseIntervalSec}s）`
+                                : `Waiting for emulator focus (${overlay.autoPauseIntervalSec}s)`}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })()}
                 </div>
 
                 <div className="flex items-center justify-between gap-2 border-t border-amber-500/15 pt-2 text-[11px] text-zinc-400">
