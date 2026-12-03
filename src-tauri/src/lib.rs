@@ -1,0 +1,312 @@
+mod ai_proxy;
+pub mod db;
+mod hotkeys;
+mod monitor;
+mod overlay;
+mod parser;
+mod platform;
+mod tts;
+
+use std::sync::{mpsc, Mutex};
+use std::time::Duration;
+use tauri::{
+    menu::{Menu, MenuItem},
+    tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
+    Manager, WindowEvent,
+};
+
+use db::{
+    backup::{export_full_backup_base64, import_apkg_deck, import_full_backup_base64},
+    batch_delete_cards, batch_move_cards, create_deck, delete_card, delete_deck,
+    documents::{
+        append_missing_knowledge_points, create_document_with_pages, delete_document,
+        get_ai_settings, get_deck_exam_context, get_page_image_data_url, list_document_pages,
+        list_documents, list_knowledge_points, reassign_document_deck, save_ai_settings,
+        save_chunk_audit_result, save_deck_exam_context, set_kp_importance,
+        toggle_knowledge_point_status, update_kp_priorities,
+    },
+    dynamic::{
+        clear_buffered_questions, discard_buffered_question, enqueue_buffered_questions,
+        get_dynamic_stats_summary, list_buffered_questions, list_dynamic_attempts,
+        list_knowledge_units, reset_dynamic_mastery, submit_dynamic_attempt,
+        toggle_kp_mastery_suspended,
+    },
+    get_study_analytics, get_study_progress, get_today_stats, import_cards_batch, list_cards,
+    list_decks,
+    profiles::{
+        delete_game_profile, list_game_profiles, reset_builtin_profile, save_overlay_geometry,
+        upsert_game_profile,
+    },
+    rename_deck, reset_study_progress, set_card_importance, submit_card_review, toggle_card_flag,
+    toggle_card_suspended, update_deck_exam, upsert_card, DbState,
+};
+use overlay::{
+    get_autostart_enabled, get_foreground_exe, get_overlay_state, notify_card_reviewed,
+    reset_overlay_position, set_auto_switch_enabled, set_autostart_enabled, set_gamepad_bindings,
+    set_gamepad_chord, set_gamepad_enabled, set_gamepad_study_mode, set_mouse_side_mode,
+    set_overlay_click_through, set_overlay_profile, set_overlay_visible,
+    set_wheel_mode_enabled, trigger_panic_mode, OverlayRuntimeState, OverlayStore,
+};
+
+#[tauri::command]
+fn get_mcp_binary_path() -> String {
+    let binary_name = if cfg!(windows) {
+        "playscholar-mcp.exe"
+    } else {
+        "playscholar-mcp"
+    };
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            return dir.join(binary_name).to_string_lossy().replace('\\', "/");
+        }
+    }
+    binary_name.to_string()
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tauri::Builder::default()
+        .plugin(
+            tauri_plugin_log::Builder::new()
+                .level(log::LevelFilter::Info)
+                .build(),
+        )
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            if let Some(main_win) = app.get_webview_window("main") {
+                let _ = main_win.unminimize();
+                let _ = main_win.show();
+                let _ = main_win.set_focus();
+            }
+        }))
+        .plugin(tauri_plugin_global_shortcut::Builder::new().build())
+        .manage(OverlayStore(Mutex::new(OverlayRuntimeState::default())))
+        .setup(|app| {
+            let conn = db::init_db(app.handle())?;
+            let last_profile_id: String = conn
+                .query_row(
+                    "SELECT value_json FROM app_settings WHERE key = 'last_active_profile_id'",
+                    [],
+                    |r| r.get::<_, String>(0),
+                )
+                .unwrap_or_else(|_| "turn_based".to_string());
+            let initial_profile = db::profiles::find_profile_by_id(&conn, &last_profile_id)
+                .ok()
+                .flatten()
+                .or_else(|| {
+                    db::profiles::find_profile_by_id(&conn, "turn_based")
+                        .ok()
+                        .flatten()
+                });
+            app.manage(DbState(Mutex::new(conn)));
+
+            // Intercept main window close (X) -> hide to system tray so tray can always reopen it
+            let launched_by_autostart = std::env::args().any(|a| a == "--autostart");
+            if let Some(main_win) = app.get_webview_window("main") {
+                if launched_by_autostart {
+                    let _ = main_win.hide();
+                }
+                let main_for_close = main_win.clone();
+                main_win.on_window_event(move |event| {
+                    if let WindowEvent::CloseRequested { api, .. } = event {
+                        api.prevent_close();
+                        let _ = main_for_close.hide();
+                    }
+                });
+            }
+
+            if let Some(overlay_win) = app.get_webview_window("overlay") {
+                platform::configure_non_activating_overlay(&overlay_win);
+                let _ = overlay_win.set_ignore_cursor_events(true);
+
+                // Single debounced worker thread to persist overlay geometry (zero thread-per-event spawning)
+                let (geom_tx, geom_rx) = mpsc::channel::<()>();
+                let handle_for_geom = app.handle().clone();
+                std::thread::spawn(move || {
+                    while geom_rx.recv().is_ok() {
+                        while geom_rx.recv_timeout(Duration::from_millis(300)).is_ok() {}
+                        let (visible, profile_id) = {
+                            let store = handle_for_geom.state::<OverlayStore>();
+                            let guard = store.0.lock().unwrap_or_else(|e| e.into_inner());
+                            (guard.visible, guard.active_profile_id.clone())
+                        };
+                        if visible {
+                            let _ = db::profiles::persist_overlay_geometry_if_changed(
+                                &handle_for_geom,
+                                &profile_id,
+                            );
+                        }
+                    }
+                });
+
+                overlay_win.on_window_event(move |event| {
+                    if matches!(event, WindowEvent::Moved(_) | WindowEvent::Resized(_)) {
+                        let _ = geom_tx.send(());
+                    }
+                });
+            }
+
+            if let Some(profile) = initial_profile {
+                overlay::apply_profile_record(app.handle(), &profile);
+            }
+            overlay::load_persisted_gamepad_bindings(app.handle());
+
+            monitor::spawn_background_monitor(app.handle().clone());
+            platform::raw_mouse::spawn_raw_mouse_listener(app.handle().clone());
+            platform::gamepad::spawn_gamepad_listener(app.handle().clone());
+
+            let show_main = MenuItem::with_id(
+                app,
+                "show_main",
+                "打开 PlayScholar / Open",
+                true,
+                None::<&str>,
+            )?;
+            let toggle_overlay = MenuItem::with_id(
+                app,
+                "toggle_overlay",
+                "显示/隐藏悬浮窗 / Toggle Overlay",
+                true,
+                None::<&str>,
+            )?;
+            let reset_pos = MenuItem::with_id(
+                app,
+                "reset_overlay_pos",
+                "重置悬浮窗位置 / Reset Position",
+                true,
+                None::<&str>,
+            )?;
+            let quit = MenuItem::with_id(app, "quit", "退出 / Quit", true, None::<&str>)?;
+            let menu = Menu::with_items(app, &[&show_main, &toggle_overlay, &reset_pos, &quit])?;
+
+            let mut tray_builder = TrayIconBuilder::new()
+                .menu(&menu)
+                .tooltip("PlayScholar")
+                .on_tray_icon_event(|tray, event| {
+                    if let TrayIconEvent::Click {
+                        button: MouseButton::Left,
+                        button_state: MouseButtonState::Up,
+                        ..
+                    } = event
+                    {
+                        let app = tray.app_handle();
+                        if let Some(main_win) = app.get_webview_window("main") {
+                            let _ = main_win.unminimize();
+                            let _ = main_win.show();
+                            let _ = main_win.set_focus();
+                        }
+                    }
+                })
+                .on_menu_event(|app, event| match event.id.as_ref() {
+                    "show_main" => {
+                        if let Some(main_win) = app.get_webview_window("main") {
+                            let _ = main_win.unminimize();
+                            let _ = main_win.show();
+                            let _ = main_win.set_focus();
+                        }
+                    }
+                    "toggle_overlay" => {
+                        let store = app.state::<OverlayStore>();
+                        let current_visible =
+                            store.0.lock().unwrap_or_else(|e| e.into_inner()).visible;
+                        let _ = set_overlay_visible(app.clone(), store, !current_visible);
+                    }
+                    "reset_overlay_pos" => {
+                        let store = app.state::<OverlayStore>();
+                        let _ = reset_overlay_position(app.clone(), store);
+                    }
+                    "quit" => {
+                        tts::clear_session_tts_cache();
+                        app.exit(0);
+                    }
+                    _ => {}
+                });
+
+            if let Some(icon) = app.default_window_icon() {
+                tray_builder = tray_builder.icon(icon.clone());
+            }
+            tray_builder.build(app)?;
+
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            get_overlay_state,
+            get_mcp_binary_path,
+            set_overlay_visible,
+            set_overlay_click_through,
+            reset_overlay_position,
+            set_overlay_profile,
+            set_auto_switch_enabled,
+            set_mouse_side_mode,
+            set_wheel_mode_enabled,
+            set_gamepad_enabled,
+            set_gamepad_chord,
+            set_gamepad_bindings,
+            set_gamepad_study_mode,
+            notify_card_reviewed,
+            trigger_panic_mode,
+            get_foreground_exe,
+            get_autostart_enabled,
+            set_autostart_enabled,
+            list_decks,
+            create_deck,
+            rename_deck,
+            update_deck_exam,
+            delete_deck,
+            list_cards,
+            upsert_card,
+            import_cards_batch,
+            delete_card,
+            batch_delete_cards,
+            batch_move_cards,
+            toggle_card_flag,
+            toggle_card_suspended,
+            set_card_importance,
+            submit_card_review,
+            get_today_stats,
+            get_study_progress,
+            get_study_analytics,
+            reset_study_progress,
+            import_apkg_deck,
+            export_full_backup_base64,
+            import_full_backup_base64,
+            list_game_profiles,
+            upsert_game_profile,
+            delete_game_profile,
+            save_overlay_geometry,
+            reset_builtin_profile,
+            get_ai_settings,
+            save_ai_settings,
+            create_document_with_pages,
+            reassign_document_deck,
+            delete_document,
+            list_documents,
+            list_document_pages,
+            list_knowledge_points,
+            save_chunk_audit_result,
+            append_missing_knowledge_points,
+            toggle_knowledge_point_status,
+            set_kp_importance,
+            get_deck_exam_context,
+            save_deck_exam_context,
+            update_kp_priorities,
+            get_page_image_data_url,
+            list_knowledge_units,
+            list_buffered_questions,
+            enqueue_buffered_questions,
+            discard_buffered_question,
+            clear_buffered_questions,
+            submit_dynamic_attempt,
+            list_dynamic_attempts,
+            get_dynamic_stats_summary,
+            toggle_kp_mastery_suspended,
+            reset_dynamic_mastery,
+            parser::convert_pptx_to_pdf_native,
+            ai_proxy::proxy_http_json,
+            tts::synthesize_edge_tts,
+            tts::save_voice_reference_audio,
+            tts::delete_voice_reference_audio,
+            tts::synthesize_custom_tts,
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running PlayScholar");
+}

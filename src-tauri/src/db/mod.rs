@@ -1,0 +1,1670 @@
+pub mod backup;
+pub mod documents;
+pub mod dynamic;
+pub mod profiles;
+
+use chrono::{Duration, Local, NaiveDate, TimeZone, Utc};
+use rusqlite::{params, Connection, OptionalExtension};
+use serde::{Deserialize, Serialize};
+use std::fs;
+use std::sync::Mutex;
+use tauri::{AppHandle, Emitter, Manager, State};
+
+pub const DATA_CHANGED_EVENT: &str = "playscholar://data-changed";
+
+pub struct DbState(pub Mutex<Connection>);
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeckRecord {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub exam_date: Option<String>,
+    pub crunch_mode: bool,
+    pub card_count: i64,
+    pub due_count: i64,
+    pub mastered_count: i64,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CardRecord {
+    pub id: String,
+    pub knowledge_point_id: String,
+    pub deck_id: String,
+    pub document_id: Option<String>,
+    pub card_type: String,
+    pub page_number: i64,
+    pub source_title: String,
+    pub question: String,
+    pub cloze_answer: Option<String>,
+    pub options: Option<Vec<String>>,
+    pub correct_option_index: Option<i64>,
+    pub explanation: String,
+    pub speech_question: String,
+    pub speech_answer: String,
+    pub fsrs_state: i64,
+    pub due_at: String,
+    pub stability: f64,
+    pub difficulty: f64,
+    pub elapsed_days: i64,
+    pub scheduled_days: i64,
+    pub learning_steps: i64,
+    pub reps: i64,
+    pub lapses: i64,
+    pub last_review: Option<String>,
+    pub suspended: bool,
+    pub flagged_for_review: bool,
+    pub buried_until: Option<String>,
+    pub created_at: String,
+    pub importance: i64,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpsertCardInput {
+    pub id: Option<String>,
+    pub knowledge_point_id: Option<String>,
+    pub deck_id: String,
+    pub document_id: Option<String>,
+    pub card_type: String,
+    pub page_number: Option<i64>,
+    pub source_title: Option<String>,
+    pub question: String,
+    pub cloze_answer: Option<String>,
+    pub options: Option<Vec<String>>,
+    pub correct_option_index: Option<i64>,
+    pub explanation: Option<String>,
+    pub speech_question: Option<String>,
+    pub speech_answer: Option<String>,
+    pub importance: Option<i64>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SubmitReviewInput {
+    pub card_id: String,
+    pub rating: i64,
+    pub fsrs_state: i64,
+    pub due_at: String,
+    pub stability: f64,
+    pub difficulty: f64,
+    pub elapsed_days: i64,
+    pub scheduled_days: i64,
+    #[serde(default)]
+    pub learning_steps: i64,
+    pub reps: i64,
+    pub lapses: i64,
+    pub last_review: String,
+    pub elapsed_ms: i64,
+    pub mode: String,
+    pub profile_id: String,
+    pub flag_for_review: bool,
+    pub bury_siblings: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TodayStats {
+    pub reviewed_today: i64,
+    pub due_count: i64,
+    pub flagged_count: i64,
+    pub total_cards: i64,
+    pub new_cards: i64,
+    pub learning_cards: i64,
+    pub mastered_cards: i64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DailyReviewPoint {
+    pub date: String,
+    pub count: i64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StudyProgressSummary {
+    pub total_cards: i64,
+    pub new_cards: i64,
+    pub learning_cards: i64,
+    pub mastered_cards: i64,
+    pub due_count: i64,
+    pub flagged_count: i64,
+    pub reviewed_today: i64,
+    pub total_reviews: i64,
+    pub accuracy_pct: i64,
+    pub streak_days: i64,
+    pub daily_history: Vec<DailyReviewPoint>,
+}
+
+fn emit_data_changed(app: &AppHandle) {
+    let _ = app.emit(DATA_CHANGED_EVENT, ());
+}
+
+fn generate_id(prefix: &str) -> String {
+    let ts = Utc::now().timestamp_nanos_opt().unwrap_or_default();
+    format!("{prefix}_{ts:x}")
+}
+
+/// Converts a local calendar date into `[start_utc, end_utc)` 19-char UTC ISO prefixes
+/// (`"%Y-%m-%dT%H:%M:%S"`) so SQLite string comparisons accurately bound RFC3339 timestamps.
+pub fn local_day_bounds_utc(local_date: NaiveDate) -> (String, String) {
+    let next_date = local_date.succ_opt().unwrap_or(local_date);
+    let to_utc_str = |d: NaiveDate| -> String {
+        let naive_dt = d.and_hms_opt(0, 0, 0).expect("valid midnight");
+        let local_dt = Local
+            .from_local_datetime(&naive_dt)
+            .earliest()
+            .or_else(|| Local.from_local_datetime(&naive_dt).latest())
+            .unwrap_or_else(|| Local.from_utc_datetime(&naive_dt));
+        local_dt.with_timezone(&Utc).format("%Y-%m-%dT%H:%M:%S").to_string()
+    };
+    (to_utc_str(local_date), to_utc_str(next_date))
+}
+
+pub fn init_db(app: &AppHandle) -> Result<Connection, String> {
+    let app_dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| format!("Failed to resolve app_data_dir: {e}"))?;
+    fs::create_dir_all(&app_dir).map_err(|e| format!("Failed to create app_data_dir: {e}"))?;
+
+    let db_path = app_dir.join("playscholar.db");
+    let conn = Connection::open(db_path).map_err(|e| format!("SQLite open failed: {e}"))?;
+    init_schema(&conn)?;
+    Ok(conn)
+}
+
+pub fn init_schema(conn: &Connection) -> Result<(), String> {
+    conn.execute_batch(
+        "
+        PRAGMA journal_mode = WAL;
+        PRAGMA synchronous = NORMAL;
+        PRAGMA foreign_keys = ON;
+
+        CREATE TABLE IF NOT EXISTS decks (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            description TEXT NOT NULL DEFAULT '',
+            exam_date TEXT,
+            crunch_mode INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS cards (
+            id TEXT PRIMARY KEY,
+            knowledge_point_id TEXT NOT NULL,
+            deck_id TEXT NOT NULL REFERENCES decks(id) ON DELETE CASCADE,
+            card_type TEXT NOT NULL CHECK(card_type IN ('cloze', 'mcq')),
+            page_number INTEGER NOT NULL DEFAULT 1,
+            source_title TEXT NOT NULL DEFAULT '',
+            question TEXT NOT NULL,
+            cloze_answer TEXT,
+            options_json TEXT,
+            correct_option_index INTEGER,
+            explanation TEXT NOT NULL DEFAULT '',
+            speech_question TEXT NOT NULL DEFAULT '',
+            speech_answer TEXT NOT NULL DEFAULT '',
+            fsrs_state INTEGER NOT NULL DEFAULT 0,
+            due_at TEXT NOT NULL,
+            stability REAL NOT NULL DEFAULT 0.0,
+            difficulty REAL NOT NULL DEFAULT 0.0,
+            elapsed_days INTEGER NOT NULL DEFAULT 0,
+            scheduled_days INTEGER NOT NULL DEFAULT 0,
+            learning_steps INTEGER NOT NULL DEFAULT 0,
+            reps INTEGER NOT NULL DEFAULT 0,
+            lapses INTEGER NOT NULL DEFAULT 0,
+            last_review TEXT,
+            suspended INTEGER NOT NULL DEFAULT 0,
+            flagged_for_review INTEGER NOT NULL DEFAULT 0,
+            buried_until TEXT,
+            created_at TEXT NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_cards_deck_due ON cards(deck_id, suspended, due_at);
+        CREATE INDEX IF NOT EXISTS idx_cards_kp ON cards(knowledge_point_id);
+        CREATE INDEX IF NOT EXISTS idx_cards_flagged ON cards(flagged_for_review);
+
+        CREATE TABLE IF NOT EXISTS review_logs (
+            id TEXT PRIMARY KEY,
+            card_id TEXT NOT NULL REFERENCES cards(id) ON DELETE CASCADE,
+            rating INTEGER NOT NULL,
+            state INTEGER NOT NULL,
+            elapsed_ms INTEGER NOT NULL DEFAULT 0,
+            mode TEXT NOT NULL DEFAULT 'visual',
+            profile_id TEXT NOT NULL DEFAULT 'turn_based',
+            reviewed_at TEXT NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_review_logs_date ON review_logs(reviewed_at);
+        ",
+    )
+    .map_err(|e| format!("SQLite migration failed: {e}"))?;
+
+    // Idempotent additive migration for pre-existing databases lacking learning_steps
+    let has_learning_steps: bool = conn
+        .prepare("PRAGMA table_info(cards)")
+        .and_then(|mut stmt| {
+            let cols: Vec<String> = stmt
+                .query_map([], |r| r.get::<_, String>(1))?
+                .filter_map(|r| r.ok())
+                .collect();
+            Ok(cols.iter().any(|c| c == "learning_steps"))
+        })
+        .unwrap_or(false);
+    if !has_learning_steps {
+        conn.execute(
+            "ALTER TABLE cards ADD COLUMN learning_steps INTEGER NOT NULL DEFAULT 0",
+            [],
+        )
+        .map_err(|e| format!("Failed adding learning_steps to cards: {e}"))?;
+    }
+
+    profiles::init_profiles_table(conn)?;
+    documents::init_documents_tables(conn)?;
+    dynamic::init_dynamic_tables(conn)?;
+    seed_starter_deck_if_empty(conn)?;
+    let _ = conn.execute_batch("PRAGMA user_version = 1;");
+    Ok(())
+}
+
+fn seed_starter_deck_if_empty(conn: &Connection) -> Result<(), String> {
+    // Respect user choice if they deliberately deleted the starter deck after first boot
+    let already_seeded: Option<String> = conn
+        .query_row(
+            "SELECT value_json FROM app_settings WHERE key = 'starter_deck_seeded'",
+            [],
+            |row| row.get(0),
+        )
+        .optional()
+        .unwrap_or(None);
+    if already_seeded.is_some() {
+        return Ok(());
+    }
+
+    let deck_count: i64 = conn
+        .query_row("SELECT COUNT(*) FROM decks", [], |row| row.get(0))
+        .map_err(|e| e.to_string())?;
+    if deck_count > 0 {
+        let _ = conn.execute(
+            "INSERT OR REPLACE INTO app_settings (key, value_json) VALUES ('starter_deck_seeded', '1')",
+            [],
+        );
+        return Ok(());
+    }
+
+    let now = Utc::now().to_rfc3339();
+    let deck_id = "starter_deck";
+    conn.execute(
+        "INSERT INTO decks (id, name, description, exam_date, crunch_mode, created_at)
+         VALUES (?1, ?2, ?3, NULL, 0, ?4)",
+        params![
+            deck_id,
+            "PlayScholar 体验卡组 / Starter Deck",
+            "内置双轨体验卡（含姊妹卡避让与 KaTeX 公式示例），免 API Key 即开即玩",
+            &now
+        ],
+    )
+    .map_err(|e| e.to_string())?;
+
+    let seed_cards: Vec<(&str, &str, &str, i64, &str, &str, Option<&str>, Option<&str>, Option<i64>, &str, &str, &str)> = vec![
+        (
+            "seed_1",
+            "kp_anticheat",
+            "mcq",
+            1,
+            "PlayScholar Quickstart.pdf",
+            "在 PlayScholar 的「实时动作/竞技」预设中，防反作弊安全的核心实现原则是什么？",
+            None,
+            Some(r#"["仅使用外部系统级透明置顶窗口，零 DLL 注入与零内存读取","通过 DirectX Hook 直接绘制到游戏渲染管线","注入 DLL 监听游戏内部战斗状态变量","接管显卡驱动帧缓冲层叠 UI"]"#),
+            Some(0),
+            "外部置顶透明窗结合 Win32 WS_EX_NOACTIVATE 既不抢占焦点也不注入或读写游戏进程，遵循最小侵入外部窗口原则（仍建议在网游中关闭一切自动化联动）。",
+            "在 PlayScholar 的实时动作预设中，防反作弊安全的核心实现原则是什么？",
+            "仅使用外部系统级透明置顶窗口，零 DLL 注入与零内存读取。",
+        ),
+        (
+            "seed_2",
+            "kp_tcp_congestion",
+            "cloze",
+            12,
+            "Computer Networks Ch.4.pdf",
+            "TCP 拥塞控制中，慢启动阶段每经过一个 RTT，拥塞窗口 $cwnd$ 呈 {{c1::指数（翻倍）}} 增长；达到门限 $ssthresh$ 后进入拥塞避免阶段，改为 {{c2::线性（加性）}} 增长。",
+            Some("指数（翻倍） / 线性（加性）"),
+            None,
+            None,
+            "口诀：慢启动指数涨，过门限线性涨，遇超时门限折半、窗口归 1。",
+            "TCP 拥塞控制中，慢启动和拥塞避免阶段的拥塞窗口分别如何增长？",
+            "慢启动每 RTT 指数翻倍增长，达到门限后改为线性加性增长。",
+        ),
+        (
+            "seed_3",
+            "kp_tcp_congestion",
+            "mcq",
+            12,
+            "Computer Networks Ch.4.pdf",
+            "当 TCP 连接发生超时重传时，门限 $ssthresh$ 与拥塞窗口 $cwnd$ 的经典调整策略是？（与上一张挖空卡互为姊妹卡）",
+            None,
+            Some(r#"[ "ssthresh 设为当前 cwnd 的一半，cwnd 重置为 1 MSS", "ssthresh 不变，cwnd 减半", "ssthresh 翻倍，cwnd 归零", "两者同时保持不变" ]"#),
+            Some(0),
+            "超时表明网络拥塞较严重：新 ssthresh = max(cwnd / 2, 2)，同时 cwnd 重置为 1 MSS 重新慢启动。",
+            "当 TCP 发生超时重传时，门限和拥塞窗口如何调整？",
+            "门限设为当前窗口的一半，拥塞窗口重置为 1 个最大报文段。",
+        ),
+        (
+            "seed_4",
+            "kp_master_theorem",
+            "cloze",
+            19,
+            "Algorithms & Complexity.pdf",
+            "归并排序的递推式为 $T(n) = 2T(n/2) + O(n)$，由主定理（Master Theorem）可得其时间复杂度为 {{c1::$O(n \\log n)$}}。",
+            Some("$O(n \\log n)$"),
+            None,
+            None,
+            "满足主定理情形 2：$a=2, b=2, \\log_b a = 1$，与 $f(n)=O(n)$ 同阶，故 $T(n)=\\Theta(n \\log n)$。",
+            "归并排序的递推式 T of n 等于 2 T of n 除以 2 加 O of n，时间复杂度是多少？",
+            "由主定理情形二可得时间复杂度为 O n log n。",
+        ),
+        (
+            "seed_5",
+            "kp_deadlock",
+            "mcq",
+            27,
+            "Operating Systems Ch.3.pdf",
+            "下列哪项不属于产生死锁（Deadlock）的四个必要条件？",
+            None,
+            Some(r#"["互斥条件（Mutual Exclusion）","请求与保持（Hold and Wait）","时间片轮转（Round-Robin）","循环等待（Circular Wait）"]"#),
+            Some(2),
+            "死锁四必要条件为：互斥、占有且等待、不可剥夺（No Preemption）、循环等待。时间片轮转属于 CPU 调度算法。",
+            "互斥、请求与保持、时间片轮转、循环等待，哪项不属于死锁必要条件？",
+            "时间片轮转不属于，第四个必要条件是不可剥夺。",
+        ),
+    ];
+
+    for (
+        id,
+        kp_id,
+        card_type,
+        page_num,
+        source_title,
+        question,
+        cloze_answer,
+        options_json,
+        correct_idx,
+        explanation,
+        speech_q,
+        speech_a,
+    ) in seed_cards
+    {
+        conn.execute(
+            "INSERT INTO cards (
+                id, knowledge_point_id, deck_id, card_type, page_number, source_title,
+                question, cloze_answer, options_json, correct_option_index,
+                explanation, speech_question, speech_answer,
+                fsrs_state, due_at, created_at
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, 0, ?14, ?14)",
+            params![
+                id,
+                kp_id,
+                deck_id,
+                card_type,
+                page_num,
+                source_title,
+                question,
+                cloze_answer,
+                options_json,
+                correct_idx,
+                explanation,
+                speech_q,
+                speech_a,
+                &now
+            ],
+        )
+        .map_err(|e| e.to_string())?;
+    }
+
+    let _ = conn.execute(
+        "INSERT OR REPLACE INTO app_settings (key, value_json) VALUES ('starter_deck_seeded', '1')",
+        [],
+    );
+    Ok(())
+}
+
+fn row_to_card(row: &rusqlite::Row<'_>) -> rusqlite::Result<CardRecord> {
+    let options_json: Option<String> = row.get(8)?;
+    let options = options_json
+        .as_deref()
+        .and_then(|s| serde_json::from_str::<Vec<String>>(s).ok());
+    Ok(CardRecord {
+        id: row.get(0)?,
+        knowledge_point_id: row.get(1)?,
+        deck_id: row.get(2)?,
+        card_type: row.get(3)?,
+        page_number: row.get(4)?,
+        source_title: row.get(5)?,
+        question: row.get(6)?,
+        cloze_answer: row.get(7)?,
+        options,
+        correct_option_index: row.get(9)?,
+        explanation: row.get(10)?,
+        speech_question: row.get(11)?,
+        speech_answer: row.get(12)?,
+        fsrs_state: row.get(13)?,
+        due_at: row.get(14)?,
+        stability: row.get(15)?,
+        difficulty: row.get(16)?,
+        elapsed_days: row.get(17)?,
+        scheduled_days: row.get(18)?,
+        reps: row.get(19)?,
+        lapses: row.get(20)?,
+        last_review: row.get(21)?,
+        suspended: row.get::<_, i64>(22)? != 0,
+        flagged_for_review: row.get::<_, i64>(23)? != 0,
+        buried_until: row.get(24)?,
+        created_at: row.get(25)?,
+        document_id: row.get(26)?,
+        importance: row.get::<_, Option<i64>>(27)?.unwrap_or(1),
+        learning_steps: row.get::<_, Option<i64>>(28)?.unwrap_or(0),
+    })
+}
+
+const CARD_SELECT_COLS: &str = "
+    id, knowledge_point_id, deck_id, card_type, page_number, source_title,
+    question, cloze_answer, options_json, correct_option_index,
+    explanation, speech_question, speech_answer,
+    fsrs_state, due_at, stability, difficulty, elapsed_days, scheduled_days,
+    reps, lapses, last_review, suspended, flagged_for_review, buried_until, created_at, document_id,
+    importance, learning_steps
+";
+
+#[tauri::command]
+pub fn list_decks(db: State<'_, DbState>) -> Result<Vec<DeckRecord>, String> {
+    let conn = db.0.lock().unwrap();
+    let now = Utc::now().to_rfc3339();
+    let mut stmt = conn
+        .prepare(
+            "SELECT
+                d.id, d.name, d.description, d.exam_date, d.crunch_mode, d.created_at,
+                (SELECT COUNT(*) FROM cards c WHERE c.deck_id = d.id AND c.suspended = 0) AS card_count,
+                (SELECT COUNT(*) FROM cards c WHERE c.deck_id = d.id AND c.suspended = 0
+                    AND c.due_at <= ?1 AND (c.buried_until IS NULL OR c.buried_until <= ?1)) AS due_count,
+                (SELECT COUNT(*) FROM cards c WHERE c.deck_id = d.id AND c.suspended = 0
+                    AND c.fsrs_state = 2 AND c.stability >= 7.0) AS mastered_count
+             FROM decks d
+             ORDER BY d.created_at ASC",
+        )
+        .map_err(|e| e.to_string())?;
+
+    let rows = stmt
+        .query_map(params![&now], |row| {
+            Ok(DeckRecord {
+                id: row.get(0)?,
+                name: row.get(1)?,
+                description: row.get(2)?,
+                exam_date: row.get(3)?,
+                crunch_mode: row.get::<_, i64>(4)? != 0,
+                created_at: row.get(5)?,
+                card_count: row.get(6)?,
+                due_count: row.get(7)?,
+                mastered_count: row.get(8)?,
+            })
+        })
+        .map_err(|e| e.to_string())?;
+
+    let mut result = Vec::new();
+    for item in rows {
+        result.push(item.map_err(|e| e.to_string())?);
+    }
+    Ok(result)
+}
+
+#[tauri::command]
+pub fn create_deck(
+    app: AppHandle,
+    db: State<'_, DbState>,
+    name: String,
+    description: Option<String>,
+    exam_date: Option<String>,
+    crunch_mode: Option<bool>,
+) -> Result<DeckRecord, String> {
+    let conn = db.0.lock().unwrap();
+    let id = generate_id("deck");
+    let now = Utc::now().to_rfc3339();
+    let desc = description.unwrap_or_default();
+    let crunch = crunch_mode.unwrap_or(false);
+
+    conn.execute(
+        "INSERT INTO decks (id, name, description, exam_date, crunch_mode, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![&id, &name, &desc, &exam_date, if crunch { 1 } else { 0 }, &now],
+    )
+    .map_err(|e| e.to_string())?;
+
+    emit_data_changed(&app);
+    Ok(DeckRecord {
+        id,
+        name,
+        description: desc,
+        exam_date,
+        crunch_mode: crunch,
+        card_count: 0,
+        due_count: 0,
+        mastered_count: 0,
+        created_at: now,
+    })
+}
+
+#[tauri::command]
+pub fn rename_deck(
+    app: AppHandle,
+    db: State<'_, DbState>,
+    deck_id: String,
+    name: String,
+) -> Result<(), String> {
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        return Err("Deck name cannot be empty".to_string());
+    }
+    let conn = db.0.lock().unwrap();
+    conn.execute(
+        "UPDATE decks SET name = ?1 WHERE id = ?2",
+        params![trimmed, &deck_id],
+    )
+    .map_err(|e| e.to_string())?;
+    emit_data_changed(&app);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn update_deck_exam(
+    app: AppHandle,
+    db: State<'_, DbState>,
+    deck_id: String,
+    exam_date: Option<String>,
+    crunch_mode: bool,
+) -> Result<(), String> {
+    let conn = db.0.lock().unwrap();
+    conn.execute(
+        "UPDATE decks SET exam_date = ?1, crunch_mode = ?2 WHERE id = ?3",
+        params![&exam_date, if crunch_mode { 1 } else { 0 }, &deck_id],
+    )
+    .map_err(|e| e.to_string())?;
+    emit_data_changed(&app);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn delete_deck(app: AppHandle, db: State<'_, DbState>, deck_id: String) -> Result<(), String> {
+    let doc_ids: Vec<String> = {
+        let conn = db.0.lock().unwrap();
+        let mut ids = Vec::new();
+        if let Ok(mut stmt) = conn.prepare("SELECT id FROM documents WHERE deck_id = ?1") {
+            if let Ok(rows) = stmt.query_map(params![&deck_id], |r| r.get::<_, String>(0)) {
+                for id in rows.flatten() {
+                    ids.push(id);
+                }
+            }
+        }
+        conn.execute("DELETE FROM decks WHERE id = ?1", params![&deck_id])
+            .map_err(|e| e.to_string())?;
+        ids
+    };
+
+    if let Ok(app_dir) = app.path().app_data_dir() {
+        for doc_id in doc_ids {
+            let dir = app_dir.join("pages").join(&doc_id);
+            if dir.exists() {
+                let _ = fs::remove_dir_all(dir);
+            }
+        }
+    }
+
+    emit_data_changed(&app);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn list_cards(
+    db: State<'_, DbState>,
+    deck_id: Option<String>,
+    only_due: Option<bool>,
+    only_flagged: Option<bool>,
+    card_filter: Option<String>,
+) -> Result<Vec<CardRecord>, String> {
+    let conn = db.0.lock().unwrap();
+    let now = Utc::now().to_rfc3339();
+    let mut sql = format!("SELECT {CARD_SELECT_COLS} FROM cards WHERE 1=1");
+    let mut bind_values: Vec<String> = Vec::new();
+
+    if let Some(d_id) = deck_id {
+        if !d_id.is_empty() && d_id != "all" {
+            bind_values.push(d_id);
+            sql.push_str(&format!(" AND deck_id = ?{}", bind_values.len()));
+        }
+    }
+
+    if only_flagged.unwrap_or(false) {
+        sql.push_str(" AND flagged_for_review = 1");
+    }
+
+    if only_due.unwrap_or(false) {
+        bind_values.push(now.clone());
+        let p_now = bind_values.len();
+        sql.push_str(&format!(
+            " AND suspended = 0 AND due_at <= ?{p_now} AND (buried_until IS NULL OR buried_until <= ?{p_now})"
+        ));
+    }
+
+    if let Some(filter) = card_filter {
+        if filter == "mcq" || filter == "cloze" {
+            bind_values.push(filter);
+            sql.push_str(&format!(" AND card_type = ?{}", bind_values.len()));
+        }
+    }
+
+    if only_due.unwrap_or(false) {
+        // Prioritize lapses & higher difficulty first, then earliest due
+        sql.push_str(" ORDER BY lapses DESC, difficulty DESC, due_at ASC");
+    } else {
+        sql.push_str(" ORDER BY created_at DESC");
+    }
+
+    let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
+    let params_refs: Vec<&dyn rusqlite::ToSql> =
+        bind_values.iter().map(|s| s as &dyn rusqlite::ToSql).collect();
+    let rows = stmt
+        .query_map(params_refs.as_slice(), row_to_card)
+        .map_err(|e| e.to_string())?;
+
+    let mut cards = Vec::new();
+    for item in rows {
+        cards.push(item.map_err(|e| e.to_string())?);
+    }
+    Ok(cards)
+}
+
+#[tauri::command]
+pub fn upsert_card(
+    app: AppHandle,
+    db: State<'_, DbState>,
+    input: UpsertCardInput,
+) -> Result<CardRecord, String> {
+    let conn = db.0.lock().unwrap_or_else(|e| e.into_inner());
+    let now = Utc::now().to_rfc3339();
+    let id = input.id.unwrap_or_else(|| generate_id("card"));
+    let kp_id = input
+        .knowledge_point_id
+        .unwrap_or_else(|| generate_id("kp"));
+    let options_json = input
+        .options
+        .as_ref()
+        .map(|opts| serde_json::to_string(opts).unwrap_or_default());
+    let explanation = input.explanation.unwrap_or_default();
+    let page_num = input.page_number.unwrap_or(1);
+    let source_title = input.source_title.unwrap_or_else(|| "Manual".to_string());
+    let importance = input.importance.map(|v| v.clamp(1, 3));
+
+    let exists: Option<(String, String)> = conn
+        .query_row(
+            "SELECT speech_question, speech_answer FROM cards WHERE id = ?1",
+            params![&id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()
+        .map_err(|e| e.to_string())?;
+
+    if let Some((prev_sq, prev_sa)) = exists {
+        let speech_q = input
+            .speech_question
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(prev_sq);
+        let speech_a = input.speech_answer.unwrap_or(prev_sa);
+
+        conn.execute(
+            "UPDATE cards SET
+                deck_id = ?1,
+                document_id = COALESCE(?2, document_id),
+                card_type = ?3,
+                page_number = ?4,
+                source_title = ?5,
+                question = ?6,
+                cloze_answer = ?7,
+                options_json = ?8,
+                correct_option_index = ?9,
+                explanation = ?10,
+                speech_question = ?11,
+                speech_answer = ?12,
+                importance = COALESCE(?13, importance)
+             WHERE id = ?14",
+            params![
+                &input.deck_id,
+                &input.document_id,
+                &input.card_type,
+                page_num,
+                &source_title,
+                &input.question,
+                &input.cloze_answer,
+                &options_json,
+                &input.correct_option_index,
+                &explanation,
+                &speech_q,
+                &speech_a,
+                importance,
+                &id
+            ],
+        )
+        .map_err(|e| e.to_string())?;
+    } else {
+        let speech_q = input
+            .speech_question
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| input.question.clone());
+        let speech_a = input.speech_answer.unwrap_or_default();
+        let imp = importance.unwrap_or(1);
+
+        conn.execute(
+            "INSERT INTO cards (
+                id, knowledge_point_id, deck_id, document_id, card_type, page_number, source_title,
+                question, cloze_answer, options_json, correct_option_index,
+                explanation, speech_question, speech_answer,
+                fsrs_state, due_at, created_at, importance
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, 0, ?15, ?15, ?16)",
+            params![
+                &id,
+                &kp_id,
+                &input.deck_id,
+                &input.document_id,
+                &input.card_type,
+                page_num,
+                &source_title,
+                &input.question,
+                &input.cloze_answer,
+                &options_json,
+                &input.correct_option_index,
+                &explanation,
+                &speech_q,
+                &speech_a,
+                &now,
+                imp
+            ],
+        )
+        .map_err(|e| e.to_string())?;
+    }
+
+    let card = conn
+        .query_row(
+            &format!("SELECT {CARD_SELECT_COLS} FROM cards WHERE id = ?1"),
+            params![&id],
+            row_to_card,
+        )
+        .map_err(|e| e.to_string())?;
+
+    emit_data_changed(&app);
+    Ok(card)
+}
+
+#[tauri::command]
+pub fn import_cards_batch(
+    app: AppHandle,
+    db: State<'_, DbState>,
+    cards: Vec<UpsertCardInput>,
+) -> Result<usize, String> {
+    let mut conn = db.0.lock().unwrap_or_else(|e| e.into_inner());
+    let tx = conn
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(|e| e.to_string())?;
+    let now = Utc::now().to_rfc3339();
+    let mut inserted = 0usize;
+
+    for (idx, item) in cards.into_iter().enumerate() {
+        let has_explicit_kp = item
+            .knowledge_point_id
+            .as_deref()
+            .map(|s| !s.trim().is_empty())
+            .unwrap_or(false);
+        let kp_id = item
+            .knowledge_point_id
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| format!("{}_{idx}", generate_id("kp")));
+        let options_json = item
+            .options
+            .as_ref()
+            .map(|opts| serde_json::to_string(opts).unwrap_or_default());
+        let explanation = item.explanation.unwrap_or_default();
+        let speech_q = item
+            .speech_question
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| item.question.clone());
+        let speech_a = item.speech_answer.unwrap_or_default();
+        let page_num = item.page_number.unwrap_or(1);
+        let source_title = item.source_title.unwrap_or_else(|| "Imported".to_string());
+        let importance = item.importance.unwrap_or(1).clamp(1, 3);
+
+        // AnkiForge-style FSRS-preserving upsert: if a card already exists for the same
+        // (deck_id, knowledge_point_id, card_type), update its content while keeping FSRS history!
+        let existing_id: Option<String> = if has_explicit_kp {
+            tx.query_row(
+                "SELECT id FROM cards WHERE deck_id = ?1 AND knowledge_point_id = ?2 AND card_type = ?3 LIMIT 1",
+                params![&item.deck_id, &kp_id, &item.card_type],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?
+        } else {
+            None
+        };
+
+        if let Some(ex_id) = existing_id {
+            tx.execute(
+                "UPDATE cards SET
+                    document_id = COALESCE(?1, document_id),
+                    page_number = ?2,
+                    source_title = ?3,
+                    question = ?4,
+                    cloze_answer = ?5,
+                    options_json = ?6,
+                    correct_option_index = ?7,
+                    explanation = ?8,
+                    speech_question = ?9,
+                    speech_answer = ?10,
+                    importance = ?11
+                 WHERE id = ?12",
+                params![
+                    &item.document_id,
+                    page_num,
+                    &source_title,
+                    &item.question,
+                    &item.cloze_answer,
+                    &options_json,
+                    &item.correct_option_index,
+                    &explanation,
+                    &speech_q,
+                    &speech_a,
+                    importance,
+                    &ex_id
+                ],
+            )
+            .map_err(|e| e.to_string())?;
+        } else {
+            let id = item
+                .id
+                .unwrap_or_else(|| format!("{}_{idx}", generate_id("imp")));
+            tx.execute(
+                "INSERT INTO cards (
+                    id, knowledge_point_id, deck_id, document_id, card_type, page_number, source_title,
+                    question, cloze_answer, options_json, correct_option_index,
+                    explanation, speech_question, speech_answer,
+                    fsrs_state, due_at, created_at, importance
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, 0, ?15, ?15, ?16)",
+                params![
+                    &id,
+                    &kp_id,
+                    &item.deck_id,
+                    &item.document_id,
+                    &item.card_type,
+                    page_num,
+                    &source_title,
+                    &item.question,
+                    &item.cloze_answer,
+                    &options_json,
+                    &item.correct_option_index,
+                    &explanation,
+                    &speech_q,
+                    &speech_a,
+                    &now,
+                    importance
+                ],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        inserted += 1;
+    }
+
+    tx.commit().map_err(|e| e.to_string())?;
+    emit_data_changed(&app);
+    Ok(inserted)
+}
+
+#[tauri::command]
+pub fn delete_card(app: AppHandle, db: State<'_, DbState>, card_id: String) -> Result<(), String> {
+    let conn = db.0.lock().unwrap();
+    conn.execute("DELETE FROM cards WHERE id = ?1", params![&card_id])
+        .map_err(|e| e.to_string())?;
+    emit_data_changed(&app);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn toggle_card_flag(
+    app: AppHandle,
+    db: State<'_, DbState>,
+    card_id: String,
+    flagged: bool,
+) -> Result<(), String> {
+    let conn = db.0.lock().unwrap();
+    conn.execute(
+        "UPDATE cards SET flagged_for_review = ?1 WHERE id = ?2",
+        params![if flagged { 1 } else { 0 }, &card_id],
+    )
+    .map_err(|e| e.to_string())?;
+    emit_data_changed(&app);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn set_card_importance(
+    app: AppHandle,
+    db: State<'_, DbState>,
+    card_id: String,
+    importance: i64,
+) -> Result<(), String> {
+    let clamped = importance.clamp(1, 3);
+    let conn = db.0.lock().unwrap_or_else(|e| e.into_inner());
+    conn.execute(
+        "UPDATE cards SET importance = ?1 WHERE id = ?2",
+        params![clamped, &card_id],
+    )
+    .map_err(|e| e.to_string())?;
+    emit_data_changed(&app);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn toggle_card_suspended(
+    app: AppHandle,
+    db: State<'_, DbState>,
+    card_id: String,
+    suspended: bool,
+) -> Result<(), String> {
+    let conn = db.0.lock().unwrap_or_else(|e| e.into_inner());
+    conn.execute(
+        "UPDATE cards SET suspended = ?1 WHERE id = ?2",
+        params![if suspended { 1 } else { 0 }, &card_id],
+    )
+    .map_err(|e| e.to_string())?;
+    emit_data_changed(&app);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn batch_delete_cards(
+    app: AppHandle,
+    db: State<'_, DbState>,
+    card_ids: Vec<String>,
+) -> Result<usize, String> {
+    if card_ids.is_empty() {
+        return Ok(0);
+    }
+    let mut conn = db.0.lock().unwrap_or_else(|e| e.into_inner());
+    let tx = conn
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(|e| e.to_string())?;
+    let mut deleted = 0usize;
+    for id in &card_ids {
+        deleted += tx
+            .execute("DELETE FROM cards WHERE id = ?1", params![id])
+            .map_err(|e| e.to_string())?;
+    }
+    tx.commit().map_err(|e| e.to_string())?;
+    emit_data_changed(&app);
+    Ok(deleted)
+}
+
+#[tauri::command]
+pub fn batch_move_cards(
+    app: AppHandle,
+    db: State<'_, DbState>,
+    card_ids: Vec<String>,
+    target_deck_id: String,
+) -> Result<usize, String> {
+    if card_ids.is_empty() {
+        return Ok(0);
+    }
+    let mut conn = db.0.lock().unwrap_or_else(|e| e.into_inner());
+    let tx = conn
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(|e| e.to_string())?;
+    let mut moved = 0usize;
+    for id in &card_ids {
+        moved += tx
+            .execute(
+                "UPDATE cards SET deck_id = ?1 WHERE id = ?2",
+                params![&target_deck_id, id],
+            )
+            .map_err(|e| e.to_string())?;
+    }
+    tx.commit().map_err(|e| e.to_string())?;
+    emit_data_changed(&app);
+    Ok(moved)
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StudyAnalyticsPayload {
+    pub heatmap: Vec<DailyReviewPoint>,
+    pub due_forecast: Vec<DailyReviewPoint>,
+}
+
+/// Returns a 180-day daily review activity heatmap and a 14-day upcoming due-load forecast.
+#[tauri::command]
+pub fn get_study_analytics(
+    db: State<'_, DbState>,
+    deck_id: Option<String>,
+) -> Result<StudyAnalyticsPayload, String> {
+    let conn = db.0.lock().unwrap_or_else(|e| e.into_inner());
+    let today_local = Local::now().date_naive();
+    let scoped = deck_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && *s != "all");
+
+    let mut counts_by_day: std::collections::HashMap<NaiveDate, i64> =
+        std::collections::HashMap::new();
+    {
+        let sql = if scoped.is_some() {
+            "SELECT date(r.reviewed_at, 'localtime') AS d, COUNT(*)
+             FROM review_logs r JOIN cards c ON c.id = r.card_id
+             WHERE c.deck_id = ?1 GROUP BY d"
+        } else {
+            "SELECT date(reviewed_at, 'localtime') AS d, COUNT(*)
+             FROM review_logs GROUP BY d"
+        };
+        if let Ok(mut stmt) = conn.prepare(sql) {
+            let mapper = |r: &rusqlite::Row<'_>| -> rusqlite::Result<(String, i64)> {
+                Ok((r.get(0)?, r.get(1)?))
+            };
+            let rows = if let Some(d_id) = scoped {
+                stmt.query_map(params![d_id], mapper)
+            } else {
+                stmt.query_map([], mapper)
+            };
+            if let Ok(iter) = rows {
+                for (d_str, cnt) in iter.flatten() {
+                    if let Ok(day) = NaiveDate::parse_from_str(&d_str, "%Y-%m-%d") {
+                        counts_by_day.insert(day, cnt);
+                    }
+                }
+            }
+        }
+    }
+
+    let mut heatmap = Vec::with_capacity(180);
+    for days_ago in (0..180).rev() {
+        let day = today_local - Duration::days(days_ago);
+        heatmap.push(DailyReviewPoint {
+            date: day.format("%Y-%m-%d").to_string(),
+            count: counts_by_day.get(&day).copied().unwrap_or(0),
+        });
+    }
+
+    // 14-day upcoming due forecast
+    let mut due_by_day: std::collections::HashMap<NaiveDate, i64> =
+        std::collections::HashMap::new();
+    {
+        let sql = if scoped.is_some() {
+            "SELECT date(due_at, 'localtime') AS d, COUNT(*)
+             FROM cards WHERE suspended = 0 AND deck_id = ?1 GROUP BY d"
+        } else {
+            "SELECT date(due_at, 'localtime') AS d, COUNT(*)
+             FROM cards WHERE suspended = 0 GROUP BY d"
+        };
+        if let Ok(mut stmt) = conn.prepare(sql) {
+            let mapper = |r: &rusqlite::Row<'_>| -> rusqlite::Result<(String, i64)> {
+                Ok((r.get(0)?, r.get(1)?))
+            };
+            let rows = if let Some(d_id) = scoped {
+                stmt.query_map(params![d_id], mapper)
+            } else {
+                stmt.query_map([], mapper)
+            };
+            if let Ok(iter) = rows {
+                for (d_str, cnt) in iter.flatten() {
+                    if let Ok(day) = NaiveDate::parse_from_str(&d_str, "%Y-%m-%d") {
+                        let bucket = if day < today_local { today_local } else { day };
+                        *due_by_day.entry(bucket).or_insert(0) += cnt;
+                    }
+                }
+            }
+        }
+    }
+
+    let mut due_forecast = Vec::with_capacity(14);
+    for offset in 0..14 {
+        let day = today_local + Duration::days(offset);
+        due_forecast.push(DailyReviewPoint {
+            date: day.format("%m-%d").to_string(),
+            count: due_by_day.get(&day).copied().unwrap_or(0),
+        });
+    }
+
+    Ok(StudyAnalyticsPayload {
+        heatmap,
+        due_forecast,
+    })
+}
+
+#[tauri::command]
+pub fn submit_card_review(
+    app: AppHandle,
+    db: State<'_, DbState>,
+    input: SubmitReviewInput,
+) -> Result<CardRecord, String> {
+    let mut conn = db.0.lock().unwrap_or_else(|e| e.into_inner());
+    let tx = conn
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(|e| e.to_string())?;
+
+    let kp_id: String = tx
+        .query_row(
+            "SELECT knowledge_point_id FROM cards WHERE id = ?1",
+            params![&input.card_id],
+            |r| r.get(0),
+        )
+        .map_err(|e| e.to_string())?;
+
+    tx.execute(
+        "UPDATE cards SET
+            fsrs_state = ?1,
+            due_at = ?2,
+            stability = ?3,
+            difficulty = ?4,
+            elapsed_days = ?5,
+            scheduled_days = ?6,
+            reps = ?7,
+            lapses = ?8,
+            last_review = ?9,
+            learning_steps = ?10,
+            flagged_for_review = CASE WHEN ?11 = 1 THEN 1 ELSE flagged_for_review END
+         WHERE id = ?12",
+        params![
+            input.fsrs_state,
+            &input.due_at,
+            input.stability,
+            input.difficulty,
+            input.elapsed_days,
+            input.scheduled_days,
+            input.reps,
+            input.lapses,
+            &input.last_review,
+            input.learning_steps,
+            if input.flag_for_review { 1 } else { 0 },
+            &input.card_id
+        ],
+    )
+    .map_err(|e| e.to_string())?;
+
+    // Sibling Burying: postpone sibling cards sharing the same knowledge_point_id until tomorrow
+    if input.bury_siblings {
+        let tomorrow = (Utc::now() + Duration::hours(18)).to_rfc3339();
+        tx.execute(
+            "UPDATE cards SET buried_until = ?1
+             WHERE knowledge_point_id = ?2 AND id != ?3",
+            params![&tomorrow, &kp_id, &input.card_id],
+        )
+        .map_err(|e| e.to_string())?;
+    }
+
+    let log_id = generate_id("rev");
+    tx.execute(
+        "INSERT INTO review_logs (id, card_id, rating, state, elapsed_ms, mode, profile_id, reviewed_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        params![
+            &log_id,
+            &input.card_id,
+            input.rating,
+            input.fsrs_state,
+            input.elapsed_ms,
+            &input.mode,
+            &input.profile_id,
+            &input.last_review
+        ],
+    )
+    .map_err(|e| e.to_string())?;
+
+    let updated = tx
+        .query_row(
+            &format!("SELECT {CARD_SELECT_COLS} FROM cards WHERE id = ?1"),
+            params![&input.card_id],
+            row_to_card,
+        )
+        .map_err(|e| e.to_string())?;
+
+    tx.commit().map_err(|e| e.to_string())?;
+    emit_data_changed(&app);
+    Ok(updated)
+}
+
+#[tauri::command]
+pub fn get_today_stats(db: State<'_, DbState>) -> Result<TodayStats, String> {
+    let conn = db.0.lock().unwrap();
+    let now_iso = Utc::now().to_rfc3339();
+    let today_local = Local::now().date_naive();
+    let (today_start, _) = local_day_bounds_utc(today_local);
+
+    let reviewed_today: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM review_logs WHERE reviewed_at >= ?1",
+            params![&today_start],
+            |r| r.get(0),
+        )
+        .map_err(|e| e.to_string())?;
+
+    let due_count: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM cards
+             WHERE suspended = 0 AND due_at <= ?1 AND (buried_until IS NULL OR buried_until <= ?1)",
+            params![&now_iso],
+            |r| r.get(0),
+        )
+        .map_err(|e| e.to_string())?;
+
+    let flagged_count: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM cards WHERE flagged_for_review = 1",
+            [],
+            |r| r.get(0),
+        )
+        .map_err(|e| e.to_string())?;
+
+    let total_cards: i64 = conn
+        .query_row("SELECT COUNT(*) FROM cards WHERE suspended = 0", [], |r| r.get(0))
+        .map_err(|e| e.to_string())?;
+
+    let new_cards: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM cards WHERE suspended = 0 AND fsrs_state = 0",
+            [],
+            |r| r.get(0),
+        )
+        .map_err(|e| e.to_string())?;
+
+    let mastered_cards: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM cards WHERE suspended = 0 AND fsrs_state = 2 AND stability >= 7.0",
+            [],
+            |r| r.get(0),
+        )
+        .map_err(|e| e.to_string())?;
+
+    let learning_cards = (total_cards - new_cards - mastered_cards).max(0);
+
+    Ok(TodayStats {
+        reviewed_today,
+        due_count,
+        flagged_count,
+        total_cards,
+        new_cards,
+        learning_cards,
+        mastered_cards,
+    })
+}
+
+#[tauri::command]
+pub fn get_study_progress(
+    db: State<'_, DbState>,
+    deck_id: Option<String>,
+) -> Result<StudyProgressSummary, String> {
+    let conn = db.0.lock().unwrap();
+    let now_iso = Utc::now().to_rfc3339();
+    let today_local = Local::now().date_naive();
+    let (today_start, _) = local_day_bounds_utc(today_local);
+
+    let scoped_deck = deck_id
+        .as_deref()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty() && *s != "all");
+
+    let (total_cards, new_cards, mastered_cards, due_count, flagged_count) =
+        if let Some(d_id) = scoped_deck {
+            let total: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM cards WHERE suspended = 0 AND deck_id = ?1",
+                    params![d_id],
+                    |r| r.get(0),
+                )
+                .map_err(|e| e.to_string())?;
+            let new_c: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM cards WHERE suspended = 0 AND fsrs_state = 0 AND deck_id = ?1",
+                    params![d_id],
+                    |r| r.get(0),
+                )
+                .map_err(|e| e.to_string())?;
+            let mastered: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM cards WHERE suspended = 0 AND fsrs_state = 2 AND stability >= 7.0 AND deck_id = ?1",
+                    params![d_id],
+                    |r| r.get(0),
+                )
+                .map_err(|e| e.to_string())?;
+            let due: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM cards
+                     WHERE suspended = 0 AND deck_id = ?1 AND due_at <= ?2
+                       AND (buried_until IS NULL OR buried_until <= ?2)",
+                    params![d_id, &now_iso],
+                    |r| r.get(0),
+                )
+                .map_err(|e| e.to_string())?;
+            let flagged: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM cards WHERE flagged_for_review = 1 AND deck_id = ?1",
+                    params![d_id],
+                    |r| r.get(0),
+                )
+                .map_err(|e| e.to_string())?;
+            (total, new_c, mastered, due, flagged)
+        } else {
+            let total: i64 = conn
+                .query_row("SELECT COUNT(*) FROM cards WHERE suspended = 0", [], |r| r.get(0))
+                .map_err(|e| e.to_string())?;
+            let new_c: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM cards WHERE suspended = 0 AND fsrs_state = 0",
+                    [],
+                    |r| r.get(0),
+                )
+                .map_err(|e| e.to_string())?;
+            let mastered: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM cards WHERE suspended = 0 AND fsrs_state = 2 AND stability >= 7.0",
+                    [],
+                    |r| r.get(0),
+                )
+                .map_err(|e| e.to_string())?;
+            let due: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM cards
+                     WHERE suspended = 0 AND due_at <= ?1
+                       AND (buried_until IS NULL OR buried_until <= ?1)",
+                    params![&now_iso],
+                    |r| r.get(0),
+                )
+                .map_err(|e| e.to_string())?;
+            let flagged: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM cards WHERE flagged_for_review = 1",
+                    [],
+                    |r| r.get(0),
+                )
+                .map_err(|e| e.to_string())?;
+            (total, new_c, mastered, due, flagged)
+        };
+
+    let learning_cards = (total_cards - new_cards - mastered_cards).max(0);
+
+    let (reviewed_today, total_reviews, passed_reviews): (i64, i64, i64) =
+        if let Some(d_id) = scoped_deck {
+            let today: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM review_logs r
+                     JOIN cards c ON c.id = r.card_id
+                     WHERE c.deck_id = ?1 AND r.reviewed_at >= ?2",
+                    params![d_id, &today_start],
+                    |r| r.get(0),
+                )
+                .unwrap_or(0);
+            let total_r: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM review_logs r
+                     JOIN cards c ON c.id = r.card_id
+                     WHERE c.deck_id = ?1",
+                    params![d_id],
+                    |r| r.get(0),
+                )
+                .unwrap_or(0);
+            let passed: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM review_logs r
+                     JOIN cards c ON c.id = r.card_id
+                     WHERE c.deck_id = ?1 AND r.rating >= 3",
+                    params![d_id],
+                    |r| r.get(0),
+                )
+                .unwrap_or(0);
+            (today, total_r, passed)
+        } else {
+            let today: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM review_logs WHERE reviewed_at >= ?1",
+                    params![&today_start],
+                    |r| r.get(0),
+                )
+                .unwrap_or(0);
+            let total_r: i64 = conn
+                .query_row("SELECT COUNT(*) FROM review_logs", [], |r| r.get(0))
+                .unwrap_or(0);
+            let passed: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM review_logs WHERE rating >= 3",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap_or(0);
+            (today, total_r, passed)
+        };
+
+    let accuracy_pct = if total_reviews > 0 {
+        ((passed_reviews as f64 / total_reviews as f64) * 100.0).round() as i64
+    } else {
+        0
+    };
+
+    // Single grouped query for all historical local review dates (fixes N+1 & 14-day streak cap)
+    let mut counts_by_day: std::collections::HashMap<chrono::NaiveDate, i64> =
+        std::collections::HashMap::new();
+    {
+        let mut collect_rows = |sql: &str, deck_param: Option<&str>| {
+            if let Ok(mut stmt) = conn.prepare(sql) {
+                let mapper = |r: &rusqlite::Row<'_>| -> rusqlite::Result<(String, i64)> {
+                    Ok((r.get(0)?, r.get(1)?))
+                };
+                let rows = if let Some(d_id) = deck_param {
+                    stmt.query_map(params![d_id], mapper)
+                } else {
+                    stmt.query_map([], mapper)
+                };
+                if let Ok(iter) = rows {
+                    for item in iter.flatten() {
+                        if let Ok(day) = chrono::NaiveDate::parse_from_str(&item.0, "%Y-%m-%d") {
+                            counts_by_day.insert(day, item.1);
+                        }
+                    }
+                }
+            }
+        };
+
+        if let Some(d_id) = scoped_deck {
+            collect_rows(
+                "SELECT date(r.reviewed_at, 'localtime') AS d, COUNT(*)
+                 FROM review_logs r
+                 JOIN cards c ON c.id = r.card_id
+                 WHERE c.deck_id = ?1
+                 GROUP BY d",
+                Some(d_id),
+            );
+        } else {
+            collect_rows(
+                "SELECT date(reviewed_at, 'localtime') AS d, COUNT(*)
+                 FROM review_logs
+                 GROUP BY d",
+                None,
+            );
+        }
+    }
+
+    let mut daily_history = Vec::with_capacity(14);
+    for days_ago in (0..14).rev() {
+        let day = today_local - Duration::days(days_ago);
+        let count = counts_by_day.get(&day).copied().unwrap_or(0);
+        daily_history.push(DailyReviewPoint {
+            date: day.format("%m-%d").to_string(),
+            count,
+        });
+    }
+
+    // Compute unbounded streak starting from today (or yesterday if today hasn't been studied yet)
+    let mut streak_days: i64 = 0;
+    let mut cursor = if counts_by_day.get(&today_local).copied().unwrap_or(0) > 0 {
+        today_local
+    } else {
+        today_local - Duration::days(1)
+    };
+    while counts_by_day.get(&cursor).copied().unwrap_or(0) > 0 {
+        streak_days += 1;
+        cursor -= Duration::days(1);
+    }
+
+    Ok(StudyProgressSummary {
+        total_cards,
+        new_cards,
+        learning_cards,
+        mastered_cards,
+        due_count,
+        flagged_count,
+        reviewed_today,
+        total_reviews,
+        accuracy_pct,
+        streak_days,
+        daily_history,
+    })
+}
+
+/// Resets FSRS learning progress (and clears review_logs) for a specific deck or all decks.
+#[tauri::command]
+pub fn reset_study_progress(
+    app: AppHandle,
+    db: State<'_, DbState>,
+    deck_id: Option<String>,
+) -> Result<usize, String> {
+    let mut conn = db.0.lock().unwrap_or_else(|e| e.into_inner());
+    let tx = conn
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(|e| e.to_string())?;
+    let now = Utc::now().to_rfc3339();
+
+    let scoped_deck = deck_id
+        .as_deref()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty() && *s != "all");
+
+    let affected = if let Some(d_id) = scoped_deck {
+        tx.execute(
+            "DELETE FROM review_logs WHERE card_id IN (SELECT id FROM cards WHERE deck_id = ?1)",
+            params![d_id],
+        )
+        .map_err(|e| e.to_string())?;
+        tx.execute(
+            "UPDATE cards SET
+                fsrs_state = 0, due_at = ?1, stability = 0.0, difficulty = 0.0,
+                elapsed_days = 0, scheduled_days = 0, learning_steps = 0, reps = 0, lapses = 0,
+                last_review = NULL, flagged_for_review = 0, buried_until = NULL
+             WHERE deck_id = ?2",
+            params![&now, d_id],
+        )
+        .map_err(|e| e.to_string())?
+    } else {
+        tx.execute("DELETE FROM review_logs", [])
+            .map_err(|e| e.to_string())?;
+        tx.execute(
+            "UPDATE cards SET
+                fsrs_state = 0, due_at = ?1, stability = 0.0, difficulty = 0.0,
+                elapsed_days = 0, scheduled_days = 0, learning_steps = 0, reps = 0, lapses = 0,
+                last_review = NULL, flagged_for_review = 0, buried_until = NULL",
+            params![&now],
+        )
+        .map_err(|e| e.to_string())?
+    };
+
+    tx.commit().map_err(|e| e.to_string())?;
+    emit_data_changed(&app);
+    Ok(affected)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::DateTime;
+
+    #[test]
+    fn test_init_schema_learning_steps_roundtrip_and_reset() {
+        let conn = Connection::open_in_memory().expect("in-memory sqlite");
+        init_schema(&conn).expect("init_schema succeeds");
+
+        // Verify starter card seed_1 exists and defaults learning_steps to 0
+        let initial_steps: i64 = conn
+            .query_row(
+                "SELECT learning_steps FROM cards WHERE id = 'seed_1'",
+                [],
+                |r| r.get(0),
+            )
+            .expect("seed_1 present");
+        assert_eq!(initial_steps, 0);
+
+        // Update learning_steps and read back via row_to_card
+        conn.execute(
+            "UPDATE cards SET learning_steps = 2, fsrs_state = 1, reps = 1 WHERE id = 'seed_1'",
+            [],
+        )
+        .expect("update learning_steps");
+
+        let card = conn
+            .query_row(
+                &format!("SELECT {CARD_SELECT_COLS} FROM cards WHERE id = 'seed_1'"),
+                [],
+                row_to_card,
+            )
+            .expect("row_to_card succeeds");
+        assert_eq!(card.learning_steps, 2);
+
+        // Simulate reset_study_progress reset query
+        conn.execute(
+            "UPDATE cards SET
+                fsrs_state = 0, stability = 0.0, difficulty = 0.0,
+                elapsed_days = 0, scheduled_days = 0, learning_steps = 0, reps = 0, lapses = 0,
+                last_review = NULL, flagged_for_review = 0, buried_until = NULL",
+            [],
+        )
+        .expect("reset cards");
+
+        let reset_steps: i64 = conn
+            .query_row(
+                "SELECT learning_steps FROM cards WHERE id = 'seed_1'",
+                [],
+                |r| r.get(0),
+            )
+            .expect("seed_1 after reset");
+        assert_eq!(reset_steps, 0);
+    }
+
+    #[test]
+    fn test_local_day_bounds_utc_bounds_window() {
+        let date = NaiveDate::from_ymd_opt(2026, 6, 15).expect("valid date");
+        let (start, end) = local_day_bounds_utc(date);
+
+        let start_dt = DateTime::parse_from_rfc3339(&format!("{start}Z"))
+            .expect("start parses as UTC");
+        let end_dt = DateTime::parse_from_rfc3339(&format!("{end}Z"))
+            .expect("end parses as UTC");
+        let hours = (end_dt - start_dt).num_hours();
+        assert!(
+            (23..=25).contains(&hours),
+            "expected 23..=25 hours for a local day, got {hours}"
+        );
+        assert!(start < end);
+
+        // A timestamp 1 second after start falls inside [start, end)
+        let inside = (start_dt + Duration::seconds(1))
+            .with_timezone(&Utc)
+            .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        assert!(inside >= start && inside < end);
+
+        // End itself is excluded
+        let at_end = end_dt
+            .with_timezone(&Utc)
+            .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        assert!(!(at_end < end));
+    }
+}

@@ -1,0 +1,22 @@
+# Dependencies
+node_modules/
+.pnpm-store/
+
+# Build outputs
+dist/
+dist-ssr/
+src-tauri/target/
+PlayScholar.exe
+
+# Local env & OS
+.env
+.env.local
+.DS_Store
+Thumbs.db
+
+# IDE & local agent notes
+.vscode/*
+!.vscode/extensions.json
+.idea/
+.agents/
+初版计划.md
