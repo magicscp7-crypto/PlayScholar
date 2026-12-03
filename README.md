@@ -3,7 +3,7 @@
 **边玩边学 · 开源桌面悬浮刷题、新技能习得与 FSRS 记忆伴学工具**  
 **Learn While Playing · Open-Source Floating Study Overlay, Skill-Learning & FSRS Companion**
 
-[![License: MIT](https://img.shields.io/badge/License-MIT-indigo.svg)](#license)
+[![License: GPL v3](https://img.shields.io/badge/License-GPLv3-indigo.svg)](./LICENSE)
 [![Tauri v2](https://img.shields.io/badge/Tauri-v2-24C8DB.svg)](https://tauri.app/)
 [![Windows](https://img.shields.io/badge/Platform-Windows%2010%2F11-0078D6.svg)](#)
 [![GitHub Release](https://img.shields.io/github/v/release/magicscp7-crypto/PlayScholar?color=emerald)](https://github.com/magicscp7-crypto/PlayScholar/releases)
@@ -111,6 +111,6 @@ PlayScholar 仅使用标准 Windows 外部置顶透明窗口（`WS_EX_NOACTIVATE
 - **开源未签名安装包提示**：当前开源安装包尚未购买商业代码签名证书，首次运行可能弹出 Windows SmartScreen 提示，点击「更多信息 → 仍要运行」即可，或直接从源码自行执行 `pnpm tauri build` 构建。
 
 ## License
-MIT
+[GNU General Public License v3.0 (GPL-3.0)](./LICENSE)
 
 > Community link to [LINUX DO](https://linux.do/).
