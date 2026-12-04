@@ -1,6 +1,6 @@
 # PlayScholar
 
-**边玩边学 · 开源桌面悬浮刷题、新技能习得与 FSRS 记忆伴学工具**
+**边玩边学 · 开源桌面悬浮刷题、系统化技能习得与 FSRS 记忆伴学工具（v1.0.3）**
 
 **简体中文** | [English](./README_EN.md)
 
@@ -9,91 +9,129 @@
 [![Windows](https://img.shields.io/badge/Platform-Windows%2010%2F11-0078D6.svg)](#)
 [![GitHub Release](https://img.shields.io/github/v/release/magicscp7-crypto/PlayScholar?color=emerald)](https://github.com/magicscp7-crypto/PlayScholar/releases)
 
-PlayScholar 将**系统化学习（从零入门一门新技能、考证面试、外语积累、专业书精读、大学课件冲刺）**与 PC 游戏的**碎片时间**（匹配排队、对手思考、动画演出、修机/观战、单机刷图）无缝结合。
+PlayScholar 将**系统化学习（大学课件冲刺、考证面试、外语积累、专业书精读、从零入门新技能）**自然融入 PC 游戏的**碎片时间**（匹配排队、对手思考、动画演出、观战或单机休闲）。
 
-基于 **Tauri v2 + React + TypeScript + `ts-fsrs`** 构建，安装包轻量、零 Python 重型依赖，**严禁任何 DLL 注入、内存读取或图形层 Hook**，反作弊 100% 安全。
+基于 **Tauri v2 + React + TypeScript + `ts-fsrs`** 构建，安装包轻量、零 Python 依赖，**零 DLL 注入、零进程内存读取、零图形层 Hook**，反作弊完全安全。
 
 ---
 
-## 演示预览 / Preview
+## 演示预览
 
-### 1. 悬浮窗 `1-4` 单键极速刷题 & 挖空翻面（GIF）
+### 1. 悬浮窗 `1-4` 单键刷题、挖空翻面 & 按需快捷键面板
 <p align="center">
-  <img src="./docs/assets/demo-overlay-quiz.gif" alt="PlayScholar Floating Overlay Quiz Demo" width="520" />
+  <img src="./docs/assets/demo-overlay-quiz.gif" alt="PlayScholar 悬浮窗刷题与按需快捷键面板演示" width="520" />
 </p>
 
-### 2. 主界面完整导览（FSRS 总览 / 多卡组 / 动态考官掌握图谱 / 游戏预设）
+### 2. 主界面完整导览（Editorial 总览 / 3×3 配色矩阵 / 卡组 / 动态考官 / 三标签页游戏预设）
 <p align="center">
-  <img src="./docs/assets/demo-app-tour.gif" alt="PlayScholar Main App Tour" width="880" />
+  <img src="./docs/assets/demo-app-tour.gif" alt="PlayScholar 主界面导览" width="880" />
 </p>
 
-### 3. 核心页面高清截图
+### 3. 核心页面截图
 
-| 学习总览 & FSRS 记忆调度 | 课件与多技能卡组管理 |
-| :---: | :---: |
-| ![学习总览](./docs/assets/overview.png) | ![课件与卡组](./docs/assets/decks.png) |
-
-| 动态考官 & 知识掌握图谱 | 游戏预设 & 键鼠手柄自定义 |
-| :---: | :---: |
-| ![动态考官掌握图谱](./docs/assets/dynamic-mastery.png) | ![游戏预设](./docs/assets/profiles.png) |
-
----
-
-## 下载与零门槛体验 / Download & Quick Start
-
-1. 前往 **[GitHub Releases](https://github.com/magicscp7-crypto/PlayScholar/releases)** 下载最新的 Windows 安装包（`.exe` / `.msi`）。
-2. 双击安装并启动（开源未签名包如弹出 SmartScreen 提示，见下方[安全声明](#反作弊与安全声明--anti-cheat-safety--windows-smartscreen)）。
-3. **开箱即用**：首次启动自带中英双语体验卡组，**无需配置 API Key** 即可立即体验悬浮窗、FSRS 调度与 Edge-TTS 语音磨耳朵。
-4. **BYOK（自带 Key）**：如需 AI 制卡或动态变式出题，可在设置页填入任意 **OpenAI 兼容接口（支持自定义 Base URL，兼容 DeepSeek、通义千问、OpenAI 及各类中转站/公益站）**。
-
----
-
-## 适用场景：不止于大学课件 / Use Cases
-
-PlayScholar 不仅适合大学期末/期中课件突击，理论上可以帮你**从零开始系统学习任意一门新技能或知识领域**：
-
-- **从零学习新技能 / 技术栈**：搭配内置 **MCP Server (`playscholar-mcp`)** 接入 Claude Desktop / Cursor 等 AI Agent，直接按学习路径从零生成概念卡、场景选择题与实操辨析卡，或者导入技术文档 / Markdown 笔记。
-- **外语与跨语言学习**：支持多语种学习模式、双语揭示顺序控制与 Edge-TTS 自然中英/多语混读，在游戏间隙磨耳朵背单词与表达。
-- **考证、面试与专业书籍**：导入教材 PDF / 题库 Markdown / 现有 Anki 卡组（`.apkg`），通过 FSRS 科学复习 + 动态多维出题检验真实理解。
-- **大学课程高分复习**：课件 PDF/PPTX/DOCX 逐页解析 + 覆盖热力表审计，确保重要考点零遗漏，考前支持倒计时冲刺与模拟考。
+<table>
+  <tr>
+    <th align="center">Editorial 学习总览 & FSRS 统计</th>
+    <th align="center">3×3 主题配色矩阵 & 零捆绑字体管理</th>
+  </tr>
+  <tr>
+    <td align="center"><img src="./docs/assets/overview.png" alt="Editorial 学习总览与 FSRS 统计" /></td>
+    <td align="center"><img src="./docs/assets/settings-theme.png" alt="3×3 主题配色矩阵与零捆绑字体管理" /></td>
+  </tr>
+  <tr>
+    <th align="center">课件与多技能卡组管理</th>
+    <th align="center">动态考官 & 5 阶段掌握度矩阵</th>
+  </tr>
+  <tr>
+    <td align="center"><img src="./docs/assets/decks.png" alt="课件与卡组管理" /></td>
+    <td align="center"><img src="./docs/assets/dynamic-mastery.png" alt="动态考官与掌握度矩阵" /></td>
+  </tr>
+  <tr>
+    <th colspan="2" align="center">三标签页游戏预设、运行窗口进程拾取器 & 智能场景触发</th>
+  </tr>
+  <tr>
+    <td colspan="2" align="center"><img src="./docs/assets/profiles.png" alt="三标签页游戏预设、进程拾取器与智能场景触发" width="760" /></td>
+  </tr>
+</table>
 
 ---
 
-## 核心特性 / Key Features
+## 下载与快速开始
 
-- **多源导入与零 Python 依赖制卡流水线**
-  - **文档解析**：本地 `pdf.js` / `jszip` 直接解析 **PDF / PPTX / DOCX**，普通文字页走低成本文本 LLM，公式/图表/扫描页自动按需走视觉模型。
-  - **两阶段审计 + 断点续传**：先生成「逐页覆盖热力表」标出 0 考点异常页并支持一键视觉重扫，再批量生成双轨卡片。
-  - **生态互通**：支持 **Anki (`.apkg`)、Markdown、CSV/TSV、JSON** 导入导出，以及完整数据库一键备份/恢复。
-  - **AI Agent MCP 联动**：内置 `playscholar-mcp` 服务，可让 AI 助手直接向你的本地题库规划大纲并写入高质量卡片，实现「从零学新技能」自动化制卡。
-- **双轨卡片、FSRS 调度与动态多维检验**
-  - 同一知识点同时支持「概念挖空卡」与「4 选 1 选择题」，基于 `ts-fsrs` 独立调度并启用姊妹卡避让（Sibling Burying），支持考前倒计时冲刺模式。
-  - **动态变式出题与掌握度矩阵**：针对知识点按多维度视角动态生成新题，追踪 `未见过 / 薄弱 / 成长中 / 已验证 / 已掌握` 状态，避免只会背固定题面。
-  - **单键极速流 + 赛后复盘 + 模拟考**：游戏中按 `1-4` 直接判分（答错记 `Again` 并自动进入赛后错题复盘；答对记 `Good` 并支持停留期一键覆写 `Hard/Easy`）。
-- **跨游戏无感悬浮与多外设防误触（Game Profiles）**
-  - Windows 原生外部置顶透明窗（`WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW`），永不抢占游戏焦点。
-  - 默认「全穿透锁」杜绝鼠标误触，按住 `Alt` 临时解锁；回合制预设支持 250ms 延时悬停唤醒。
-  - 内置 3 套通用原型预设（回合制胶囊 / 实时动作顶部防遮挡横条 / 通用桌面伴学），支持前台 `.exe` 自动无感切换与 **Panic Key 一键隐身 + 静音**。
-  - 支持全局快捷键、Raw Input 鼠标侧键、XInput 手柄操控，以及**单机模拟器定时自动暂停答题模式**（含实时前台进程与倒计时诊断）。
-- **语音磨耳朵模式（TTS Audio Loop）**
-  - Rust 原生 Edge-TTS（免费免 Key、中英混读自然、预缓存零延迟）+ 自定义 TTS 接口 / 音色参考文件 + Windows 系统语音离线兜底，支持 `读题 → 默答停顿 → 报答案解析 → 自动切题`。
+1. 前往 **[GitHub Releases](https://github.com/magicscp7-crypto/PlayScholar/releases)** 下载最新 Windows 安装包（`.exe` / `.msi`）。
+2. 安装后即可启动；若使用源码目录或便携启动，可直接运行根目录下的 `start-playscholar.bat`。如遇管理员权限运行的游戏导致全局热键受 Windows UIPI 隔离，可使用 `start-playscholar-admin.bat` 一键以管理员权限拉起。
+3. **开箱即用（零 Key 体验）**：内置双语示例卡组，无需配置任何 API Key 即可体验悬浮窗刷题、FSRS 记忆调度与 Edge-TTS 语音朗读。
+4. **BYOK（自带模型接口）**：需要 AI 制卡、动态考官变式出题或错因微诊断时，可在设置中填入任意 **OpenAI 兼容接口**（支持 DeepSeek、通义千问 Qwen、OpenAI、本地 Ollama / LM Studio 及各类自定义 Base URL 中转站）。
 
 ---
 
-## 本地开发与源码构建 / Development
+## 核心特性（v1.0.3 完整功能集）
 
-### 环境要求 / Prerequisites
-- **Node.js** >= 20 & **pnpm** >= 9
-- **Rust** (stable, `x86_64-pc-windows-msvc`)
-- **Visual Studio 2022 C++ Build Tools** (Desktop development with C++ + Windows 10/11 SDK)
+### 1. Editorial 界面、3×3 配色矩阵与零捆绑字体
+- **克制的编辑部视觉语言**：全新 Editorial 卡片层级、清晰的排版节奏与低干扰留白，主窗口与悬浮窗进度条同步遵循同一套设计 Token。
+- **3×3 配色矩阵**：3 套基底画布（`暖纸/暖炭 Warm Paper/Charcoal`、`石板/石板夜 Slate`、`墨绿/墨青 Ink & Moss`）× 3 套强调色（`赭石琥珀 Ochre`、`钴蓝 Cobalt`、`苔绿 Moss`），支持 **浅色 / 深色 / 跟随系统**，并可开启**深浅模式分别指定配色方案**。
+- **零捆绑运行时字体系统**：默认使用原生系统字体栈，**安装包体积增量 0 MB**；支持随时导入本地 `.ttf/.otf/.woff2` 字体，或一键在线下载官方开源字体包（`IBM Plex Sans`、`JetBrains Mono`、`Inter`、`LXGW WenKai 霞鹜文楷`、`Source Han Sans CN 思源黑体`）。
 
-### 本地运行 / Run Locally
+### 2. 反作弊安全悬浮窗与智能场景触发（Smart Scene Trigger）
+- **原生非激活外置 HUD**：采用 Windows 原生外部置顶透明窗（`WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW`），绝不抢占游戏窗口焦点。
+- **防误触交互与布局**：默认开启全穿透锁，按住 `Alt` 临时解锁交互；提供 **5 套悬浮布局**，内置**按需一键展开的快捷键速查面板**，保持日常视口极简干净。
+- **运行窗口进程拾取器**：自动列出当前活跃桌面应用并过滤系统外壳噪声窗口，一键绑定目标游戏 `.exe`。
+- **离线 `Windows.Media.Ocr` 场景触发**：基于 Windows 原生离线 WinRT OCR 执行全窗口扫描与语义匹配，支持对可拖拽 UI（如《第五人格》匹配排队条）进行**自动坐标追踪随动**，并在截图采集前**自动遮罩 PlayScholar 自身悬浮窗**防止误识别。
+- **视觉指纹采样与排位保护**：支持 8×8 感知哈希 `dHash` + 亮度/饱和度视觉指纹采样（切回游戏自动抓帧对比），以及 **高 APM 排位专注保护（High-APM Ranked Focus Guard）**，避免激战操作时突然弹窗。
+- **可选伴学反馈**：支持按需开启 **XInput 手柄微震动提示**（入场/连击/对错）及**游戏退出学习小结报告**。
+
+### 3. FSRS 记忆调度、复习容错与动态考官
+- **双轨调度与考前冲刺**：同一知识点支持「概念挖空（Cloze）」与「4 选 1 选择题（MCQ）」，由 `ts-fsrs` 独立调度并启用姊妹卡避让（Sibling Burying），支持考前倒计时冲刺模式。
+- **离线 21 参数 FSRS 权重优化器**：纯本地基于你的历史复习日志拟合优化 21 维 FSRS 参数，越用越贴合个人记忆曲线。
+- **5 秒复习撤销（`Ctrl+Alt+Z`）**：手滑按错或临时反悔可在 5 秒内一键回滚上一张卡片的评分与调度状态。
+- **正向节律激励**：支持单次学习微目标（Session Micro-Goals）与**非惩罚性连续天数冻结保护（Streak Freeze）**，中断一天不会清零归零。
+- **动态考官 5 阶段掌握度矩阵**：实时追踪知识点的 `未见过 → 薄弱 → 成长中 → 已验证 → 已掌握` 五级状态，多角度动态出题检验真实理解。
+- **赛后闭环复盘与 AI 错因微诊断**：对局中答错自动记为 `Again` 并归集至赛后错题专练；支持调用 AI 进行单题**错因微诊断（Misconception Micro-Diagnosis）**并将易错点一键追加至卡片解析。
+
+### 4. 免动手语音朗读与听力跟读模式
+- **多引擎原生语音**：内置 Rust 原生 **Edge-TTS**（免费免 Key、中英混读自然、预缓存零延迟），支持自定义 TTS 接口与 Windows SAPI 离线兜底。
+- **刷题语音 vs 听力跟读双模式**：
+  - **刷题语音模式**：自动 `读题 → 停顿思考 → 报答案与解析`。
+  - **听力跟读模式（Shadowing Mode）**：支持常速/慢速多轮复读与节拍器提示，**严格仅支持手动切换下一题，绝不自动跳过**，专注听辨与开口跟读。
+- **WASAPI 游戏音频自动闪避（Auto-Ducking）**：通过 Windows WASAPI 只读音量监听，当游戏内出现高响度音效或语音时自动压低或避让学习语音，不干扰听声辨位。
+
+### 5. 零 Python 导入、云同步与开放生态
+- **本地文档解析与两阶段覆盖审计**：本地直接解析 **PDF / PPTX / DOCX**，先通过两阶段审计生成「逐页覆盖热力表」定位 0 考点漏页并按需视觉重扫，再批量生成双轨卡片。
+- **内置 MCP Server（`playscholar-mcp`）**：随安装包直接打包 `playscholar-mcp` 二进制，可接入 **Claude Desktop / Cursor** 等 AI 客户端，由 Agent 直接规划学习大纲并写入本地卡组。
+- **WebDAV 云端同步**：支持加密 WebDAV 备份与拉取，上传前自动脱敏剥离敏感密钥，拉取前自动创建本地安全快照以防误覆盖。
+- **AnkiConnect 双向桥接与全格式互通**：支持本地 `127.0.0.1:8765` **AnkiConnect 双向同步**，并支持 **`.apkg` / Markdown / CSV / JSON** 导入导出。
+
+---
+
+## 安全与反作弊保证
+
+PlayScholar 的全部能力均建立在系统公开、只读或明确授权的标准桌面 API 之上：
+
+- **反作弊零侵入**：不使用任何 DLL 注入、驱动加载、进程内存读写或 DirectX/Vulkan 渲染劫持；仅使用标准外部置顶透明窗口（`WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW`）、只读前台进程名查询（`PROCESS_QUERY_LIMITED_INFORMATION`）、全局快捷键、Raw Input 与只读 XInput 状态。对在线竞技游戏默认开启 `online_strict` 模式，硬性禁止任何模拟按键输出。
+- **SSRF 防护 AI 代理**：所有 AI 请求统一经由 Rust 端校验转发，拦截内网探测、云元数据地址（如 `169.254.169.254`）及非法协议跳转。
+- **DPAPI 凭据加密与备份脱敏**：API Key 与 WebDAV 密码在本地通过 Windows **DPAPI** 加密存储；导出备份与云同步包自动剥离敏感凭据。
+- **最小权限窗口隔离**：Tauri 主窗口（`main`）与悬浮窗（`overlay`）分离配置独立 `capabilities`，悬浮窗仅拥有事件通信、拖拽与调整尺寸等最小权限。
+- **实用建议**：
+  - 游戏显示模式建议设为 **无边框窗口化（Borderless Windowed）**，确保外部置顶窗正常显示。
+  - 若目标游戏以管理员权限运行，请使用 `start-playscholar-admin.bat` 启动 PlayScholar，避免 Windows UIPI 屏蔽全局热键。
+  - 开源版本未使用商业代码签名证书，首次运行若弹出 Windows SmartScreen 提示，点击「更多信息 → 仍要运行」或从源码自行构建即可。
+
+---
+
+## 本地开发与构建
+
+### 环境要求
+- **Node.js** >= 20 与 **pnpm** >= 9
+- **Rust**（stable，`x86_64-pc-windows-msvc`）
+- **Visual Studio 2022 C++ Build Tools**（使用 C++ 的桌面开发 + Windows 10/11 SDK）
+
+### 本地运行
 ```bash
 pnpm install
 pnpm tauri dev
 ```
 
-### 生产构建 / Build
+### 生产构建
 ```bash
 pnpm build
 pnpm tauri build
@@ -101,15 +139,8 @@ pnpm tauri build
 
 ---
 
-## 反作弊与安全声明 / Anti-Cheat Safety & Windows SmartScreen
-
-PlayScholar 仅使用标准 Windows 外部置顶透明窗口（`WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW`）、只读前台窗口进程名查询（`PROCESS_QUERY_LIMITED_INFORMATION`）、以及按需启用的全局快捷键 / Raw Input 鼠标侧键与只读 XInput 手柄状态，**绝不进行任何 DLL 注入、进程内存读取、驱动加载或 DirectX/Vulkan Hook**。对于联网竞技游戏，系统强制处于「网游严格模式（`online_strict`）」并硬性拦截任何模拟按键输入。
-
-- **显示模式建议**：游戏内请将显示模式设为 **「无边框窗口化（Borderless Windowed）」** 以获得最佳置顶体验。
-- **管理员权限游戏（UIPI）**：部分网游以管理员权限运行时，Windows UIPI 会隔离普通权限应用的全局热键；如遇热键无响应，可右键以管理员身份运行 PlayScholar。
-- **开源未签名安装包提示**：当前开源安装包尚未购买商业代码签名证书，首次运行可能弹出 Windows SmartScreen 提示，点击「更多信息 → 仍要运行」即可，或直接从源码自行执行 `pnpm tauri build` 构建。
-
 ## License
+
 [GNU General Public License v3.0 (GPL-3.0)](./LICENSE)
 
-> Community link to [LINUX DO](https://linux.do/).
+> 社区交流：[LINUX DO](https://linux.do/)

@@ -1,6 +1,6 @@
 # PlayScholar
 
-**Learn While Playing · Open-Source Floating Study Overlay, Skill-Learning & FSRS Companion**
+**Learn While Playing · Open-Source Floating Study Overlay, Skill-Learning & FSRS Companion (v1.0.3)**
 
 [简体中文](./README.md) | **English**
 
@@ -9,78 +9,116 @@
 [![Windows](https://img.shields.io/badge/Platform-Windows%2010%2F11-0078D6.svg)](#)
 [![GitHub Release](https://img.shields.io/github/v/release/magicscp7-crypto/PlayScholar?color=emerald)](https://github.com/magicscp7-crypto/PlayScholar/releases)
 
-PlayScholar seamlessly combines **structured learning (picking up a new skill from scratch, tech interviews, certifications, foreign languages, textbooks, and university exam prep)** with the **idle micro-moments of PC gaming** (matchmaking queues, opponent turns, cutscenes, spectating, or casual grinding).
+PlayScholar turns **PC gaming micro-downtime** (matchmaking queues, opponent turns, cutscenes, spectating, or casual grinding) into steady progress across **structured learning—from university exam prep and certifications to technical interviews, foreign languages, textbooks, and picking up new skills from scratch**.
 
-Built with **Tauri v2 + React + TypeScript + `ts-fsrs`**, it ships as a lightweight native installer with zero heavy Python dependencies and **strictly zero DLL injection, zero memory reading, and zero graphics-layer hooking**—100% anti-cheat safe.
+Built with **Tauri v2 + React + TypeScript + `ts-fsrs`**, it ships as a compact native Windows app with zero Python dependencies and **strictly zero DLL injection, zero process memory reads, and zero graphics-layer hooks**.
 
 ---
 
 ## Preview
 
-### 1. Floating Overlay `1-4` Rapid Quiz & Cloze Reveal (GIF)
+### 1. Floating Overlay `1-4` Quiz, Cloze Reveal & On-Demand Hotkey Sheet
 <p align="center">
-  <img src="./docs/assets/demo-overlay-quiz.gif" alt="PlayScholar Floating Overlay Quiz Demo" width="520" />
+  <img src="./docs/assets/demo-overlay-quiz.gif" alt="PlayScholar Floating Overlay Quiz and On-Demand Hotkey Sheet Demo" width="520" />
 </p>
 
-### 2. Main App Tour (FSRS Overview / Multi-Skill Decks / Dynamic Mastery Matrix / Game Profiles)
+### 2. Main App Tour (Editorial Overview / 3×3 Palette Matrix / Decks / Dynamic Mastery / 3-Tab Profiles)
 <p align="center">
   <img src="./docs/assets/demo-app-tour.gif" alt="PlayScholar Main App Tour" width="880" />
 </p>
 
-### 3. High-Resolution Screenshots
+### 3. Feature Screenshots
 
-| FSRS Overview & Study Analytics | Multi-Skill Decks & Courseware |
-| :---: | :---: |
-| ![Study Overview](./docs/assets/overview.png) | ![Decks Management](./docs/assets/decks.png) |
-
-| Dynamic Examiner & Mastery Matrix | Game Profiles & Peripheral Bindings |
-| :---: | :---: |
-| ![Dynamic Mastery Matrix](./docs/assets/dynamic-mastery.png) | ![Game Profiles](./docs/assets/profiles.png) |
+<table>
+  <tr>
+    <th align="center">Editorial Overview & FSRS Analytics</th>
+    <th align="center">3×3 Theme Matrix & Zero-Bundle Font Manager</th>
+  </tr>
+  <tr>
+    <td align="center"><img src="./docs/assets/overview.png" alt="Editorial Overview and FSRS Analytics" /></td>
+    <td align="center"><img src="./docs/assets/settings-theme.png" alt="3x3 Theme Matrix and Zero-Bundle Font Manager" /></td>
+  </tr>
+  <tr>
+    <th align="center">Decks & Courseware Management</th>
+    <th align="center">Dynamic Examiner & 5-Stage Mastery Matrix</th>
+  </tr>
+  <tr>
+    <td align="center"><img src="./docs/assets/decks.png" alt="Decks and Courseware Management" /></td>
+    <td align="center"><img src="./docs/assets/dynamic-mastery.png" alt="Dynamic Examiner and Mastery Matrix" /></td>
+  </tr>
+  <tr>
+    <th colspan="2" align="center">3-Tab Game Profiles, Running Window Process Picker & Smart Scene Trigger</th>
+  </tr>
+  <tr>
+    <td colspan="2" align="center"><img src="./docs/assets/profiles.png" alt="3-Tab Game Profiles, Process Picker and Smart Scene Trigger" width="760" /></td>
+  </tr>
+</table>
 
 ---
 
 ## Download & Quick Start
 
-1. Go to **[GitHub Releases](https://github.com/magicscp7-crypto/PlayScholar/releases)** and download the latest Windows installer (`.exe` / `.msi`).
-2. Install and launch (if Windows SmartScreen prompts for an unsigned open-source binary, see [Anti-Cheat Safety & Windows SmartScreen](#anti-cheat-safety--windows-smartscreen) below).
-3. **Zero-Config Out of the Box**: Ships with a built-in bilingual demo deck—try the floating overlay, FSRS scheduling, and Edge-TTS audio loop immediately **without any API Key**.
-4. **BYOK (Bring Your Own Key)**: For AI card generation or dynamic variant quizzes, configure any **OpenAI-compatible endpoint** in Settings (supports custom Base URLs, DeepSeek, Qwen, OpenAI, and third-party relays).
+1. Download the latest Windows installer (`.exe` / `.msi`) from **[GitHub Releases](https://github.com/magicscp7-crypto/PlayScholar/releases)**.
+2. Install and launch—or run `start-playscholar.bat` from the app/source directory. If your game runs as Administrator and Windows UIPI isolates global hotkeys, launch with `start-playscholar-admin.bat` for elevated hotkey parity.
+3. **Zero-Key Out of the Box**: Includes a built-in bilingual starter deck so you can test the floating overlay, FSRS scheduling, and Edge-TTS voice playback immediately without any API key.
+4. **BYOK OpenAI-Compatible Endpoints**: Connect DeepSeek, Qwen, OpenAI, local Ollama / LM Studio, or any custom OpenAI-compatible relay in Settings for AI card generation, dynamic examiner variants, and misconception diagnosis.
 
 ---
 
-## Use Cases: Beyond University Courseware
+## Core Features (v1.0.3)
 
-PlayScholar isn't limited to university exam cramming—it is designed to help you **learn virtually any new skill or knowledge domain from scratch**:
+### 1. Editorial UI, 3×3 Palette Matrix & Zero-Bundle Fonts
+- **Editorial Design System**: Clean typographic hierarchy, calm contrast, and synchronized tokens across the main workspace and floating HUD progress bar.
+- **3×3 Palette Matrix**: Combine **3 Canvas Bases** (`Warm Paper / Charcoal`, `Slate Light / Night`, `Ink & Moss`) × **3 Accents** (`Ochre`, `Cobalt`, `Moss`) across **Light / Dark / Follow System** modes, with optional **split light/dark palette pairing**.
+- **Zero-Bundle Runtime Font Manager**: Uses your native system font stack by default (**0 MB added to the installer**). Import local `.ttf/.otf/.woff2` fonts or download verified open-source font packs on demand in one click (`IBM Plex Sans`, `JetBrains Mono`, `Inter`, `LXGW WenKai`, `Source Han Sans CN`).
 
-- **Learning a New Skill / Tech Stack from Scratch**: Connect the built-in **MCP Server (`playscholar-mcp`)** to AI Agents like Claude Desktop or Cursor so they can design a curriculum and write concept cards, scenario MCQs, and misconception checks directly into your local database—or import technical docs and Markdown notes.
-- **Foreign Language Learning**: Multi-language study modes, configurable bilingual reveal order, and natural Edge-TTS voice playback let you drill vocabulary and expressions hands-free between matches.
-- **Certifications, Interviews & Technical Books**: Import textbook PDFs, Markdown question banks, or existing **Anki (`.apkg`)** decks, then test real understanding with FSRS + dynamic multi-angle questions.
-- **University Course Mastery**: Page-by-page PDF/PPTX/DOCX parsing with a visual coverage heatmap ensures zero missed exam topics, backed by countdown crunch mode and closed-book mock exams.
+### 2. Anti-Cheat Safe Overlay & Smart Scene Trigger
+- **External Non-Activating HUD**: Built on standard Windows topmost transparent windows (`WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW`) so it never steals game focus.
+- **Click-Through Safety & 5 Layouts**: Full click-through lock by default with hold-`Alt` temporary unlock, 5 HUD layouts, and a **1-click on-demand hotkey sheet** that stays hidden until needed.
+- **Running Window Process Picker**: Lists active desktop applications while filtering Windows shell noise so binding a game `.exe` takes seconds.
+- **Offline `Windows.Media.Ocr` Scene Trigger**: Performs local WinRT OCR full-window scans with **automatic coordinate follow-up tracking** (ideal for draggable UI elements like Identity V's queue bar) and **overlay self-masking** prior to capture so the HUD never triggers itself.
+- **Visual `dHash` Sampling & Ranked Guard**: Computes 8×8 perceptual `dHash` + luma/saturation fingerprints (including switch-to-game auto-capture) alongside **High-APM Ranked Focus Guard** to suppress prompts during intense mechanical play.
+- **Opt-In Tactile & Session Feedback**: Optional **XInput controller micro-rumble** cues and an automatic **game-exit study summary report**.
+
+### 3. FSRS Scheduling, Review Safety & Dynamic Examiner
+- **Dual-Track Cards & Crunch Mode**: Generates paired **Cloze** and **4-Option MCQ** cards per concept, independently scheduled via `ts-fsrs` with sibling burying and exam-countdown crunch mode.
+- **Offline 21-Parameter FSRS Optimizer**: Trains all 21 FSRS weights locally against your personal review log history without uploading data.
+- **5s Review Undo (`Ctrl+Alt+Z`)**: Instant 5-second rollback for mispressed ratings or accidental advances, restoring exact FSRS state.
+- **Session Micro-Goals & Non-Punitive Streak Freeze**: Track bite-sized session targets and protect study streaks with automatic streak freezes rather than punishing missed days.
+- **Dynamic Examiner 5-Stage Mastery Matrix**: Tracks concept progression (`Unseen → Fragile → Developing → Verified → Mastered`) via fresh multi-angle questions rather than static wording recall.
+- **Post-Match Wrong-Answer Drill & AI Misconception Micro-Diagnosis**: Automatically queues missed in-game cards (`Again`) into a closed-loop post-match review drill, with optional one-click **AI misconception micro-diagnosis** appendable directly to card explanations.
+
+### 4. Hands-Free Voice & Shadowing Mode
+- **Native Multi-Engine TTS**: Rust-native **Edge-TTS** (free, no key required, bilingual-ready, pre-cached) plus custom TTS endpoints and Windows SAPI offline fallback.
+- **Quiz Voice Mode vs. Listening & Shadowing Mode**:
+  - **Quiz Voice Mode**: Automated `Read Prompt → Think Pause → Reveal Answer & Explanation`.
+  - **Listening & Shadowing Mode**: Dedicated normal/slow repeat cycles and metronome cues with **manual advance only (never auto-skips)** for focused listening and speaking drills.
+- **Read-Only WASAPI Game Audio Auto-Ducking**: Monitors game audio peak levels via read-only Windows WASAPI to automatically duck or pause study speech when in-game sound or voice comms spike.
+
+### 5. Zero-Python Import, Cloud Sync & Ecosystem
+- **Local Document Parsing & 2-Stage Audit**: Parses **PDF / PPTX / DOCX** locally without Python, runs a 2-stage coverage heatmap audit to flag zero-concept slides for targeted vision rescan, and batches dual-track card generation.
+- **Bundled MCP Server (`playscholar-mcp`)**: Ships ready for **Claude Desktop / Cursor** integration so AI agents can structure study plans and author cards directly into your local database.
+- **WebDAV Cloud Sync**: Bidirectional WebDAV sync with automatic secret scrubbing before upload and pre-pull local safety snapshots before restoring.
+- **AnkiConnect Bridge & Open Formats**: Bidirectional **AnkiConnect (`127.0.0.1:8765`)** integration plus import/export for **`.apkg`**, **Markdown**, **CSV**, and **JSON**.
 
 ---
 
-## Key Features
+## Security & Anti-Cheat Guarantee
 
-- **Multi-Source Import & Zero-Python Card Generation Pipeline**
-  - **Local Document Parsing**: Uses `pdf.js` and `jszip` locally to parse **PDF / PPTX / DOCX**—plain text pages route to low-cost text LLMs while formula/diagram/scanned pages route on demand to vision models.
-  - **Two-Stage Audit & Resume**: Generates a page-by-page coverage heatmap highlighting zero-concept pages with one-click vision rescan and resumable batch generation.
-  - **Ecosystem Interop**: Import and export **Anki (`.apkg`), Markdown, CSV/TSV, JSON**, plus one-click full local backup/restore (`.playscholar.zip`).
-  - **Built-in MCP Server (`playscholar-mcp`)**: Allows AI assistants to directly organize decks and author high-quality study cards into your local SQLite database.
-- **Dual-Track Cards, FSRS Scheduling & Dynamic Examiner**
-  - Each knowledge point supports both **Cloze** and **4-Option MCQ** cards, independently scheduled via `ts-fsrs` with sibling burying and exam-countdown crunch mode.
-  - **Dynamic Variant Quizzes & Mastery Matrix**: Generates fresh multi-angle questions per concept and tracks mastery progression (`Unseen / Fragile / Developing / Verified / Mastered`) so you master concepts instead of memorizing wording.
-  - **Single-Key Rapid Flow + Post-Match Review + Mock Exams**: Press `1-4` in-game to grade instantly (wrong answers log `Again` and queue for post-match review; correct answers log `Good` with quick `Hard/Easy` override).
-- **Anti-Cheat Safe Overlay & Multi-Peripheral Control (Game Profiles)**
-  - Native Windows external topmost transparent window (`WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW`) that never steals game focus.
-  - Default **full click-through lock** prevents accidental misclicks; hold `Alt` to temporarily unlock, or enable 250ms hover-wakeup for turn-based games.
-  - 5 overlay layouts, automatic foreground `.exe` profile switching, and **Panic Key** one-tap hide + mute.
-  - Supports global hotkeys, Raw Input mouse side buttons, XInput gamepads, and **offline emulator timed auto-pause mode** with live foreground process & countdown diagnostics.
-- **Hands-Free Audio Loop (TTS)**
-  - Native Rust Edge-TTS (free, no API key required, natural bilingual voices, pre-cached for zero latency) + custom TTS endpoints / voice reference audio + Windows system speech offline fallback (`Read Question → Think Pause → Reveal Explanation → Auto Next`).
+PlayScholar operates strictly through documented, read-only or user-authorized Windows desktop interfaces:
+
+- **Zero Injection / Zero Hooks**: No DLL injection, no kernel drivers, no process memory reads, and no DirectX/Vulkan graphics hooks. Uses only external `WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW` windows, `PROCESS_QUERY_LIMITED_INFORMATION` foreground checks, global hotkeys, Raw Input, and read-only XInput polling. Online multiplayer profiles enforce `online_strict` mode and block all simulated keystrokes.
+- **SSRF-Hardened AI Proxy**: All model requests pass through Rust-side URL validation blocking loopback/private network probing, link-local metadata endpoints (`169.254.169.254`), and unsafe redirects.
+- **DPAPI Secret Encryption & Scrubbed Backups**: API keys and WebDAV credentials are encrypted locally via Windows **DPAPI** and automatically stripped from exported backups and cloud sync payloads.
+- **Least-Privilege Window Capabilities**: Separate Tauri capability manifests isolate the `main` window from the `overlay` window, restricting the overlay strictly to IPC events, window dragging, and resizing.
+- **Usage Notes**:
+  - Set games to **Borderless Windowed** mode for consistent topmost overlay rendering.
+  - Use `start-playscholar-admin.bat` when playing games that run elevated so Windows UIPI does not block global hotkeys.
+  - Because this open-source release is unsigned, Windows SmartScreen may prompt on first run—click **More info → Run anyway** or build from source.
 
 ---
 
-## Local Development & Build
+## Development & Build
 
 ### Prerequisites
 - **Node.js** >= 20 & **pnpm** >= 9
@@ -101,15 +139,8 @@ pnpm tauri build
 
 ---
 
-## Anti-Cheat Safety & Windows SmartScreen
-
-PlayScholar relies solely on standard Windows external topmost transparent windows (`WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW`), read-only foreground process name queries (`PROCESS_QUERY_LIMITED_INFORMATION`), and opt-in global hotkeys / Raw Input mouse side buttons / read-only XInput controller polling. **It never performs DLL injection, process memory reads, kernel driver loading, or DirectX/Vulkan hooking.** For online multiplayer games, `online_strict` mode is enforced and blocks all simulated keystrokes.
-
-- **Display Mode**: Set your game to **Borderless Windowed** mode for seamless topmost overlay rendering.
-- **Elevated Games (UIPI)**: If a game runs as Administrator, Windows UIPI isolates global hotkeys from non-elevated apps; run PlayScholar as Administrator if hotkeys do not respond.
-- **Unsigned Open-Source Installer**: Because this personal open-source build is not signed with a commercial code-signing certificate, Windows SmartScreen may show a warning on first launch. Click **More info → Run anyway**, or build directly from source via `pnpm tauri build`.
-
 ## License
+
 [GNU General Public License v3.0 (GPL-3.0)](./LICENSE)
 
-> Community link to [LINUX DO](https://linux.do/).
+> Community: [LINUX DO](https://linux.do/)
