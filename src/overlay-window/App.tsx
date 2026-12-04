@@ -2650,28 +2650,6 @@ export function OverlayApp() {
             {/* MCQ Fast Flow */}
             {currentCard.cardType === "mcq" && currentCard.options && (
               <div className="mt-2 space-y-1.5">
-                {!revealed && (
-                  <div className="flex items-center justify-end gap-1" title={t("overlay.confidenceToggleTitle")}>
-                    {(["confident", "guess"] as AnswerConfidence[]).map((level) => (
-                      <button
-                        key={level}
-                        onClick={() => setConfidence(level)}
-                        className={`rounded border px-1.5 py-0.5 text-[11px] font-medium transition ${
-                          confidence === level
-                            ? level === "guess"
-                              ? "border-amber-400/60 bg-amber-500/25 text-amber-100"
-                              : "border-emerald-400/50 bg-emerald-500/20 text-emerald-100"
-                            : "border-white/10 bg-black/25 text-zinc-400 hover:text-zinc-200"
-                        }`}
-                      >
-                        {level === "confident"
-                          ? t("overlay.confidenceConfident")
-                          : t("overlay.confidenceGuess")}
-                      </button>
-                    ))}
-                  </div>
-                )}
-
                 {hideMcqOptions && !mcqOptionsRevealed && !revealed ? (
                   <div className="flex items-center gap-1.5">
                     {nextConfirmAction === "reveal_support" ? (
