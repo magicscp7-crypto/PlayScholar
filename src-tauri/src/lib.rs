@@ -1,10 +1,15 @@
 mod ai_proxy;
+mod audio_ducking;
 pub mod db;
+mod fonts;
 mod hotkeys;
 mod monitor;
 mod overlay;
 mod parser;
 mod platform;
+mod session_feedback;
+mod smart_trigger;
+mod sync;
 mod tts;
 
 use std::sync::{mpsc, Mutex};
@@ -32,13 +37,13 @@ use db::{
         toggle_kp_mastery_suspended,
     },
     get_study_analytics, get_study_progress, get_today_stats, import_cards_batch, list_cards,
-    list_decks,
+    list_decks, list_review_logs_for_optimizer,
     profiles::{
         delete_game_profile, list_game_profiles, reset_builtin_profile, save_overlay_geometry,
         upsert_game_profile,
     },
     rename_deck, reset_study_progress, set_card_importance, submit_card_review, toggle_card_flag,
-    toggle_card_suspended, update_deck_exam, upsert_card, DbState,
+    toggle_card_suspended, undo_last_review, update_deck_exam, upsert_card, DbState, UndoStore,
 };
 use overlay::{
     get_autostart_enabled, get_foreground_exe, get_overlay_state, notify_card_reviewed,
@@ -80,6 +85,7 @@ pub fn run() {
         }))
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .manage(OverlayStore(Mutex::new(OverlayRuntimeState::default())))
+        .manage(UndoStore::default())
         .setup(|app| {
             let conn = db::init_db(app.handle())?;
             let last_profile_id: String = conn
@@ -97,6 +103,16 @@ pub fn run() {
                         .ok()
                         .flatten()
                 });
+            let initial_smart_trigger = smart_trigger::load_persisted_settings(&conn);
+            app.manage(smart_trigger::SmartTriggerStore(Mutex::new(
+                initial_smart_trigger,
+            )));
+            let initial_audio_ducking = audio_ducking::load_persisted_config(&conn);
+            app.manage(audio_ducking::AudioDuckingStore(Mutex::new(
+                initial_audio_ducking,
+            )));
+            let initial_feedback = session_feedback::load_persisted_settings(&conn);
+            app.manage(session_feedback::FeedbackStore::new(initial_feedback));
             app.manage(DbState(Mutex::new(conn)));
 
             // Intercept main window close (X) -> hide to system tray so tray can always reopen it
@@ -151,6 +167,8 @@ pub fn run() {
             overlay::load_persisted_gamepad_bindings(app.handle());
 
             monitor::spawn_background_monitor(app.handle().clone());
+            smart_trigger::spawn_smart_trigger_monitor(app.handle().clone());
+            audio_ducking::spawn_audio_ducking_monitor(app.handle().clone());
             platform::raw_mouse::spawn_raw_mouse_listener(app.handle().clone());
             platform::gamepad::spawn_gamepad_listener(app.handle().clone());
 
@@ -262,9 +280,11 @@ pub fn run() {
             toggle_card_suspended,
             set_card_importance,
             submit_card_review,
+            undo_last_review,
             get_today_stats,
             get_study_progress,
             get_study_analytics,
+            list_review_logs_for_optimizer,
             reset_study_progress,
             import_apkg_deck,
             export_full_backup_base64,
@@ -306,6 +326,30 @@ pub fn run() {
             tts::save_voice_reference_audio,
             tts::delete_voice_reference_audio,
             tts::synthesize_custom_tts,
+            fonts::list_font_packs,
+            fonts::download_font_pack,
+            fonts::import_font_bytes,
+            fonts::read_font_file,
+            fonts::delete_font_pack,
+            fonts::delete_custom_font,
+            smart_trigger::get_smart_trigger_settings,
+            smart_trigger::save_smart_trigger_settings,
+            smart_trigger::test_smart_trigger_ocr,
+            smart_trigger::capture_visual_fingerprint,
+            audio_ducking::get_audio_ducking_config,
+            audio_ducking::save_audio_ducking_config,
+            session_feedback::get_feedback_settings,
+            session_feedback::save_feedback_settings,
+            session_feedback::trigger_gamepad_rumble,
+            session_feedback::record_game_session_review,
+            sync::get_sync_settings,
+            sync::save_sync_settings,
+            sync::test_webdav_connection,
+            sync::webdav_push_backup,
+            sync::webdav_pull_backup,
+            sync::ankiconnect_ping,
+            sync::ankiconnect_pull_deck,
+            sync::ankiconnect_push_deck,
         ])
         .run(tauri::generate_context!())
         .expect("error while running PlayScholar");

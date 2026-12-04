@@ -65,8 +65,7 @@ export function DecksPage({
   onSelectDeck,
   onRefresh,
 }: DecksPageProps) {
-  const { t, i18n } = useTranslation();
-  const isZh = i18n.language === "zh-CN";
+  const { t } = useTranslation();
   const [search, setSearch] = useState("");
   const [cardStatusFilter, setCardStatusFilter] = useState<
     "all" | "unreviewed" | "reviewed" | "due" | "lapsed" | "mcq" | "cloze" | "flagged" | "suspended"
@@ -226,30 +225,15 @@ export function DecksPage({
     const docNames = linkedDocs.map((d) => d.filename);
     const bindingRule =
       docNames.length > 1
-        ? `当前牌组关联了多份课件：\n${docNames.map((n) => `- ${n}`).join("\n")}\n要求：\n1) 每切换一份课件必须先输出一行二级标题：\`## <课件文件名>\`（例如 \`## ${docNames[0]}\`）；\n2) 每道题干开头必须强制带 \`[<课件文件名> P.页码]\`（例如 \`[${docNames[0]} P.5]\`），**第一份课件也不能省略文件名**。`
+        ? t("decksPage.promptBindingMulti", {
+            list: docNames.map((n) => `- ${n}`).join("\n"),
+            first: docNames[0],
+          })
         : docNames.length === 1
-          ? `当前牌组关联课件：\`${docNames[0]}\`\n要求：每道题干开头必须带 \`[${docNames[0]} P.页码]\`（或 \`[P.页码]\`），确保每张卡精确绑定到原课件页码。`
-          : `要求：每道题干开头必须带 \`[课件文件名 P.页码]\`（例如 \`[Lecture 10.pdf P.5]\`），并在切换课件时加一行 \`## 课件文件名\`。`;
+          ? t("decksPage.promptBindingSingle", { first: docNames[0] })
+          : t("decksPage.promptBindingNone");
 
-    const prompt = `请根据我提供的课件内容，生成可直接导入 PlayScholar 的 Markdown 复习卡片（零遗漏覆盖所有核心概念、公式、条件、例外与对比）。
-
-【课件绑定规则（务必严格遵守）】
-${bindingRule}
-
-【输出格式要求（输出在单个 markdown 代码块内，用 --- 分隔每张卡片）】
-1. 4选1情景选择题（Bloom C3–C5 应用/辨析题）：
-Q: [课件文件名 P.页码] <题干（支持 $KaTeX$ 公式）>
-- [ ] 错误选项 A
-- [x] 正确选项 B
-- [ ] 错误选项 C
-- [ ] 错误选项 D
-解析: <一句话点破考点、条件与常见陷阱>
-
-2. 概念挖空卡：
-[课件文件名 P.页码] <包含 {{c1::关键结论}} 的完整陈述句>
-解析: <补充说明或对比辨析>
-
-请逐页检查，不要跳过任何含图表/公式的实质性内容页，直接输出最终 Markdown。`;
+    const prompt = t("decksPage.promptBody", { bindingRule });
 
     void navigator.clipboard?.writeText(prompt).then(() => {
       setCopiedPrompt(true);
@@ -372,11 +356,7 @@ Q: [课件文件名 P.页码] <题干（支持 $KaTeX$ 公式）>
         const res = await importApkgDeck(targetId, file.name, b64);
         totalImported += res.importedCount;
       }
-      setResetNotice(
-        isZh
-          ? `已从 Anki .apkg 直接导入 ${totalImported} 张卡片！`
-          : `Imported ${totalImported} cards directly from Anki .apkg!`,
-      );
+      setResetNotice(t("decksPage.importedApkgNotice", { count: totalImported }));
       setShowImporter(false);
       await onRefresh();
       e.target.value = "";
@@ -419,9 +399,11 @@ Q: [课件文件名 P.页码] <题干（支持 $KaTeX$ 公式）>
       for (let idx = 0; idx < files.length; idx++) {
         const file = files[idx];
         const prefix = files.length > 1 ? `[${idx + 1}/${files.length}] ` : "";
-        setUploadingSourceMsg(`${prefix}正在本地切图缓存 ${file.name}...`);
+        setUploadingSourceMsg(t("decksPage.cachingCourseware", { prefix, name: file.name }));
         const parsed = await parseCoursewareFile(file, (cur, total) => {
-          setUploadingSourceMsg(`${prefix}正在缓存 ${file.name} (${cur}/${total})...`);
+          setUploadingSourceMsg(
+            t("decksPage.cachingCoursewareProgress", { prefix, name: file.name, cur, total }),
+          );
         });
         const doc = await createDocumentWithPages({
           deckId: activeDeckId,
@@ -436,12 +418,16 @@ Q: [课件文件名 P.页码] <题干（支持 $KaTeX$ 公式）>
       setLinkedDocumentIds((prev) => [...prev, ...newlyCreatedIds.filter((id) => !prev.includes(id))]);
       setResetNotice(
         newlyCreatedIds.length === 1
-          ? `已缓存并自动关联原件「${files[0].name}」`
-          : `已缓存并自动关联 ${newlyCreatedIds.length} 份原课件`,
+          ? t("decksPage.cachedCoursewareSingle", { name: files[0].name })
+          : t("decksPage.cachedCoursewareMultiple", { count: newlyCreatedIds.length }),
       );
       window.setTimeout(() => setResetNotice(null), 4000);
     } catch (err) {
-      setResetNotice(`原件解析失败：${err instanceof Error ? err.message : String(err)}`);
+      setResetNotice(
+        t("decksPage.coursewareParseFailed", {
+          error: err instanceof Error ? err.message : String(err),
+        }),
+      );
     } finally {
       setUploadingSourceMsg(null);
       e.target.value = "";
@@ -456,7 +442,7 @@ Q: [课件文件名 P.页码] <题干（支持 $KaTeX$ 公式）>
         importNewDeckName.trim() ||
         (linkedDocs[0] ? linkedDocs[0].filename.replace(/\.(pdf|pptx)$/i, "") : "") ||
         importSource.replace(/\.(md|csv|tsv|txt)$/i, "") ||
-        "新导入卡组";
+        t("decksPage.defaultImportedDeckName");
       const created = await createDeck({ name });
       targetId = created.id;
     }
@@ -475,7 +461,7 @@ Q: [课件文件名 P.页码] <题干（支持 $KaTeX$ 公式）>
     setShowImporter(false);
     await onRefresh();
     onSelectDeck(targetId);
-    setResetNotice(`已成功导入 ${count} 张卡片`);
+    setResetNotice(t("decksPage.importSuccess", { count }));
     window.setTimeout(() => setResetNotice(null), 4000);
   };
 
@@ -490,7 +476,7 @@ Q: [课件文件名 P.页码] <题干（支持 $KaTeX$ 公式）>
     const affected = await resetStudyProgress(activeDeck.id);
     setConfirmResetDeck(false);
     await onRefresh();
-    setResetNotice(`已重置「${activeDeck.name}」的 ${affected} 张卡片学习进度`);
+    setResetNotice(t("decksPage.resetNotice", { name: activeDeck.name, count: affected }));
     window.setTimeout(() => setResetNotice(null), 4000);
   };
 
@@ -514,7 +500,7 @@ Q: [课件文件名 P.页码] <题干（支持 $KaTeX$ 公式）>
     await renameDeck(activeDeck.id, trimmed);
     setRenamingDeck(false);
     await onRefresh();
-    setResetNotice(`已将卡组重命名为「${trimmed}」`);
+    setResetNotice(t("decksPage.renameNotice", { name: trimmed }));
     window.setTimeout(() => setResetNotice(null), 4000);
   };
 
@@ -526,7 +512,7 @@ Q: [课件文件名 P.页码] <题干（支持 $KaTeX$ 公式）>
     setConfirmDeleteDeck(false);
     await onRefresh();
     onSelectDeck(nextDeck ? nextDeck.id : "");
-    setResetNotice(`已删除卡组「${deletedName}」`);
+    setResetNotice(t("decksPage.deleteNotice", { name: deletedName }));
     window.setTimeout(() => setResetNotice(null), 4000);
   };
 
@@ -534,7 +520,9 @@ Q: [课件文件名 P.页码] <题干（支持 $KaTeX$ 公式）>
     <div className="space-y-6">
       <header className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-[24px] font-medium tracking-tight">{t("decks.title")}</h1>
+          <h1 className="text-[20px] font-semibold tracking-tight text-[var(--ps-text)]">
+            {t("decks.title")}
+          </h1>
           <p className="mt-0.5 text-xs" style={{ color: "var(--ps-text-muted)" }}>
             {activeDeck?.description}
           </p>
@@ -587,7 +575,7 @@ Q: [课件文件名 P.页码] <题干（支持 $KaTeX$ 公式）>
             </div>
             <div className="space-y-1.5">
               <label className="block text-xs" style={{ color: "var(--ps-text-muted)" }}>
-                卡组名称
+                {t("decksPage.deckNameLabel")}
               </label>
               <input
                 autoFocus
@@ -598,7 +586,7 @@ Q: [课件文件名 P.页码] <题干（支持 $KaTeX$ 公式）>
                   if (e.key === "Escape") setShowNewDeckBar(false);
                 }}
                 placeholder={t("decks.deckNamePlaceholder")}
-                className="h-9 w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-[#e0a243] focus:outline-none"
+                className="h-9 w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-[var(--ps-accent)] focus-visible:outline-none"
               />
             </div>
             <div className="flex justify-end gap-2 pt-1">
@@ -644,7 +632,7 @@ Q: [课件文件名 P.页码] <题干（支持 $KaTeX$ 公式）>
               onSelectDeck(deck.id);
               startRenameDeck(deck);
             }}
-            title="双击可重命名卡组"
+            title={t("decksPage.doubleClickRenameHint")}
             className="flex h-9 items-center gap-2 rounded-lg border px-3 text-xs transition-colors duration-150"
             style={{
               borderColor: deck.id === activeDeckId ? "var(--ps-accent)" : "var(--ps-hairline)",
@@ -670,7 +658,7 @@ Q: [课件文件名 P.页码] <题干（支持 $KaTeX$ 公式）>
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             placeholder={t("decks.searchPlaceholder")}
-            className="h-9 w-56 rounded-lg border border-zinc-800 bg-zinc-900 pr-3 pl-8 text-xs text-zinc-200 placeholder:text-zinc-500 focus:border-[#e0a243] focus:outline-none"
+            className="h-9 w-56 rounded-lg border border-zinc-800 bg-zinc-900 pr-3 pl-8 text-xs text-zinc-200 placeholder:text-zinc-500 focus:border-[var(--ps-accent)] focus-visible:outline-none"
           />
         </div>
       </div>
@@ -680,9 +668,14 @@ Q: [课件文件名 P.页码] <题干（支持 $KaTeX$ 公式）>
         <div className="ps-surface-card space-y-3 p-5">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="space-y-0.5">
-              <div className="text-xs font-medium">本牌组学习进度</div>
+              <div className="text-xs font-medium">{t("decksPage.deckProgressTitle")}</div>
               <div className="font-mono text-[11px] tabular-nums" style={{ color: "var(--ps-text-muted)" }}>
-                已精通 {activeDeck.masteredCount}/{activeDeck.cardCount} ({deckMasteryPct}%) · 当前待复习 {activeDeck.dueCount} 张
+                {t("decksPage.deckProgressStats", {
+                  mastered: activeDeck.masteredCount,
+                  total: activeDeck.cardCount,
+                  pct: deckMasteryPct,
+                  due: activeDeck.dueCount,
+                })}
               </div>
             </div>
             <div className="flex flex-wrap items-center gap-2">
@@ -701,7 +694,7 @@ Q: [课件文件名 P.页码] <题干（支持 $KaTeX$ 公式）>
                     style={{ color: "var(--ps-text-secondary)" }}
                   >
                     <Pencil className="h-3.5 w-3.5" strokeWidth={1.5} />
-                    <span>重命名</span>
+                    <span>{t("decksPage.rename")}</span>
                   </button>
                   <button
                     onClick={() => setConfirmResetDeck(true)}
@@ -709,7 +702,7 @@ Q: [课件文件名 P.页码] <题干（支持 $KaTeX$ 公式）>
                     style={{ color: "var(--ps-text-secondary)" }}
                   >
                     <RotateCcw className="h-3.5 w-3.5" strokeWidth={1.5} />
-                    <span>清除本牌组进度</span>
+                    <span>{t("decksPage.resetProgress")}</span>
                   </button>
                   <button
                     onClick={() => setConfirmDeleteDeck(true)}
@@ -717,7 +710,7 @@ Q: [课件文件名 P.页码] <题干（支持 $KaTeX$ 公式）>
                     style={{ color: "var(--ps-negative)" }}
                   >
                     <Trash2 className="h-3.5 w-3.5" strokeWidth={1.5} />
-                    <span>删除本卡组</span>
+                    <span>{t("decksPage.deleteDeck")}</span>
                   </button>
                 </>
               )}
@@ -731,61 +724,61 @@ Q: [课件文件名 P.页码] <题干（支持 $KaTeX$ 公式）>
                       if (e.key === "Enter") void handleRenameActiveDeck();
                       if (e.key === "Escape") setRenamingDeck(false);
                     }}
-                    placeholder="输入新卡组名称"
-                    className="h-8 w-52 rounded-lg border border-zinc-700 bg-zinc-950 px-2.5 text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-[#e0a243] focus:outline-none"
+                    placeholder={t("decksPage.renamePlaceholder")}
+                    className="h-8 w-52 rounded-lg border border-zinc-700 bg-zinc-950 px-2.5 text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-[var(--ps-accent)] focus-visible:outline-none"
                   />
                   <button
                     disabled={!renameDeckName.trim()}
                     onClick={() => void handleRenameActiveDeck()}
                     className="ps-btn-primary h-8 rounded-lg px-2.5 text-xs font-medium disabled:opacity-40"
                   >
-                    保存
+                    {t("decksPage.save")}
                   </button>
                   <button
                     onClick={() => setRenamingDeck(false)}
                     className="ps-btn-secondary h-8 rounded-lg px-2 text-xs"
                   >
-                    取消
+                    {t("decksPage.cancel")}
                   </button>
                 </div>
               )}
               {confirmResetDeck && (
                 <div className="flex items-center gap-2">
                   <span className="text-xs" style={{ color: "var(--ps-negative)" }}>
-                    确认重置本牌组 FSRS 进度？
+                    {t("decksPage.confirmResetPrompt")}
                   </span>
                   <button
                     onClick={() => void handleResetActiveDeck()}
                     className="h-8 rounded-lg px-2.5 text-xs font-medium text-white"
                     style={{ backgroundColor: "var(--ps-negative)" }}
                   >
-                    确认清除
+                    {t("decksPage.confirmResetBtn")}
                   </button>
                   <button
                     onClick={() => setConfirmResetDeck(false)}
                     className="ps-btn-secondary h-8 rounded-lg px-2 text-xs"
                   >
-                    取消
+                    {t("decksPage.cancel")}
                   </button>
                 </div>
               )}
               {confirmDeleteDeck && (
                 <div className="flex items-center gap-2">
                   <span className="text-xs" style={{ color: "var(--ps-negative)" }}>
-                    确认删除「{activeDeck.name}」及全部卡片？
+                    {t("decksPage.confirmDeleteDeckPrompt", { name: activeDeck.name })}
                   </span>
                   <button
                     onClick={() => void handleDeleteActiveDeck()}
                     className="h-8 rounded-lg px-2.5 text-xs font-medium text-white"
                     style={{ backgroundColor: "var(--ps-negative)" }}
                   >
-                    确认删除
+                    {t("decksPage.confirmDeleteDeckBtn")}
                   </button>
                   <button
                     onClick={() => setConfirmDeleteDeck(false)}
                     className="ps-btn-secondary h-8 rounded-lg px-2 text-xs"
                   >
-                    取消
+                    {t("decksPage.cancel")}
                   </button>
                 </div>
               )}
@@ -804,34 +797,40 @@ Q: [课件文件名 P.页码] <题干（支持 $KaTeX$ 公式）>
             <div className="flex flex-wrap items-center gap-1.5">
               {(
                 [
-                  ["all", isZh ? "全部" : "All"],
-                  ["unreviewed", isZh ? "未复习" : "Unreviewed"],
-                  ["reviewed", isZh ? "已复习" : "Reviewed"],
-                  ["due", isZh ? "待复习" : "Due"],
-                  ["lapsed", isZh ? "易错题" : "Lapsed"],
-                  ["mcq", isZh ? "选择题" : "MCQ"],
-                  ["cloze", isZh ? "挖空卡" : "Cloze"],
-                  ["flagged", isZh ? "已标复盘" : "Flagged"],
-                  ["suspended", isZh ? "已挂起" : "Suspended"],
+                  ["all", t("decksPage.filterAll")],
+                  ["unreviewed", t("decksPage.filterUnreviewed")],
+                  ["reviewed", t("decksPage.filterReviewed")],
+                  ["due", t("decksPage.filterDue")],
+                  ["lapsed", t("decksPage.filterLapsed")],
+                  ["mcq", t("decksPage.filterMcq")],
+                  ["cloze", t("decksPage.filterCloze")],
+                  ["flagged", t("decksPage.filterFlagged")],
+                  ["suspended", t("decksPage.filterSuspended")],
                 ] as const
               ).map(([key, label]) => (
                 <button
                   key={key}
                   onClick={() => setCardStatusFilter(key)}
-                  className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] transition ${
-                    cardStatusFilter === key
-                      ? "bg-indigo-500/20 text-indigo-300 ring-1 ring-indigo-500/40"
-                      : "bg-zinc-900/60 text-zinc-400 hover:text-zinc-200"
-                  }`}
+                  className="inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 text-[11px] transition-colors"
+                  style={{
+                    borderColor:
+                      cardStatusFilter === key ? "var(--ps-accent)" : "var(--ps-hairline)",
+                    backgroundColor:
+                      cardStatusFilter === key ? "var(--ps-accent-soft)" : "var(--ps-raised)",
+                    color:
+                      cardStatusFilter === key ? "var(--ps-text)" : "var(--ps-text-secondary)",
+                  }}
                 >
                   <span>{label}</span>
-                  <span className="font-mono text-[10px] opacity-70">{filterCounts[key]}</span>
+                  <span className="font-mono text-[10px] text-[var(--ps-text-secondary)] tabular-nums">
+                    {filterCounts[key]}
+                  </span>
                 </button>
               ))}
             </div>
             <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
-              <Download className="h-3.5 w-3.5 text-zinc-500" />
-              <span className="text-zinc-500">{isZh ? "导出:" : "Export:"}</span>
+              <Download className="h-3.5 w-3.5 text-[var(--ps-text-muted)]" />
+              <span className="text-[var(--ps-text-muted)]">{t("decksPage.exportLabel")}</span>
               {(
                 [
                   ["markdown", "MD"],
@@ -857,12 +856,18 @@ Q: [课件文件名 P.页码] <题干（支持 $KaTeX$ 公式）>
       {activeDeck && (
         <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-zinc-800/80 bg-zinc-900/40 p-4">
           <div className="flex items-center gap-3">
-            <CalendarClock className="h-4 w-4 text-amber-400" />
+            <CalendarClock className="h-4 w-4 text-[var(--ps-warning)]" />
             <div className="text-xs">
               <div className="font-medium text-zinc-200">
                 {t("decks.crunchMode")}
                 {daysLeft !== null && (
-                  <span className="ml-2 rounded bg-amber-500/15 px-1.5 py-0.5 text-[11px] text-amber-300">
+                  <span
+                    className="ml-2 rounded px-1.5 py-0.5 text-[11px] tabular-nums"
+                    style={{
+                      backgroundColor: "var(--ps-warning-soft)",
+                      color: "var(--ps-warning)",
+                    }}
+                  >
                     {t("decks.daysLeft", { days: daysLeft })}
                   </span>
                 )}
@@ -878,7 +883,7 @@ Q: [课件文件名 P.页码] <题干（支持 $KaTeX$ 公式）>
                 const val = e.target.value ? `${e.target.value}T09:00:00Z` : null;
                 void updateDeckExam(activeDeck.id, val, activeDeck.crunchMode).then(onRefresh);
               }}
-              className="rounded-md border border-zinc-800 bg-zinc-950 px-2.5 py-1 text-xs text-zinc-200"
+              className="rounded-md border border-zinc-800 bg-zinc-950 px-2.5 py-1 text-xs text-zinc-200 focus:border-[var(--ps-accent)] focus-visible:outline-none"
             />
             <button
               onClick={() =>
@@ -888,11 +893,20 @@ Q: [课件文件名 P.页码] <题干（支持 $KaTeX$ 公式）>
                   !activeDeck.crunchMode,
                 ).then(onRefresh)
               }
-              className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition ${
+              className="flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors"
+              style={
                 activeDeck.crunchMode
-                  ? "bg-amber-500/20 text-amber-300 ring-1 ring-amber-500/40"
-                  : "border border-zinc-800 bg-zinc-950 text-zinc-400 hover:text-zinc-200"
-              }`}
+                  ? {
+                      borderColor: "var(--ps-warning)",
+                      backgroundColor: "var(--ps-warning-soft)",
+                      color: "var(--ps-warning)",
+                    }
+                  : {
+                      borderColor: "var(--ps-hairline)",
+                      backgroundColor: "var(--ps-raised)",
+                      color: "var(--ps-text-secondary)",
+                    }
+              }
             >
               <Flame className="h-3.5 w-3.5" />
               <span>{activeDeck.crunchMode ? "ON" : "OFF"}</span>
@@ -936,7 +950,7 @@ Q: [课件文件名 P.页码] <题干（支持 $KaTeX$ 公式）>
                       : "text-zinc-400 hover:text-zinc-200"
                   }`}
                 >
-                  新建卡组并导入
+                  {t("decksPage.importToNewDeck")}
                 </button>
                 <button
                   disabled={decks.length === 0}
@@ -947,7 +961,7 @@ Q: [课件文件名 P.页码] <题干（支持 $KaTeX$ 公式）>
                       : "text-zinc-400 hover:text-zinc-200"
                   }`}
                 >
-                  追加到已有卡组
+                  {t("decksPage.importToExistingDeck")}
                 </button>
               </div>
 
@@ -955,18 +969,18 @@ Q: [课件文件名 P.页码] <题干（支持 $KaTeX$ 公式）>
                 <input
                   value={importNewDeckName}
                   onChange={(e) => setImportNewDeckName(e.target.value)}
-                  placeholder="输入新卡组名称（选 .md 文件会自动预填）"
-                  className="min-w-60 flex-1 rounded-md border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-[#e0a243] focus:outline-none"
+                  placeholder={t("decksPage.importNewDeckPlaceholder")}
+                  className="min-w-60 flex-1 rounded-md border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-[var(--ps-accent)] focus-visible:outline-none"
                 />
               ) : (
                 <select
                   value={importExistingDeckId || activeDeckId}
                   onChange={(e) => setImportExistingDeckId(e.target.value)}
-                  className="min-w-52 flex-1 rounded-md border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 text-xs text-zinc-100"
+                  className="min-w-52 flex-1 rounded-md border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 text-xs text-zinc-100 focus:border-[var(--ps-accent)] focus-visible:outline-none"
                 >
                   {decks.map((d) => (
                     <option key={d.id} value={d.id}>
-                      {d.name} ({d.cardCount} 张)
+                      {t("decksPage.deckCardCountOption", { name: d.name, count: d.cardCount })}
                     </option>
                   ))}
                 </select>
@@ -975,7 +989,8 @@ Q: [课件文件名 P.页码] <题干（支持 $KaTeX$ 公式）>
 
             <div className="flex flex-wrap items-center gap-2">
               <label className="ps-btn-secondary cursor-pointer rounded-lg px-3 py-1.5 text-xs">
-                {t("decks.uploadFile")}（可多选）
+                {t("decks.uploadFile")}
+                {t("decksPage.uploadFileMulti")}
                 <input
                   type="file"
                   multiple
@@ -987,21 +1002,21 @@ Q: [课件文件名 P.页码] <题干（支持 $KaTeX$ 公式）>
               <button
                 onClick={() => void handleAppendClipboard()}
                 className="ps-btn-secondary rounded-lg px-3 py-1.5 text-xs"
-                title="从剪贴板追加下一批卡片（自动补 --- 分隔线）"
+                title={t("decksPage.appendClipboardTitle")}
               >
-                + 追加剪贴板
+                {t("decksPage.appendClipboard")}
               </button>
               <select
                 value={importFormat}
                 onChange={(e) => setImportFormat(e.target.value as ImportFormat)}
-                className="rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 text-xs text-zinc-200"
+                className="rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 text-xs text-zinc-200 focus:border-[var(--ps-accent)] focus-visible:outline-none"
               >
-                <option value="auto">Auto Detect</option>
+                <option value="auto">{t("decksPage.formatAuto")}</option>
                 <option value="csv_tsv">CSV / Anki TSV</option>
                 <option value="markdown">Markdown</option>
               </select>
               <label className="ps-btn-secondary cursor-pointer rounded-lg px-2.5 py-1.5 text-xs">
-                {uploadingSourceMsg ? uploadingSourceMsg : "+ 上传原课件 PDF/PPTX（可多选）"}
+                {uploadingSourceMsg ? uploadingSourceMsg : t("decksPage.uploadSourceCourseware")}
                 <input
                   type="file"
                   multiple
@@ -1020,34 +1035,36 @@ Q: [课件文件名 P.页码] <题干（支持 $KaTeX$ 公式）>
             <div className="space-y-2 rounded-lg border border-zinc-800/80 bg-zinc-950/50 p-3">
               <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
                 <span style={{ color: "var(--ps-text-secondary)" }}>
-                  关联原课件（可多选，按 <code className="rounded bg-zinc-800 px-1 py-0.5">[课件名 P.页码]</code> 自动匹配；未标前缀默认归属首份）
+                  {t("decksPage.linkSourcePrefix")}
+                  <code className="rounded bg-zinc-800 px-1 py-0.5">{t("decksPage.linkSourceCode")}</code>
+                  {t("decksPage.linkSourceSuffix")}
                 </span>
                 <div className="flex items-center gap-2">
                   <button
                     type="button"
                     onClick={handleCopyExternalPrompt}
                     className="ps-btn-secondary rounded-md px-2 py-0.5 text-[11px]"
-                    title="复制已自动填入所选课件文件名的制卡提示词，粘贴给外部 AI 生成可直导的 MD"
+                    title={t("decksPage.copyPromptTitle")}
                   >
                     {copiedPrompt
-                      ? "✓ 已复制绑定提示词"
+                      ? t("decksPage.copiedPrompt")
                       : linkedDocumentIds.length > 0
-                        ? `复制制卡提示词（已绑定 ${linkedDocumentIds.length} 份课件）`
-                        : "复制制卡提示词"}
+                        ? t("decksPage.copyPromptWithCount", { count: linkedDocumentIds.length })
+                        : t("decksPage.copyPrompt")}
                   </button>
                   {linkedDocumentIds.length > 0 && (
                     <button
                       onClick={() => setLinkedDocumentIds([])}
                       className="text-[11px] text-zinc-400 hover:text-zinc-200"
                     >
-                      清空选择
+                      {t("decksPage.clearSelection")}
                     </button>
                   )}
                 </div>
               </div>
               {documents.length === 0 ? (
                 <div className="text-[11px]" style={{ color: "var(--ps-text-muted)" }}>
-                  暂未缓存原课件，可点上方「+ 上传原课件 PDF/PPTX（可多选）」本地切图缓存，或不关联直接纯文字导入。
+                  {t("decksPage.noCachedDocs")}
                 </div>
               ) : (
                 <div className="flex flex-wrap gap-1.5">
@@ -1069,10 +1086,18 @@ Q: [课件文件名 P.页码] <题干（支持 $KaTeX$ 公式）>
                       >
                         <span>{isSelected ? "✓" : "+"}</span>
                         <span className="max-w-48 truncate">{doc.filename}</span>
-                        <span className="font-mono text-[10px] opacity-70">{doc.totalPages}p</span>
+                        <span className="font-mono text-[10px] text-[var(--ps-text-secondary)] tabular-nums">
+                          {doc.totalPages}p
+                        </span>
                         {isSelected && selectedIdx === 0 && linkedDocumentIds.length > 1 && (
-                          <span className="rounded bg-amber-500/20 px-1 text-[10px] text-amber-300">
-                            默认
+                          <span
+                            className="rounded px-1 text-[10px]"
+                            style={{
+                              backgroundColor: "var(--ps-warning-soft)",
+                              color: "var(--ps-warning)",
+                            }}
+                          >
+                            {t("decksPage.defaultTag")}
                           </span>
                         )}
                         {isSelected && parsedPreview.length > 0 && (
@@ -1080,7 +1105,7 @@ Q: [课件文件名 P.页码] <题干（支持 $KaTeX$ 公式）>
                             className="font-mono text-[10px] tabular-nums"
                             style={{ color: matchedCount > 0 ? "var(--ps-positive)" : "var(--ps-text-muted)" }}
                           >
-                            匹配 {matchedCount}
+                            {t("decksPage.matchedCount", { count: matchedCount })}
                           </span>
                         )}
                       </button>
@@ -1094,8 +1119,8 @@ Q: [课件文件名 P.页码] <题干（支持 $KaTeX$ 公式）>
               value={importText}
               onChange={(e) => setImportText(e.target.value)}
               rows={8}
-              placeholder={"Q: 什么是时间复杂度？\nA: 算法执行时间随输入规模增长的渐近上界 $O(f(n))$\n---\n操作系统中进程与线程的本质区别在于 {{c1::进程是资源分配的基本单位，线程是调度的基本单位}}。"}
-              className="w-full rounded-lg border border-zinc-800 bg-zinc-950 p-3 font-mono text-xs text-zinc-200 focus:border-[#e0a243] focus:outline-none"
+              placeholder={t("decksPage.importTextareaPlaceholder")}
+              className="w-full rounded-lg border border-zinc-800 bg-zinc-950 p-3 font-mono text-xs text-zinc-200 focus:border-[var(--ps-accent)] focus-visible:outline-none"
             />
 
             <div className="flex justify-end gap-2">
@@ -1108,11 +1133,11 @@ Q: [课件文件名 P.页码] <题干（支持 $KaTeX$ 公式）>
               <button
                 disabled={parsedPreview.length === 0}
                 onClick={() => void handleConfirmImport()}
-                className="ps-btn-primary rounded-lg px-3.5 py-1.5 text-xs font-medium disabled:opacity-40"
+                className="ps-btn-primary rounded-lg px-3.5 py-1.5 text-xs font-medium tabular-nums disabled:opacity-40"
               >
                 {importTargetMode === "new"
-                  ? `新建卡组并导入 (${parsedPreview.length} 张)`
-                  : `追加导入到所选卡组 (${parsedPreview.length} 张)`}
+                  ? t("decksPage.confirmCreateAndImport", { count: parsedPreview.length })
+                  : t("decksPage.confirmAppendImport", { count: parsedPreview.length })}
               </button>
             </div>
           </div>
@@ -1121,15 +1146,15 @@ Q: [课件文件名 P.页码] <题干（支持 $KaTeX$ 公式）>
 
       {/* Manual Card Editor Panel */}
       {showEditor && (
-        <div className="space-y-3 rounded-xl border border-indigo-500/30 bg-zinc-900/70 p-4">
+        <div className="ps-surface-card space-y-3 border-[var(--ps-hairline-strong)] p-4">
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-2">
               <button
                 onClick={() => setCardType("cloze")}
                 className={`rounded-md px-2.5 py-1 text-xs ${
                   cardType === "cloze"
-                    ? "bg-indigo-500 text-white"
-                    : "bg-zinc-950 text-zinc-400"
+                    ? "ps-btn-primary font-medium"
+                    : "border border-[var(--ps-hairline)] bg-[var(--ps-raised)] text-[var(--ps-text-secondary)] hover:text-[var(--ps-text)]"
                 }`}
               >
                 {t("decks.cloze")}
@@ -1137,7 +1162,9 @@ Q: [课件文件名 P.页码] <题干（支持 $KaTeX$ 公式）>
               <button
                 onClick={() => setCardType("mcq")}
                 className={`rounded-md px-2.5 py-1 text-xs ${
-                  cardType === "mcq" ? "bg-indigo-500 text-white" : "bg-zinc-950 text-zinc-400"
+                  cardType === "mcq"
+                    ? "ps-btn-primary font-medium"
+                    : "border border-[var(--ps-hairline)] bg-[var(--ps-raised)] text-[var(--ps-text-secondary)] hover:text-[var(--ps-text)]"
                 }`}
               >
                 {t("decks.mcq")}
@@ -1158,7 +1185,7 @@ Q: [课件文件名 P.页码] <题干（支持 $KaTeX$ 公式）>
                   value={question}
                   onChange={(e) => setQuestion(e.target.value)}
                   rows={3}
-                  className="w-full rounded-lg border border-zinc-800 bg-zinc-950 p-2.5 text-xs text-zinc-100 focus:border-indigo-500 focus:outline-none"
+                  className="w-full rounded-lg border border-zinc-800 bg-zinc-950 p-2.5 text-xs text-zinc-100 focus:border-[var(--ps-accent)] focus-visible:outline-none"
                 />
               </div>
 
@@ -1170,7 +1197,7 @@ Q: [课件文件名 P.页码] <题干（支持 $KaTeX$ 公式）>
                   <input
                     value={clozeAnswer}
                     onChange={(e) => setClozeAnswer(e.target.value)}
-                    className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 text-xs text-zinc-100"
+                    className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 text-xs text-zinc-100 focus:border-[var(--ps-accent)] focus-visible:outline-none"
                   />
                 </div>
               ) : (
@@ -1189,8 +1216,8 @@ Q: [课件文件名 P.页码] <题干（支持 $KaTeX$ 公式）>
                           next[idx] = e.target.value;
                           setOptions(next);
                         }}
-                        placeholder={`Option ${idx + 1}`}
-                        className="flex-1 rounded-md border border-zinc-800 bg-zinc-950 px-2.5 py-1 text-xs text-zinc-100"
+                        placeholder={t("decksPage.optionPlaceholder", { num: idx + 1 })}
+                        className="flex-1 rounded-md border border-zinc-800 bg-zinc-950 px-2.5 py-1 text-xs text-zinc-100 focus:border-[var(--ps-accent)] focus-visible:outline-none"
                       />
                     </div>
                   ))}
@@ -1204,7 +1231,7 @@ Q: [课件文件名 P.页码] <题干（支持 $KaTeX$ 公式）>
                 <input
                   value={explanation}
                   onChange={(e) => setExplanation(e.target.value)}
-                  className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 text-xs text-zinc-100"
+                  className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 text-xs text-zinc-100 focus:border-[var(--ps-accent)] focus-visible:outline-none"
                 />
               </div>
 
@@ -1212,15 +1239,15 @@ Q: [课件文件名 P.页码] <题干（支持 $KaTeX$ 公式）>
                 <input
                   value={sourceTitle}
                   onChange={(e) => setSourceTitle(e.target.value)}
-                  placeholder="Source PDF"
-                  className="col-span-2 rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 text-xs text-zinc-100"
+                  placeholder={t("decksPage.sourcePdfPlaceholder")}
+                  className="col-span-2 rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 text-xs text-zinc-100 focus:border-[var(--ps-accent)] focus-visible:outline-none"
                 />
                 <input
                   type="number"
                   min={1}
                   value={pageNumber}
                   onChange={(e) => setPageNumber(Number(e.target.value) || 1)}
-                  className="rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 text-xs text-zinc-100"
+                  className="rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 text-xs text-zinc-100 tabular-nums focus:border-[var(--ps-accent)] focus-visible:outline-none"
                 />
               </div>
             </div>
@@ -1228,11 +1255,11 @@ Q: [课件文件名 P.页码] <题干（支持 $KaTeX$ 公式）>
             {/* Live KaTeX Preview */}
             <div className="flex flex-col justify-between rounded-lg border border-zinc-800 bg-zinc-950/80 p-3">
               <div className="space-y-2">
-                <div className="text-[11px] font-medium text-indigo-300">
+                <div className="text-[11px] font-medium text-[var(--ps-accent)]">
                   {t("decks.livePreview")}
                 </div>
                 <div className="text-xs leading-relaxed text-zinc-100">
-                  <RichText text={question || "Preview..."} revealCloze={false} />
+                  <RichText text={question || t("decksPage.previewPlaceholder")} revealCloze={false} />
                 </div>
                 {explanation && (
                   <div className="border-t border-zinc-800 pt-2 text-[11px] text-zinc-400">
@@ -1243,13 +1270,13 @@ Q: [课件文件名 P.页码] <题干（支持 $KaTeX$ 公式）>
               <div className="mt-4 flex justify-end gap-2">
                 <button
                   onClick={() => setShowEditor(false)}
-                  className="rounded-lg border border-zinc-800 px-3 py-1.5 text-xs text-zinc-400"
+                  className="ps-btn-secondary rounded-lg px-3 py-1.5 text-xs"
                 >
                   {t("decks.cancel")}
                 </button>
                 <button
                   onClick={() => void handleSaveCard()}
-                  className="rounded-lg bg-indigo-500 px-3 py-1.5 text-xs font-medium text-white hover:bg-indigo-400"
+                  className="ps-btn-primary rounded-lg px-3 py-1.5 text-xs font-medium"
                 >
                   {t("decks.saveCard")}
                 </button>
@@ -1262,7 +1289,7 @@ Q: [课件文件名 P.页码] <题干（支持 $KaTeX$ 公式）>
       {/* Card List */}
       {decks.length === 0 ? (
         <div className="rounded-xl border border-dashed border-zinc-800 p-8 text-center text-xs text-zinc-500">
-          当前没有卡组，请点击右上角「+ 新建卡组」或「导入 CSV / MD / Anki」开始创建。
+          {t("decksPage.noDecksHint")}
         </div>
       ) : filteredCards.length === 0 ? (
         <div className="rounded-xl border border-dashed border-zinc-800 p-8 text-center text-xs text-zinc-500">
@@ -1277,21 +1304,15 @@ Q: [课件文件名 P.页码] <题干（支持 $KaTeX$ 公式）>
             >
               <div className="flex items-center justify-between gap-2 text-[11px] text-zinc-400">
                 <div className="flex items-center gap-2">
-                  <span className="rounded bg-zinc-800 px-1.5 py-0.5 font-mono text-indigo-300">
+                  <span className="rounded border border-[var(--ps-hairline)] bg-[var(--ps-raised)] px-1.5 py-0.5 font-mono text-[var(--ps-text-secondary)]">
                     {card.cardType === "mcq"
-                      ? isZh
-                        ? "选择题"
-                        : "MCQ"
-                      : isZh
-                        ? "挖空卡"
-                        : "Cloze"}
+                      ? t("decksPage.typeMcq")
+                      : t("decksPage.typeCloze")}
                   </span>
                   <span>{card.sourceTitle}</span>
-                  <span>· {t("common.sourcePage", { page: card.pageNumber })}</span>
-                  <span className="text-zinc-500">
-                    {isZh
-                      ? `已复习 ${card.reps} 次 · 遗忘 ${card.lapses} 次`
-                      : `Reps: ${card.reps} · Lapses: ${card.lapses}`}
+                  <span className="tabular-nums">· {t("common.sourcePage", { page: card.pageNumber })}</span>
+                  <span className="text-[var(--ps-text-muted)] tabular-nums">
+                    {t("decksPage.cardStats", { reps: card.reps, lapses: card.lapses })}
                   </span>
                 </div>
                 <div className="flex items-center gap-1">
@@ -1301,17 +1322,13 @@ Q: [课件文件名 P.页码] <题干（支持 $KaTeX$ 公式）>
                     }
                     className={`rounded p-1 ${
                       card.suspended
-                        ? "text-amber-300 hover:bg-amber-500/15"
+                        ? "text-[var(--ps-warning)] hover:bg-[var(--ps-warning-soft)]"
                         : "text-zinc-400 hover:bg-zinc-800 hover:text-white"
                     }`}
                     title={
                       card.suspended
-                        ? isZh
-                          ? "取消挂起（恢复复习）"
-                          : "Unsuspend card"
-                        : isZh
-                          ? "挂起卡片（暂停推送）"
-                          : "Suspend card"
+                        ? t("decksPage.unsuspendCard")
+                        : t("decksPage.suspendCard")
                     }
                   >
                     {card.suspended ? (
@@ -1334,21 +1351,21 @@ Q: [课件文件名 P.页码] <题干（支持 $KaTeX$ 公式）>
                           setConfirmDeleteCardId(null);
                           void deleteCard(card.id).then(onRefresh);
                         }}
-                        className="rounded bg-rose-600 px-1.5 py-0.5 text-[10px] font-medium text-white hover:bg-rose-500"
+                        className="rounded bg-[var(--ps-negative)] px-1.5 py-0.5 text-[10px] font-medium text-white"
                       >
-                        {isZh ? "确认删" : "Del"}
+                        {t("decksPage.confirmDeleteCard")}
                       </button>
                       <button
                         onClick={() => setConfirmDeleteCardId(null)}
                         className="rounded border border-zinc-700 px-1.5 py-0.5 text-[10px] text-zinc-400"
                       >
-                        {isZh ? "取消" : "No"}
+                        {t("decksPage.cancelDeleteCard")}
                       </button>
                     </div>
                   ) : (
                     <button
                       onClick={() => setConfirmDeleteCardId(card.id)}
-                      className="rounded p-1 text-zinc-400 hover:bg-rose-500/15 hover:text-rose-300"
+                      className="rounded p-1 text-zinc-400 hover:bg-[var(--ps-negative-soft)] hover:text-[var(--ps-negative)]"
                       title={t("common.delete")}
                     >
                       <Trash2 className="h-3.5 w-3.5" />
@@ -1376,11 +1393,11 @@ Q: [课件文件名 P.页码] <题干（支持 $KaTeX$ 公式）>
                         className="flex items-start gap-1.5 rounded-md border px-2 py-1 text-xs"
                         style={{
                           borderColor: isCorrect ? "var(--ps-positive)" : "var(--ps-hairline)",
-                          backgroundColor: isCorrect ? "rgba(16, 185, 129, 0.08)" : "transparent",
+                          backgroundColor: isCorrect ? "var(--ps-positive-soft)" : "transparent",
                           color: isCorrect ? "var(--ps-text)" : "var(--ps-text-secondary)",
                         }}
                       >
-                        <span className="font-mono text-[11px] opacity-70">
+                        <span className="font-mono text-[11px] text-[var(--ps-text-secondary)] tabular-nums">
                           {String.fromCharCode(65 + idx)}.
                         </span>
                         <span className="flex-1">
@@ -1396,13 +1413,13 @@ Q: [课件文件名 P.页码] <题干（支持 $KaTeX$ 公式）>
                   <div
                     className="mt-2 rounded-lg border px-2.5 py-1.5 text-xs"
                     style={{
-                      borderColor: "rgba(16, 185, 129, 0.28)",
-                      backgroundColor: "rgba(16, 185, 129, 0.07)",
+                      borderColor: "var(--ps-positive)",
+                      backgroundColor: "var(--ps-positive-soft)",
                       color: "var(--ps-text-secondary)",
                     }}
                   >
                     <span className="mr-1.5 font-medium" style={{ color: "var(--ps-positive)" }}>
-                      {isZh ? "解析 / 答案：" : "Explanation: "}
+                      {t("decksPage.explanationPrefix")}
                     </span>
                     <RichText text={card.explanation} revealCloze />
                   </div>

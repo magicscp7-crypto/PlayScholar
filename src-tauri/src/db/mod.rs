@@ -8,11 +8,41 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::sync::Mutex;
+use std::time::{Duration as StdDuration, Instant};
 use tauri::{AppHandle, Emitter, Manager, State};
 
 pub const DATA_CHANGED_EVENT: &str = "playscholar://data-changed";
+pub const UNDO_MAX_AGE_SECS: u64 = 10;
 
 pub struct DbState(pub Mutex<Connection>);
+
+#[derive(Debug, Clone)]
+pub struct PreviousCardFsrsState {
+    pub fsrs_state: i64,
+    pub due_at: String,
+    pub stability: f64,
+    pub difficulty: f64,
+    pub elapsed_days: i64,
+    pub scheduled_days: i64,
+    pub reps: i64,
+    pub lapses: i64,
+    pub last_review: Option<String>,
+    pub learning_steps: i64,
+    pub flagged_for_review: bool,
+    pub buried_until: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ReviewUndoSnapshot {
+    pub card_id: String,
+    pub previous_card_state: PreviousCardFsrsState,
+    pub previous_siblings: Vec<(String, Option<String>)>,
+    pub log_id: String,
+    pub created_at: Instant,
+}
+
+#[derive(Default)]
+pub struct UndoStore(pub Mutex<Option<ReviewUndoSnapshot>>);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -124,6 +154,14 @@ pub struct DailyReviewPoint {
     pub count: i64,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct OptimizerReviewLog {
+    pub card_id: String,
+    pub rating: i32,
+    pub reviewed_at: String,
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StudyProgressSummary {
@@ -137,6 +175,7 @@ pub struct StudyProgressSummary {
     pub total_reviews: i64,
     pub accuracy_pct: i64,
     pub streak_days: i64,
+    pub streak_freezes: i64,
     pub daily_history: Vec<DailyReviewPoint>,
 }
 
@@ -240,6 +279,14 @@ pub fn init_schema(conn: &Connection) -> Result<(), String> {
         );
 
         CREATE INDEX IF NOT EXISTS idx_review_logs_date ON review_logs(reviewed_at);
+
+        CREATE TABLE IF NOT EXISTS streak_state (
+            id INTEGER PRIMARY KEY CHECK (id = 1),
+            freezes INTEGER NOT NULL DEFAULT 0,
+            last_checked_day TEXT,
+            last_reward_day TEXT,
+            frozen_days_json TEXT NOT NULL DEFAULT '[]'
+        );
         ",
     )
     .map_err(|e| format!("SQLite migration failed: {e}"))?;
@@ -481,7 +528,7 @@ const CARD_SELECT_COLS: &str = "
 
 #[tauri::command]
 pub fn list_decks(db: State<'_, DbState>) -> Result<Vec<DeckRecord>, String> {
-    let conn = db.0.lock().unwrap();
+    let conn = db.0.lock().unwrap_or_else(|e| e.into_inner());
     let now = Utc::now().to_rfc3339();
     let mut stmt = conn
         .prepare(
@@ -529,7 +576,7 @@ pub fn create_deck(
     exam_date: Option<String>,
     crunch_mode: Option<bool>,
 ) -> Result<DeckRecord, String> {
-    let conn = db.0.lock().unwrap();
+    let conn = db.0.lock().unwrap_or_else(|e| e.into_inner());
     let id = generate_id("deck");
     let now = Utc::now().to_rfc3339();
     let desc = description.unwrap_or_default();
@@ -567,7 +614,7 @@ pub fn rename_deck(
     if trimmed.is_empty() {
         return Err("Deck name cannot be empty".to_string());
     }
-    let conn = db.0.lock().unwrap();
+    let conn = db.0.lock().unwrap_or_else(|e| e.into_inner());
     conn.execute(
         "UPDATE decks SET name = ?1 WHERE id = ?2",
         params![trimmed, &deck_id],
@@ -585,7 +632,7 @@ pub fn update_deck_exam(
     exam_date: Option<String>,
     crunch_mode: bool,
 ) -> Result<(), String> {
-    let conn = db.0.lock().unwrap();
+    let conn = db.0.lock().unwrap_or_else(|e| e.into_inner());
     conn.execute(
         "UPDATE decks SET exam_date = ?1, crunch_mode = ?2 WHERE id = ?3",
         params![&exam_date, if crunch_mode { 1 } else { 0 }, &deck_id],
@@ -598,7 +645,7 @@ pub fn update_deck_exam(
 #[tauri::command]
 pub fn delete_deck(app: AppHandle, db: State<'_, DbState>, deck_id: String) -> Result<(), String> {
     let doc_ids: Vec<String> = {
-        let conn = db.0.lock().unwrap();
+        let conn = db.0.lock().unwrap_or_else(|e| e.into_inner());
         let mut ids = Vec::new();
         if let Ok(mut stmt) = conn.prepare("SELECT id FROM documents WHERE deck_id = ?1") {
             if let Ok(rows) = stmt.query_map(params![&deck_id], |r| r.get::<_, String>(0)) {
@@ -633,7 +680,7 @@ pub fn list_cards(
     only_flagged: Option<bool>,
     card_filter: Option<String>,
 ) -> Result<Vec<CardRecord>, String> {
-    let conn = db.0.lock().unwrap();
+    let conn = db.0.lock().unwrap_or_else(|e| e.into_inner());
     let now = Utc::now().to_rfc3339();
     let mut sql = format!("SELECT {CARD_SELECT_COLS} FROM cards WHERE 1=1");
     let mut bind_values: Vec<String> = Vec::new();
@@ -929,7 +976,7 @@ pub fn import_cards_batch(
 
 #[tauri::command]
 pub fn delete_card(app: AppHandle, db: State<'_, DbState>, card_id: String) -> Result<(), String> {
-    let conn = db.0.lock().unwrap();
+    let conn = db.0.lock().unwrap_or_else(|e| e.into_inner());
     conn.execute("DELETE FROM cards WHERE id = ?1", params![&card_id])
         .map_err(|e| e.to_string())?;
     emit_data_changed(&app);
@@ -943,7 +990,7 @@ pub fn toggle_card_flag(
     card_id: String,
     flagged: bool,
 ) -> Result<(), String> {
-    let conn = db.0.lock().unwrap();
+    let conn = db.0.lock().unwrap_or_else(|e| e.into_inner());
     conn.execute(
         "UPDATE cards SET flagged_for_review = ?1 WHERE id = ?2",
         params![if flagged { 1 } else { 0 }, &card_id],
@@ -1145,24 +1192,65 @@ pub fn get_study_analytics(
     })
 }
 
-#[tauri::command]
-pub fn submit_card_review(
-    app: AppHandle,
-    db: State<'_, DbState>,
-    input: SubmitReviewInput,
+fn submit_card_review_inner(
+    conn: &mut Connection,
+    undo_slot: &Mutex<Option<ReviewUndoSnapshot>>,
+    input: &SubmitReviewInput,
+    now: Instant,
 ) -> Result<CardRecord, String> {
-    let mut conn = db.0.lock().unwrap_or_else(|e| e.into_inner());
     let tx = conn
         .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
         .map_err(|e| e.to_string())?;
 
-    let kp_id: String = tx
+    let (kp_id, prev_state): (String, PreviousCardFsrsState) = tx
         .query_row(
-            "SELECT knowledge_point_id FROM cards WHERE id = ?1",
+            "SELECT knowledge_point_id,
+                    fsrs_state, due_at, stability, difficulty, elapsed_days, scheduled_days,
+                    reps, lapses, last_review, learning_steps, flagged_for_review, buried_until
+             FROM cards WHERE id = ?1",
             params![&input.card_id],
-            |r| r.get(0),
+            |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    PreviousCardFsrsState {
+                        fsrs_state: r.get(1)?,
+                        due_at: r.get(2)?,
+                        stability: r.get(3)?,
+                        difficulty: r.get(4)?,
+                        elapsed_days: r.get(5)?,
+                        scheduled_days: r.get(6)?,
+                        reps: r.get(7)?,
+                        lapses: r.get(8)?,
+                        last_review: r.get(9)?,
+                        learning_steps: r.get::<_, Option<i64>>(10)?.unwrap_or(0),
+                        flagged_for_review: r.get::<_, i64>(11)? != 0,
+                        buried_until: r.get(12)?,
+                    },
+                ))
+            },
         )
         .map_err(|e| e.to_string())?;
+
+    let previous_siblings: Vec<(String, Option<String>)> = if input.bury_siblings {
+        let mut stmt = tx
+            .prepare(
+                "SELECT id, buried_until FROM cards
+                 WHERE knowledge_point_id = ?1 AND id != ?2",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map(params![&kp_id, &input.card_id], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?))
+            })
+            .map_err(|e| e.to_string())?;
+        let mut list = Vec::new();
+        for row in rows {
+            list.push(row.map_err(|e| e.to_string())?);
+        }
+        list
+    } else {
+        Vec::new()
+    };
 
     tx.execute(
         "UPDATE cards SET
@@ -1232,13 +1320,153 @@ pub fn submit_card_review(
         .map_err(|e| e.to_string())?;
 
     tx.commit().map_err(|e| e.to_string())?;
+
+    let mut guard = undo_slot.lock().unwrap_or_else(|e| e.into_inner());
+    *guard = Some(ReviewUndoSnapshot {
+        card_id: input.card_id.clone(),
+        previous_card_state: prev_state,
+        previous_siblings,
+        log_id,
+        created_at: now,
+    });
+
+    Ok(updated)
+}
+
+fn undo_last_review_inner(
+    conn: &mut Connection,
+    undo_slot: &Mutex<Option<ReviewUndoSnapshot>>,
+    card_id: &str,
+    now: Instant,
+    max_age: StdDuration,
+) -> Result<CardRecord, String> {
+    let snapshot = {
+        let mut guard = undo_slot.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(existing) = guard.as_ref() else {
+            return Err("No recent review available to undo".to_string());
+        };
+        if existing.card_id != card_id {
+            return Err(format!(
+                "Undo snapshot mismatch: expected card '{}', latest reviewed was '{}'",
+                card_id, existing.card_id
+            ));
+        }
+        if now.saturating_duration_since(existing.created_at) > max_age {
+            *guard = None;
+            return Err("Undo window has expired".to_string());
+        }
+        existing.clone()
+    };
+
+    let tx = conn
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(|e| e.to_string())?;
+
+    let prev = &snapshot.previous_card_state;
+    tx.execute(
+        "UPDATE cards SET
+            fsrs_state = ?1,
+            due_at = ?2,
+            stability = ?3,
+            difficulty = ?4,
+            elapsed_days = ?5,
+            scheduled_days = ?6,
+            reps = ?7,
+            lapses = ?8,
+            last_review = ?9,
+            learning_steps = ?10,
+            flagged_for_review = ?11,
+            buried_until = ?12
+         WHERE id = ?13",
+        params![
+            prev.fsrs_state,
+            &prev.due_at,
+            prev.stability,
+            prev.difficulty,
+            prev.elapsed_days,
+            prev.scheduled_days,
+            prev.reps,
+            prev.lapses,
+            &prev.last_review,
+            prev.learning_steps,
+            if prev.flagged_for_review { 1 } else { 0 },
+            &prev.buried_until,
+            &snapshot.card_id,
+        ],
+    )
+    .map_err(|e| e.to_string())?;
+
+    for (sib_id, sib_buried_until) in &snapshot.previous_siblings {
+        tx.execute(
+            "UPDATE cards SET buried_until = ?1 WHERE id = ?2",
+            params![sib_buried_until, sib_id],
+        )
+        .map_err(|e| e.to_string())?;
+    }
+
+    tx.execute(
+        "DELETE FROM review_logs WHERE id = ?1",
+        params![&snapshot.log_id],
+    )
+    .map_err(|e| e.to_string())?;
+
+    let restored = tx
+        .query_row(
+            &format!("SELECT {CARD_SELECT_COLS} FROM cards WHERE id = ?1"),
+            params![&snapshot.card_id],
+            row_to_card,
+        )
+        .map_err(|e| e.to_string())?;
+
+    tx.commit().map_err(|e| e.to_string())?;
+
+    let mut guard = undo_slot.lock().unwrap_or_else(|e| e.into_inner());
+    if guard.as_ref().is_some_and(|s| s.log_id == snapshot.log_id) {
+        *guard = None;
+    }
+
+    Ok(restored)
+}
+
+#[tauri::command]
+pub fn submit_card_review(
+    app: AppHandle,
+    db: State<'_, DbState>,
+    undo_store: State<'_, UndoStore>,
+    input: SubmitReviewInput,
+) -> Result<CardRecord, String> {
+    let updated = {
+        let mut conn = db.0.lock().unwrap_or_else(|e| e.into_inner());
+        submit_card_review_inner(&mut conn, &undo_store.0, &input, Instant::now())?
+    };
     emit_data_changed(&app);
     Ok(updated)
 }
 
 #[tauri::command]
+pub fn undo_last_review(
+    app: AppHandle,
+    db: State<'_, DbState>,
+    undo_store: State<'_, UndoStore>,
+    card_id: String,
+) -> Result<CardRecord, String> {
+    let restored = {
+        let mut conn = db.0.lock().unwrap_or_else(|e| e.into_inner());
+        undo_last_review_inner(
+            &mut conn,
+            &undo_store.0,
+            &card_id,
+            Instant::now(),
+            StdDuration::from_secs(UNDO_MAX_AGE_SECS),
+        )?
+    };
+    emit_data_changed(&app);
+    Ok(restored)
+}
+
+#[tauri::command]
 pub fn get_today_stats(db: State<'_, DbState>) -> Result<TodayStats, String> {
-    let conn = db.0.lock().unwrap();
+    let conn = db.0.lock().unwrap_or_else(|e| e.into_inner());
     let now_iso = Utc::now().to_rfc3339();
     let today_local = Local::now().date_naive();
     let (today_start, _) = local_day_bounds_utc(today_local);
@@ -1306,7 +1534,7 @@ pub fn get_study_progress(
     db: State<'_, DbState>,
     deck_id: Option<String>,
 ) -> Result<StudyProgressSummary, String> {
-    let conn = db.0.lock().unwrap();
+    let conn = db.0.lock().unwrap_or_else(|e| e.into_inner());
     let now_iso = Utc::now().to_rfc3339();
     let today_local = Local::now().date_naive();
     let (today_start, _) = local_day_bounds_utc(today_local);
@@ -1505,17 +1733,13 @@ pub fn get_study_progress(
         });
     }
 
-    // Compute unbounded streak starting from today (or yesterday if today hasn't been studied yet)
-    let mut streak_days: i64 = 0;
-    let mut cursor = if counts_by_day.get(&today_local).copied().unwrap_or(0) > 0 {
-        today_local
+    // Compute streak and reconcile automatic streak freezes (global only; deck-scoped is read-only)
+    let (streak_days, streak_freezes) = if scoped_deck.is_some() {
+        let (freezes, _, _, frozen_days) = load_streak_state(&conn)?;
+        (compute_streak_days(&counts_by_day, &frozen_days, today_local), freezes)
     } else {
-        today_local - Duration::days(1)
+        reconcile_streak_and_freezes(&conn, &counts_by_day, today_local)?
     };
-    while counts_by_day.get(&cursor).copied().unwrap_or(0) > 0 {
-        streak_days += 1;
-        cursor -= Duration::days(1);
-    }
 
     Ok(StudyProgressSummary {
         total_cards,
@@ -1528,8 +1752,170 @@ pub fn get_study_progress(
         total_reviews,
         accuracy_pct,
         streak_days,
+        streak_freezes,
         daily_history,
     })
+}
+
+const MAX_STREAK_FREEZES: i64 = 2;
+
+fn parse_optional_day(raw: Option<String>) -> Option<NaiveDate> {
+    raw.and_then(|s| NaiveDate::parse_from_str(s.trim(), "%Y-%m-%d").ok())
+}
+
+fn parse_frozen_days(raw_json: &str) -> std::collections::BTreeSet<NaiveDate> {
+    serde_json::from_str::<Vec<String>>(raw_json)
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|s| NaiveDate::parse_from_str(s.trim(), "%Y-%m-%d").ok())
+        .collect()
+}
+
+fn serialize_frozen_days(days: &std::collections::BTreeSet<NaiveDate>) -> Result<String, String> {
+    let list: Vec<String> = days.iter().map(|d| d.format("%Y-%m-%d").to_string()).collect();
+    serde_json::to_string(&list).map_err(|e| format!("Failed to serialize frozen_days_json: {e}"))
+}
+
+fn compute_active_run_at(
+    counts_by_day: &std::collections::HashMap<NaiveDate, i64>,
+    frozen_days: &std::collections::BTreeSet<NaiveDate>,
+    end_day: NaiveDate,
+) -> i64 {
+    let mut run: i64 = 0;
+    let mut cursor = end_day;
+    loop {
+        if counts_by_day.get(&cursor).copied().unwrap_or(0) > 0 {
+            run += 1;
+        } else if frozen_days.contains(&cursor) {
+            // Frozen day bridges the streak without inflating the reviewed-day count
+        } else {
+            break;
+        }
+        match cursor.pred_opt() {
+            Some(prev) => cursor = prev,
+            None => break,
+        }
+    }
+    run
+}
+
+fn compute_streak_days(
+    counts_by_day: &std::collections::HashMap<NaiveDate, i64>,
+    frozen_days: &std::collections::BTreeSet<NaiveDate>,
+    today_local: NaiveDate,
+) -> i64 {
+    let end_day = if counts_by_day.get(&today_local).copied().unwrap_or(0) > 0 {
+        today_local
+    } else {
+        match today_local.pred_opt() {
+            Some(prev) => prev,
+            None => return 0,
+        }
+    };
+    compute_active_run_at(counts_by_day, frozen_days, end_day)
+}
+
+fn load_streak_state(
+    conn: &Connection,
+) -> Result<(i64, Option<NaiveDate>, Option<NaiveDate>, std::collections::BTreeSet<NaiveDate>), String>
+{
+    let row: Option<(i64, Option<String>, Option<String>, String)> = conn
+        .query_row(
+            "SELECT freezes, last_checked_day, last_reward_day, frozen_days_json
+             FROM streak_state WHERE id = 1",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .optional()
+        .map_err(|e| format!("Failed reading streak_state: {e}"))?;
+
+    match row {
+        Some((freezes, checked, reward, frozen_json)) => Ok((
+            freezes.clamp(0, MAX_STREAK_FREEZES),
+            parse_optional_day(checked),
+            parse_optional_day(reward),
+            parse_frozen_days(&frozen_json),
+        )),
+        None => Ok((0, None, None, std::collections::BTreeSet::new())),
+    }
+}
+
+pub fn reconcile_streak_and_freezes(
+    conn: &Connection,
+    counts_by_day: &std::collections::HashMap<NaiveDate, i64>,
+    today_local: NaiveDate,
+) -> Result<(i64, i64), String> {
+    let (mut freezes, mut last_checked_day, mut last_reward_day, mut frozen_days) =
+        load_streak_state(conn)?;
+
+    let earliest_reviewed_day = counts_by_day
+        .iter()
+        .filter_map(|(day, count)| if *count > 0 { Some(*day) } else { None })
+        .min();
+
+    let yesterday = today_local.pred_opt();
+
+    let (start_day, mut active_run): (Option<NaiveDate>, i64) = match last_checked_day {
+        Some(checked) => (
+            checked.succ_opt(),
+            compute_active_run_at(counts_by_day, &frozen_days, checked),
+        ),
+        None => (earliest_reviewed_day, 0),
+    };
+
+    if let (Some(start), Some(end)) = (start_day, yesterday) {
+        let mut day = start;
+        while day <= end {
+            let count = counts_by_day.get(&day).copied().unwrap_or(0);
+            if count > 0 {
+                active_run += 1;
+                if active_run % 7 == 0 && last_reward_day != Some(day) {
+                    freezes = (freezes + 1).min(MAX_STREAK_FREEZES);
+                    last_reward_day = Some(day);
+                }
+            } else if active_run > 0 {
+                if freezes > 0 {
+                    freezes -= 1;
+                    frozen_days.insert(day);
+                } else {
+                    active_run = 0;
+                }
+            }
+            last_checked_day = Some(day);
+            match day.succ_opt() {
+                Some(next) => day = next,
+                None => break,
+            }
+        }
+    }
+
+    if counts_by_day.get(&today_local).copied().unwrap_or(0) > 0 {
+        let today_run = compute_streak_days(counts_by_day, &frozen_days, today_local);
+        if today_run > 0 && today_run % 7 == 0 && last_reward_day != Some(today_local) {
+            freezes = (freezes + 1).min(MAX_STREAK_FREEZES);
+            last_reward_day = Some(today_local);
+        }
+    }
+
+    let streak_days = compute_streak_days(counts_by_day, &frozen_days, today_local);
+
+    let checked_str = last_checked_day.map(|d| d.format("%Y-%m-%d").to_string());
+    let reward_str = last_reward_day.map(|d| d.format("%Y-%m-%d").to_string());
+    let frozen_json = serialize_frozen_days(&frozen_days)?;
+
+    conn.execute(
+        "INSERT INTO streak_state (id, freezes, last_checked_day, last_reward_day, frozen_days_json)
+         VALUES (1, ?1, ?2, ?3, ?4)
+         ON CONFLICT(id) DO UPDATE SET
+           freezes = excluded.freezes,
+           last_checked_day = excluded.last_checked_day,
+           last_reward_day = excluded.last_reward_day,
+           frozen_days_json = excluded.frozen_days_json",
+        params![freezes, checked_str, reward_str, frozen_json],
+    )
+    .map_err(|e| format!("Failed persisting streak_state: {e}"))?;
+
+    Ok((streak_days, freezes))
 }
 
 /// Resets FSRS learning progress (and clears review_logs) for a specific deck or all decks.
@@ -1568,6 +1954,8 @@ pub fn reset_study_progress(
     } else {
         tx.execute("DELETE FROM review_logs", [])
             .map_err(|e| e.to_string())?;
+        tx.execute("DELETE FROM streak_state", [])
+            .map_err(|e| e.to_string())?;
         tx.execute(
             "UPDATE cards SET
                 fsrs_state = 0, due_at = ?1, stability = 0.0, difficulty = 0.0,
@@ -1581,6 +1969,71 @@ pub fn reset_study_progress(
     tx.commit().map_err(|e| e.to_string())?;
     emit_data_changed(&app);
     Ok(affected)
+}
+
+pub fn list_review_logs_for_optimizer_inner(
+    conn: &Connection,
+    deck_id: Option<&str>,
+) -> Result<Vec<OptimizerReviewLog>, String> {
+    let scoped_deck = deck_id
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty() && *s != "all");
+
+    let mut logs = Vec::new();
+    if let Some(d_id) = scoped_deck {
+        let mut stmt = conn
+            .prepare(
+                "SELECT rl.card_id, rl.rating, rl.reviewed_at
+                 FROM review_logs rl
+                 INNER JOIN cards c ON c.id = rl.card_id
+                 WHERE c.deck_id = ?1
+                 ORDER BY rl.card_id ASC, rl.reviewed_at ASC",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map(params![d_id], |row| {
+                Ok(OptimizerReviewLog {
+                    card_id: row.get(0)?,
+                    rating: row.get(1)?,
+                    reviewed_at: row.get(2)?,
+                })
+            })
+            .map_err(|e| e.to_string())?;
+        for item in rows {
+            logs.push(item.map_err(|e| e.to_string())?);
+        }
+    } else {
+        let mut stmt = conn
+            .prepare(
+                "SELECT card_id, rating, reviewed_at
+                 FROM review_logs
+                 ORDER BY card_id ASC, reviewed_at ASC",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok(OptimizerReviewLog {
+                    card_id: row.get(0)?,
+                    rating: row.get(1)?,
+                    reviewed_at: row.get(2)?,
+                })
+            })
+            .map_err(|e| e.to_string())?;
+        for item in rows {
+            logs.push(item.map_err(|e| e.to_string())?);
+        }
+    }
+
+    Ok(logs)
+}
+
+#[tauri::command]
+pub fn list_review_logs_for_optimizer(
+    db: State<'_, DbState>,
+    deck_id: Option<String>,
+) -> Result<Vec<OptimizerReviewLog>, String> {
+    let conn = db.0.lock().unwrap_or_else(|e| e.into_inner());
+    list_review_logs_for_optimizer_inner(&conn, deck_id.as_deref())
 }
 
 #[cfg(test)]
@@ -1666,5 +2119,345 @@ mod tests {
             .with_timezone(&Utc)
             .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
         assert!(!(at_end < end));
+    }
+
+    #[test]
+    fn test_submit_and_undo_last_review_restores_fields_siblings_and_rejects_invalid() {
+        let mut conn = Connection::open_in_memory().expect("in-memory sqlite");
+        init_schema(&conn).expect("init_schema succeeds");
+
+        let before = conn
+            .query_row(
+                &format!("SELECT {CARD_SELECT_COLS} FROM cards WHERE id = 'seed_2'"),
+                [],
+                row_to_card,
+            )
+            .expect("seed_2 exists");
+        let sibling_before = conn
+            .query_row(
+                &format!("SELECT {CARD_SELECT_COLS} FROM cards WHERE id = 'seed_3'"),
+                [],
+                row_to_card,
+            )
+            .expect("seed_3 sibling exists");
+        assert_eq!(sibling_before.buried_until, None);
+
+        let undo_slot = Mutex::new(None);
+        let t0 = Instant::now();
+        let input = SubmitReviewInput {
+            card_id: "seed_2".to_string(),
+            rating: 1,
+            fsrs_state: 1,
+            due_at: "2026-12-10T00:00:00Z".to_string(),
+            stability: 2.5,
+            difficulty: 6.2,
+            elapsed_days: 0,
+            scheduled_days: 1,
+            learning_steps: 1,
+            reps: 1,
+            lapses: 1,
+            last_review: "2026-12-04T03:00:00Z".to_string(),
+            elapsed_ms: 1450,
+            mode: "visual".to_string(),
+            profile_id: "turn_based".to_string(),
+            flag_for_review: true,
+            bury_siblings: true,
+        };
+
+        let updated =
+            submit_card_review_inner(&mut conn, &undo_slot, &input, t0).expect("submit succeeds");
+        assert_eq!(updated.fsrs_state, 1);
+        assert_eq!(updated.due_at, "2026-12-10T00:00:00Z");
+        assert!((updated.stability - 2.5).abs() < 1e-9);
+        assert!((updated.difficulty - 6.2).abs() < 1e-9);
+        assert_eq!(updated.learning_steps, 1);
+        assert_eq!(updated.reps, 1);
+        assert_eq!(updated.lapses, 1);
+        assert_eq!(updated.last_review.as_deref(), Some("2026-12-04T03:00:00Z"));
+        assert!(updated.flagged_for_review);
+
+        let sibling_buried: Option<String> = conn
+            .query_row(
+                "SELECT buried_until FROM cards WHERE id = 'seed_3'",
+                [],
+                |r| r.get(0),
+            )
+            .expect("seed_3 query");
+        assert!(sibling_buried.is_some(), "sibling should be buried");
+
+        let log_count_after_submit: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM review_logs WHERE card_id = 'seed_2'",
+                [],
+                |r| r.get(0),
+            )
+            .expect("count review_logs");
+        assert_eq!(log_count_after_submit, 1);
+
+        // Mismatched card_id must be rejected without consuming snapshot
+        let mismatch_err = undo_last_review_inner(
+            &mut conn,
+            &undo_slot,
+            "seed_1",
+            t0 + StdDuration::from_secs(2),
+            StdDuration::from_secs(10),
+        )
+        .expect_err("mismatched card_id should fail");
+        assert!(mismatch_err.contains("mismatch"));
+
+        // Valid undo within 10s restores card, unburies sibling, and deletes review_logs row
+        let restored = undo_last_review_inner(
+            &mut conn,
+            &undo_slot,
+            "seed_2",
+            t0 + StdDuration::from_secs(4),
+            StdDuration::from_secs(10),
+        )
+        .expect("undo succeeds");
+
+        assert_eq!(restored.fsrs_state, before.fsrs_state);
+        assert_eq!(restored.due_at, before.due_at);
+        assert!((restored.stability - before.stability).abs() < 1e-9);
+        assert!((restored.difficulty - before.difficulty).abs() < 1e-9);
+        assert_eq!(restored.elapsed_days, before.elapsed_days);
+        assert_eq!(restored.scheduled_days, before.scheduled_days);
+        assert_eq!(restored.learning_steps, before.learning_steps);
+        assert_eq!(restored.reps, before.reps);
+        assert_eq!(restored.lapses, before.lapses);
+        assert_eq!(restored.last_review, before.last_review);
+        assert_eq!(restored.flagged_for_review, before.flagged_for_review);
+        assert_eq!(restored.buried_until, before.buried_until);
+
+        let sibling_after: Option<String> = conn
+            .query_row(
+                "SELECT buried_until FROM cards WHERE id = 'seed_3'",
+                [],
+                |r| r.get(0),
+            )
+            .expect("seed_3 query after undo");
+        assert_eq!(sibling_after, None);
+
+        let log_count_after_undo: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM review_logs WHERE card_id = 'seed_2'",
+                [],
+                |r| r.get(0),
+            )
+            .expect("count review_logs after undo");
+        assert_eq!(log_count_after_undo, 0);
+
+        // Second undo must fail because snapshot was consumed
+        let second_err = undo_last_review_inner(
+            &mut conn,
+            &undo_slot,
+            "seed_2",
+            t0 + StdDuration::from_secs(5),
+            StdDuration::from_secs(10),
+        )
+        .expect_err("consumed snapshot should fail");
+        assert!(second_err.contains("No recent review"));
+
+        // Submit again and test expired (>10s) rejection
+        submit_card_review_inner(&mut conn, &undo_slot, &input, t0).expect("resubmit succeeds");
+        let expired_err = undo_last_review_inner(
+            &mut conn,
+            &undo_slot,
+            "seed_2",
+            t0 + StdDuration::from_secs(11),
+            StdDuration::from_secs(10),
+        )
+        .expect_err("expired undo should fail");
+        assert!(expired_err.contains("expired"));
+    }
+
+    #[test]
+    fn test_streak_freeze_earns_at_7_days_and_caps_at_2() {
+        let conn = Connection::open_in_memory().expect("in-memory sqlite");
+        init_schema(&conn).expect("init_schema succeeds");
+
+        let day1 = NaiveDate::from_ymd_opt(2026, 11, 1).expect("valid date");
+        let mut counts = std::collections::HashMap::new();
+        for i in 0..7 {
+            counts.insert(day1 + Duration::days(i), 3);
+        }
+
+        // Day 7 with today_local == day1 + 6 earns 1 freeze
+        let (streak, freezes) =
+            reconcile_streak_and_freezes(&conn, &counts, day1 + Duration::days(6))
+                .expect("reconcile day 7");
+        assert_eq!(streak, 7);
+        assert_eq!(freezes, 1);
+
+        // Extend to 14 consecutive days -> earns 2nd freeze
+        for i in 7..14 {
+            counts.insert(day1 + Duration::days(i), 2);
+        }
+        let (streak, freezes) =
+            reconcile_streak_and_freezes(&conn, &counts, day1 + Duration::days(13))
+                .expect("reconcile day 14");
+        assert_eq!(streak, 14);
+        assert_eq!(freezes, 2);
+
+        // Extend to 21 consecutive days -> capped at max 2 freezes
+        for i in 14..21 {
+            counts.insert(day1 + Duration::days(i), 1);
+        }
+        let (streak, freezes) =
+            reconcile_streak_and_freezes(&conn, &counts, day1 + Duration::days(20))
+                .expect("reconcile day 21");
+        assert_eq!(streak, 21);
+        assert_eq!(freezes, 2);
+    }
+
+    #[test]
+    fn test_streak_freeze_consumes_on_missed_day_and_breaks_when_empty() {
+        let conn = Connection::open_in_memory().expect("in-memory sqlite");
+        init_schema(&conn).expect("init_schema succeeds");
+
+        let day1 = NaiveDate::from_ymd_opt(2026, 11, 1).expect("valid date");
+        let mut counts = std::collections::HashMap::new();
+        for i in 0..7 {
+            counts.insert(day1 + Duration::days(i), 4);
+        }
+
+        // Day 7 completed, checked on Day 8 before reviewing -> 1 freeze earned
+        let (streak, freezes) =
+            reconcile_streak_and_freezes(&conn, &counts, day1 + Duration::days(7))
+                .expect("reconcile day 8");
+        assert_eq!(streak, 7);
+        assert_eq!(freezes, 1);
+
+        // Miss Day 8, check on Day 9 -> consumes 1 freeze, preserves streak = 7 (not inflated to 8)
+        let (streak, freezes) =
+            reconcile_streak_and_freezes(&conn, &counts, day1 + Duration::days(8))
+                .expect("reconcile day 9");
+        assert_eq!(streak, 7);
+        assert_eq!(freezes, 0);
+
+        // Review on Day 9 -> streak becomes 8
+        counts.insert(day1 + Duration::days(8), 2);
+        let (streak, freezes) =
+            reconcile_streak_and_freezes(&conn, &counts, day1 + Duration::days(8))
+                .expect("reconcile day 9 after review");
+        assert_eq!(streak, 8);
+        assert_eq!(freezes, 0);
+
+        // Miss Day 10 with freezes == 0, check on Day 11 -> streak breaks to 0
+        let (streak, freezes) =
+            reconcile_streak_and_freezes(&conn, &counts, day1 + Duration::days(10))
+                .expect("reconcile day 11 after unbridged miss");
+        assert_eq!(streak, 0);
+        assert_eq!(freezes, 0);
+    }
+
+    #[test]
+    fn test_streak_freeze_idempotent_on_repeated_calls() {
+        let conn = Connection::open_in_memory().expect("in-memory sqlite");
+        init_schema(&conn).expect("init_schema succeeds");
+
+        let day1 = NaiveDate::from_ymd_opt(2026, 11, 1).expect("valid date");
+        let mut counts = std::collections::HashMap::new();
+        for i in 0..7 {
+            counts.insert(day1 + Duration::days(i), 5);
+        }
+
+        // Repeated calls on Day 7 (reward day) stay at (7, 1)
+        let r1 = reconcile_streak_and_freezes(&conn, &counts, day1 + Duration::days(6))
+            .expect("first call on day 7");
+        let r2 = reconcile_streak_and_freezes(&conn, &counts, day1 + Duration::days(6))
+            .expect("second call on day 7");
+        assert_eq!(r1, (7, 1));
+        assert_eq!(r2, (7, 1));
+
+        // Calling on Day 8 (now Day 7 is completed) must not double-reward Day 7
+        let r3 = reconcile_streak_and_freezes(&conn, &counts, day1 + Duration::days(7))
+            .expect("call on day 8");
+        assert_eq!(r3, (7, 1));
+
+        // Miss Day 8 -> consume freeze on first call on Day 9, second call on Day 9 is identical
+        let r4 = reconcile_streak_and_freezes(&conn, &counts, day1 + Duration::days(8))
+            .expect("first call on day 9");
+        let r5 = reconcile_streak_and_freezes(&conn, &counts, day1 + Duration::days(8))
+            .expect("second call on day 9");
+        assert_eq!(r4, (7, 0));
+        assert_eq!(r5, (7, 0));
+    }
+
+    #[test]
+    fn test_list_review_logs_for_optimizer_ordering_and_deck_filter() {
+        let conn = Connection::open_in_memory().expect("in-memory sqlite");
+        init_schema(&conn).expect("init_schema succeeds");
+
+        // Create a second deck and card
+        conn.execute(
+            "INSERT INTO decks (id, name, description, exam_date, crunch_mode, created_at)
+             VALUES ('deck_b', 'Deck B', '', NULL, 0, '2026-01-01T00:00:00Z')",
+            [],
+        )
+        .expect("insert deck_b");
+        conn.execute(
+            "INSERT INTO cards (
+                id, knowledge_point_id, deck_id, card_type, page_number, source_title,
+                question, explanation, speech_question, speech_answer,
+                fsrs_state, due_at, created_at
+             ) VALUES (
+                'card_b1', 'kp_b1', 'deck_b', 'cloze', 1, 'Src',
+                'Q?', 'E', 'Q', 'A', 0, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z'
+             )",
+            [],
+        )
+        .expect("insert card_b1");
+
+        // Insert review logs deliberately out of chronological and card_id order
+        let inserts = [
+            ("log_1", "seed_2", 3, "2026-02-03T10:00:00Z"),
+            ("log_2", "seed_1", 1, "2026-02-05T10:00:00Z"),
+            ("log_3", "card_b1", 4, "2026-02-02T10:00:00Z"),
+            ("log_4", "seed_1", 3, "2026-02-01T10:00:00Z"),
+            ("log_5", "seed_2", 2, "2026-02-01T08:00:00Z"),
+            ("log_6", "card_b1", 3, "2026-02-01T09:00:00Z"),
+        ];
+        for (id, card_id, rating, reviewed_at) in inserts {
+            conn.execute(
+                "INSERT INTO review_logs (id, card_id, rating, state, elapsed_ms, mode, profile_id, reviewed_at)
+                 VALUES (?1, ?2, ?3, 2, 1000, 'visual', 'turn_based', ?4)",
+                params![id, card_id, rating, reviewed_at],
+            )
+            .expect("insert review_log");
+        }
+
+        // Unfiltered: ordered by card_id ASC, reviewed_at ASC
+        let all = list_review_logs_for_optimizer_inner(&conn, None).expect("query all");
+        assert_eq!(all.len(), 6);
+        assert_eq!(
+            all.iter()
+                .map(|r| (r.card_id.as_str(), r.rating, r.reviewed_at.as_str()))
+                .collect::<Vec<_>>(),
+            vec![
+                ("card_b1", 3, "2026-02-01T09:00:00Z"),
+                ("card_b1", 4, "2026-02-02T10:00:00Z"),
+                ("seed_1", 3, "2026-02-01T10:00:00Z"),
+                ("seed_1", 1, "2026-02-05T10:00:00Z"),
+                ("seed_2", 2, "2026-02-01T08:00:00Z"),
+                ("seed_2", 3, "2026-02-03T10:00:00Z"),
+            ]
+        );
+
+        // Filtered by starter_deck
+        let starter = list_review_logs_for_optimizer_inner(&conn, Some("starter_deck"))
+            .expect("query starter_deck");
+        assert_eq!(starter.len(), 4);
+        assert!(starter.iter().all(|r| r.card_id.starts_with("seed_")));
+        assert_eq!(starter[0].card_id, "seed_1");
+        assert_eq!(starter[0].reviewed_at, "2026-02-01T10:00:00Z");
+        assert_eq!(starter[1].reviewed_at, "2026-02-05T10:00:00Z");
+
+        // Filtered by deck_b
+        let deck_b = list_review_logs_for_optimizer_inner(&conn, Some("deck_b"))
+            .expect("query deck_b");
+        assert_eq!(deck_b.len(), 2);
+        assert!(deck_b.iter().all(|r| r.card_id == "card_b1"));
+        assert_eq!(deck_b[0].reviewed_at, "2026-02-01T09:00:00Z");
+        assert_eq!(deck_b[1].reviewed_at, "2026-02-02T10:00:00Z");
     }
 }

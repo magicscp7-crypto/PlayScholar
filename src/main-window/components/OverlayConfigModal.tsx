@@ -1,26 +1,30 @@
 import { useEffect } from "react";
+import { useTranslation } from "react-i18next";
 import { Check, Gamepad2, Settings2, X } from "lucide-react";
 import {
   OVERLAY_THEME_PRESETS,
+  SESSION_GOAL_OPTIONS,
   type OverlayStudyMode,
   type OverlayThemeId,
+  type SessionGoalValue,
   type StudyOrderMode,
 } from "../../shared/ipc/overlay";
 import type { DeckRecord } from "../../shared/types";
 
 interface OverlayConfigModalProps {
   open: boolean;
-  isZh: boolean;
   decks: DeckRecord[];
   overlayDeckIds: string[];
   overlayStudyMode: OverlayStudyMode;
   overlayOrderMode: StudyOrderMode;
   overlayTheme: OverlayThemeId;
+  sessionGoal: SessionGoalValue;
   mixedStaticPerDynamic: number;
   onChangeDeckIds: (next: string[]) => void;
   onChangeStudyMode: (next: OverlayStudyMode) => void;
   onChangeOrderMode: (next: StudyOrderMode) => void;
   onChangeTheme: (next: OverlayThemeId) => void;
+  onChangeSessionGoal: (next: SessionGoalValue) => void;
   onChangeMixedRatio: (next: number) => void;
   onOpenSettings: (sectionId?: string) => void;
   onOpenProfiles: () => void;
@@ -29,22 +33,24 @@ interface OverlayConfigModalProps {
 
 export function OverlayConfigModal({
   open,
-  isZh,
   decks,
   overlayDeckIds,
   overlayStudyMode,
   overlayOrderMode,
   overlayTheme,
+  sessionGoal,
   mixedStaticPerDynamic,
   onChangeDeckIds,
   onChangeStudyMode,
   onChangeOrderMode,
   onChangeTheme,
+  onChangeSessionGoal,
   onChangeMixedRatio,
   onOpenSettings,
   onOpenProfiles,
   onClose,
 }: OverlayConfigModalProps) {
+  const { t } = useTranslation();
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
@@ -75,7 +81,7 @@ export function OverlayConfigModal({
       <div
         role="dialog"
         aria-modal="true"
-        aria-label={isZh ? "悬浮窗学习配置" : "Overlay Study Configuration"}
+        aria-label={t("overlayConfig.ariaLabel")}
         className="flex max-h-[86vh] w-full max-w-[480px] flex-col overflow-hidden rounded-xl border shadow-2xl"
         style={{
           backgroundColor: "var(--ps-page)",
@@ -90,18 +96,16 @@ export function OverlayConfigModal({
         >
           <div>
             <h2 className="text-[14px] font-semibold tracking-tight">
-              {isZh ? "悬浮窗学习配置" : "Overlay study settings"}
+              {t("overlayConfig.title")}
             </h2>
             <p className="mt-0.5 text-[11.5px]" style={{ color: "var(--ps-text-muted)" }}>
-              {isZh
-                ? "所有更改会实时同步至游戏悬浮窗"
-                : "Changes sync immediately with the overlay window"}
+              {t("overlayConfig.subtitle")}
             </p>
           </div>
           <button
             type="button"
             onClick={onClose}
-            aria-label={isZh ? "关闭" : "Close"}
+            aria-label={t("overlayConfig.close")}
             className="flex h-7 w-7 items-center justify-center rounded-md transition"
             style={{ color: "var(--ps-text-muted)" }}
           >
@@ -115,7 +119,7 @@ export function OverlayConfigModal({
           <section className="space-y-2">
             <div className="flex items-center justify-between">
               <span className="text-xs font-medium" style={{ color: "var(--ps-text)" }}>
-                {isZh ? "学习牌组" : "Study decks"}
+                {t("overlayConfig.studyDecks")}
               </span>
               {overlayDeckIds.length > 0 ? (
                 <button
@@ -124,11 +128,11 @@ export function OverlayConfigModal({
                   className="text-[11px] hover:underline"
                   style={{ color: "var(--ps-accent)" }}
                 >
-                  {isZh ? "恢复全部牌组" : "Use all decks"}
+                  {t("overlayConfig.useAllDecks")}
                 </button>
               ) : (
                 <span className="text-[11px]" style={{ color: "var(--ps-text-muted)" }}>
-                  {isZh ? "当前：全部牌组" : "All decks active"}
+                  {t("overlayConfig.allDecksActive")}
                 </span>
               )}
             </div>
@@ -145,7 +149,7 @@ export function OverlayConfigModal({
                   className="px-3 py-4 text-center text-xs"
                   style={{ color: "var(--ps-text-muted)" }}
                 >
-                  {isZh ? "暂无可用牌组" : "No decks available"}
+                  {t("overlayConfig.noDecks")}
                 </div>
               ) : (
                 decks.map((d) => {
@@ -184,7 +188,7 @@ export function OverlayConfigModal({
                         className="shrink-0 font-mono text-[11px] tabular-nums"
                         style={{ color: "var(--ps-text-muted)" }}
                       >
-                        {d.dueCount} {isZh ? "待复习" : "due"}
+                        {t("overlayConfig.dueCount", { count: d.dueCount })}
                       </span>
                     </button>
                   );
@@ -200,7 +204,7 @@ export function OverlayConfigModal({
           >
             <div className="space-y-1.5">
               <div className="flex items-center justify-between">
-                <span className="text-xs font-medium">{isZh ? "出题来源" : "Question source"}</span>
+                <span className="text-xs font-medium">{t("overlayConfig.questionSource")}</span>
                 {overlayStudyMode !== "static" && (
                   <button
                     type="button"
@@ -211,7 +215,7 @@ export function OverlayConfigModal({
                     className="text-[11px] hover:underline"
                     style={{ color: "var(--ps-accent)" }}
                   >
-                    {isZh ? "调整模型与缓冲池" : "Model & buffer settings"}
+                    {t("overlayConfig.modelBufferSettings")}
                   </button>
                 )}
               </div>
@@ -225,9 +229,9 @@ export function OverlayConfigModal({
               >
                 {(
                   [
-                    ["static", isZh ? "静态卡库" : "Static"],
-                    ["mixed", isZh ? "混合穿插" : "Mixed"],
-                    ["dynamic", isZh ? "AI 实时" : "Live AI"],
+                    ["static", t("overlayConfig.modeStatic")],
+                    ["mixed", t("overlayConfig.modeMixed")],
+                    ["dynamic", t("overlayConfig.modeDynamic")],
                   ] as [OverlayStudyMode, string][]
                 ).map(([mode, label]) => {
                   const active = overlayStudyMode === mode;
@@ -258,23 +262,17 @@ export function OverlayConfigModal({
               </div>
               <p className="text-[11px]" style={{ color: "var(--ps-text-muted)" }}>
                 {overlayStudyMode === "dynamic"
-                  ? isZh
-                    ? "按知识点掌握度实时生成不重复新情景题，跨维度通关后自动降低出题频率。"
-                    : "Generates fresh non-repeating scenarios per knowledge point and adapts frequency to true mastery."
+                  ? t("overlayConfig.descDynamic")
                   : overlayStudyMode === "mixed"
-                    ? isZh
-                      ? "静态到期卡与 AI 实时变式题交替穿插，各自记录进度；缓冲池未就绪时无缝续刷静态卡。"
-                      : "Interleaves static due cards with live AI questions, tracking both independently without stalling."
-                    : isZh
-                      ? "使用牌组中已生成的固定卡片，按本地 FSRS 间隔调度。"
-                      : "Reviews fixed cards in your decks using the local FSRS scheduler."}
+                    ? t("overlayConfig.descMixed")
+                    : t("overlayConfig.descStatic")}
               </p>
             </div>
 
             {overlayStudyMode === "mixed" && (
               <div className="flex items-center justify-between gap-2 text-xs">
                 <span style={{ color: "var(--ps-text-secondary)" }}>
-                  {isZh ? "穿插节奏（每 N 张静态卡插 1 道动态题）" : "Mix rhythm (static cards per 1 AI)"}
+                  {t("overlayConfig.mixRhythm")}
                 </span>
                 <div
                   className="inline-flex gap-0.5 rounded-md border p-0.5"
@@ -316,7 +314,7 @@ export function OverlayConfigModal({
             {overlayStudyMode !== "dynamic" && (
               <div className="space-y-1.5">
                 <span className="block text-xs font-medium">
-                  {isZh ? "静态出题顺序" : "Card order"}
+                  {t("overlayConfig.cardOrder")}
                 </span>
                 <div
                   className="grid grid-cols-3 gap-1 rounded-lg border p-1"
@@ -327,9 +325,9 @@ export function OverlayConfigModal({
                 >
                   {(
                     [
-                      ["smart", isZh ? "智能优先" : "Smart"],
-                      ["sequential", isZh ? "按页顺序" : "Sequential"],
-                      ["random", isZh ? "随机乱序" : "Shuffle"],
+                      ["smart", t("overlayConfig.orderSmart")],
+                      ["sequential", t("overlayConfig.orderSequential")],
+                      ["random", t("overlayConfig.orderRandom")],
                     ] as [StudyOrderMode, string][]
                   ).map(([mode, label]) => {
                     const active = overlayOrderMode === mode;
@@ -368,7 +366,7 @@ export function OverlayConfigModal({
             style={{ borderTop: "1px solid var(--ps-hairline)" }}
           >
             <span className="block text-xs font-medium">
-              {isZh ? "悬浮窗排版样式" : "Overlay layout"}
+              {t("overlayConfig.overlayLayout")}
             </span>
             <div className="grid grid-cols-2 gap-2">
               {OVERLAY_THEME_PRESETS.map((preset) => {
@@ -389,7 +387,9 @@ export function OverlayConfigModal({
                         className="truncate text-xs font-medium"
                         style={{ color: "var(--ps-text)" }}
                       >
-                        {isZh ? preset.nameZh : preset.nameEn}
+                        {t(`overlayConfig.presets.${preset.id}.name`, {
+                          defaultValue: preset.nameEn,
+                        })}
                       </span>
                       {active && (
                         <span
@@ -402,12 +402,63 @@ export function OverlayConfigModal({
                       className="mt-0.5 truncate text-[10.5px]"
                       style={{ color: "var(--ps-text-muted)" }}
                     >
-                      {isZh ? preset.tagZh : preset.tagEn}
+                      {t(`overlayConfig.presets.${preset.id}.tag`, {
+                        defaultValue: preset.tagEn,
+                      })}
                     </span>
                   </button>
                 );
               })}
             </div>
+          </section>
+
+          {/* 4. Session Micro-Goal */}
+          <section
+            className="space-y-2 pt-4"
+            style={{ borderTop: "1px solid var(--ps-hairline)" }}
+          >
+            <span className="block text-xs font-medium">
+              {t("overlay.sessionGoalLabel")}
+            </span>
+            <div
+              className="grid grid-cols-5 gap-1 rounded-lg border p-1"
+              style={{
+                borderColor: "var(--ps-hairline)",
+                backgroundColor: "var(--ps-raised)",
+              }}
+            >
+              {SESSION_GOAL_OPTIONS.map((goal) => {
+                const active = sessionGoal === goal;
+                return (
+                  <button
+                    key={goal}
+                    type="button"
+                    onClick={() => onChangeSessionGoal(goal)}
+                    className="rounded-md py-1.5 text-xs tabular-nums transition"
+                    style={
+                      active
+                        ? {
+                            backgroundColor: "var(--ps-card)",
+                            color: "var(--ps-text)",
+                            fontWeight: 500,
+                            boxShadow: "0 1px 2px rgba(0, 0, 0, 0.12)",
+                          }
+                        : {
+                            backgroundColor: "transparent",
+                            color: "var(--ps-text-secondary)",
+                          }
+                    }
+                  >
+                    {goal === 0
+                      ? t("overlay.sessionGoalOff")
+                      : t("overlay.sessionGoalCount", { count: goal })}
+                  </button>
+                );
+              })}
+            </div>
+            <p className="text-[11px]" style={{ color: "var(--ps-text-muted)" }}>
+              {t("overlay.sessionGoalDesc")}
+            </p>
           </section>
         </div>
 
@@ -431,7 +482,7 @@ export function OverlayConfigModal({
               className="ps-btn-secondary flex h-7 items-center gap-1.5 rounded-md px-2.5 text-[11.5px]"
             >
               <Settings2 className="h-3.5 w-3.5" strokeWidth={1.5} />
-              <span>{isZh ? "更多设置" : "More settings"}</span>
+              <span>{t("overlayConfig.moreSettings")}</span>
             </button>
             <button
               type="button"
@@ -442,7 +493,7 @@ export function OverlayConfigModal({
               className="ps-btn-secondary flex h-7 items-center gap-1.5 rounded-md px-2.5 text-[11.5px]"
             >
               <Gamepad2 className="h-3.5 w-3.5" strokeWidth={1.5} />
-              <span>{isZh ? "键位与预设" : "Profiles"}</span>
+              <span>{t("overlayConfig.profiles")}</span>
             </button>
           </div>
 
@@ -451,7 +502,7 @@ export function OverlayConfigModal({
             onClick={onClose}
             className="ps-btn-primary h-7 rounded-md px-3.5 text-xs font-medium"
           >
-            {isZh ? "完成" : "Done"}
+            {t("overlayConfig.done")}
           </button>
         </div>
       </div>

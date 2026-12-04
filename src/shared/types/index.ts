@@ -24,6 +24,7 @@ export interface GameProfile {
     replayVoice?: string;
     prevOption: string;
     nextOption: string;
+    undo?: string;
     choices: [string, string, string, string];
   };
 }
@@ -37,6 +38,7 @@ export interface ProfileHotkeys {
   replayVoice?: string;
   prevOption: string;
   nextOption: string;
+  undo?: string;
   choices: [string, string, string, string];
 }
 
@@ -223,6 +225,7 @@ export interface StudyProgressSummary {
   totalReviews: number;
   accuracyPct: number;
   streakDays: number;
+  streakFreezes: number;
   dailyHistory: DailyReviewPoint[];
 }
 

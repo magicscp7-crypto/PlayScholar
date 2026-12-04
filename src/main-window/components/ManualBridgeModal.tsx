@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { useTranslation } from "react-i18next";
 import {
   AlertTriangle,
   Check,
@@ -6,6 +7,7 @@ import {
   ChevronRight,
   ClipboardCopy,
   Image as ImageIcon,
+  Pin,
   Send,
   X,
 } from "lucide-react";
@@ -31,6 +33,7 @@ function hasJsonBraces(text: string): boolean {
  * and lets the user paste back the JSON response from external AI clients.
  */
 export function ManualBridgeModal() {
+  const { t } = useTranslation();
   const [queue, setQueue] = useState<PendingBridgeRequest[]>([]);
   const [copied, setCopied] = useState(false);
   const [showPreview, setShowPreview] = useState(false);
@@ -84,7 +87,7 @@ export function ManualBridgeModal() {
     if (!active) return;
     const trimmed = responseText.trim();
     if (!hasJsonBraces(trimmed)) {
-      setValidationError("粘贴内容必须包含完整的 JSON 对象（需同时包含 { 和 }）。");
+      setValidationError(t("manualBridge.invalidJson"));
       return;
     }
     if (active.req.validate) {
@@ -92,13 +95,13 @@ export function ManualBridgeModal() {
         active.req.validate(trimmed);
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
-        setValidationError(`JSON 格式或字段校验失败：${msg}`);
+        setValidationError(t("manualBridge.validationFailed", { error: msg }));
         return;
       }
     }
     setQueue((prev) => prev.slice(1));
     active.resolve(trimmed);
-  }, [active, responseText]);
+  }, [active, responseText, t]);
 
   if (!active) {
     return null;
@@ -139,33 +142,49 @@ export function ManualBridgeModal() {
                 {active.req.title}
               </h2>
               <span
-                className="rounded-md border px-2 py-0.5 text-xs"
+                className="rounded-md border px-2 py-0.5 text-xs tabular-nums"
                 style={{
                   backgroundColor: "var(--ps-raised)",
                   borderColor: "var(--ps-hairline-strong)",
                   color: "var(--ps-text-secondary)",
                 }}
               >
-                {active.req.promptText.length} 字符
+                {t("manualBridge.charCount", { count: active.req.promptText.length })}
               </span>
               {copied && (
-                <span className="inline-flex items-center gap-1 rounded-md border border-emerald-500/40 bg-emerald-500/15 px-2 py-0.5 text-xs font-medium text-emerald-300">
+                <span
+                  className="inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-xs font-medium text-[var(--ps-positive)]"
+                  style={{
+                    borderColor: "color-mix(in srgb, var(--ps-positive) 40%, transparent)",
+                    backgroundColor: "var(--ps-positive-soft)",
+                  }}
+                >
                   <Check className="h-3 w-3" />
-                  已复制提示词
+                  {t("manualBridge.copied")}
                 </span>
               )}
               {queue.length > 1 && (
-                <span className="rounded-md border border-amber-500/40 bg-amber-500/15 px-2 py-0.5 text-xs text-amber-300">
-                  队列剩余 {queue.length} 项
+                <span
+                  className="rounded-md border px-2 py-0.5 text-xs text-[var(--ps-warning)]"
+                  style={{
+                    borderColor: "color-mix(in srgb, var(--ps-warning) 40%, transparent)",
+                    backgroundColor: "var(--ps-warning-soft)",
+                  }}
+                >
+                  {t("manualBridge.queueRemaining", { count: queue.length })}
                 </span>
               )}
             </div>
             <p className="mt-1 text-xs" style={{ color: "var(--ps-text-secondary)" }}>
-              请将提示词粘贴至 ChatGPT / Claude / Gemini / DeepSeek 网页端或桌面端，然后将返回的 JSON 粘贴到下方。
+              {t("manualBridge.instructions")}
             </p>
             {/第\s*\d+\/\d+\s*批/.test(active.req.title) && (
-              <p className="mt-1 text-[11px] font-medium" style={{ color: "var(--ps-accent)" }}>
-                📌 当前为分批任务：提交本批 JSON 后，会自动弹出下一批提示词。
+              <p
+                className="mt-1 flex items-center gap-1 text-[11px] font-medium"
+                style={{ color: "var(--ps-accent)" }}
+              >
+                <Pin size={14} strokeWidth={1.75} className="shrink-0" />
+                <span>{t("manualBridge.batchNotice")}</span>
               </p>
             )}
           </div>
@@ -173,7 +192,7 @@ export function ManualBridgeModal() {
             type="button"
             onClick={handleCancel}
             className="ps-btn-secondary rounded-lg p-1.5"
-            aria-label="关闭弹窗"
+            aria-label={t("manualBridge.closeModal")}
           >
             <X className="h-4 w-4" />
           </button>
@@ -182,11 +201,15 @@ export function ManualBridgeModal() {
         {/* Body */}
         <div className="flex-1 space-y-4 overflow-y-auto px-5 py-4">
           {active.req.hasImages && (
-            <div className="flex items-start gap-2.5 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-200">
-              <ImageIcon className="mt-0.5 h-4 w-4 shrink-0 text-amber-500" />
-              <span>
-                本批提示词包含原页截图信息。若目标 AI 网页端/桌面端支持上传图片，建议同步附上对应课件页截图以提升识别准确度。
-              </span>
+            <div
+              className="flex items-start gap-2.5 rounded-lg border px-3.5 py-2.5 text-xs text-[var(--ps-warning)]"
+              style={{
+                borderColor: "color-mix(in srgb, var(--ps-warning) 40%, transparent)",
+                backgroundColor: "var(--ps-warning-soft)",
+              }}
+            >
+              <ImageIcon className="mt-0.5 h-4 w-4 shrink-0 text-[var(--ps-warning)]" />
+              <span>{t("manualBridge.imagesWarning")}</span>
             </div>
           )}
 
@@ -210,7 +233,11 @@ export function ManualBridgeModal() {
                 ) : (
                   <ChevronRight className="h-4 w-4" style={{ color: "var(--ps-text-secondary)" }} />
                 )}
-                <span>{showPreview ? "收起提示词预览" : "展开提示词预览"}</span>
+                <span>
+                  {showPreview
+                    ? t("manualBridge.collapsePreview")
+                    : t("manualBridge.expandPreview")}
+                </span>
               </button>
               <button
                 type="button"
@@ -218,7 +245,7 @@ export function ManualBridgeModal() {
                 className="ps-btn-secondary inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium"
               >
                 <ClipboardCopy className="h-3.5 w-3.5" />
-                复制提示词
+                {t("manualBridge.copyPrompt")}
               </button>
             </div>
             {showPreview && (
@@ -241,7 +268,7 @@ export function ManualBridgeModal() {
               className="mb-1.5 block text-xs font-medium"
               style={{ color: "var(--ps-text)" }}
             >
-              粘贴 AI 返回的 JSON 结果
+              {t("manualBridge.responseLabel")}
             </label>
             <textarea
               id="manual-bridge-response"
@@ -250,9 +277,9 @@ export function ManualBridgeModal() {
                 setResponseText(e.target.value);
                 if (validationError) setValidationError(null);
               }}
-              placeholder="在此粘贴 ChatGPT / Claude / Gemini / DeepSeek 返回的 JSON 文本（包含 { ... }）..."
+              placeholder={t("manualBridge.responsePlaceholder")}
               rows={9}
-              className="w-full rounded-lg border px-3.5 py-2.5 font-mono text-xs focus:outline-none"
+              className="w-full rounded-lg border px-3.5 py-2.5 font-mono text-xs focus-visible:outline-none"
               style={{
                 backgroundColor: "var(--ps-page)",
                 borderColor: "var(--ps-hairline-strong)",
@@ -260,10 +287,10 @@ export function ManualBridgeModal() {
               }}
             />
             {showInvalidHint && (
-              <div className="mt-2 flex items-center gap-1.5 text-xs text-amber-300">
-                <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-500" />
+              <div className="mt-2 flex items-center gap-1.5 text-xs text-[var(--ps-warning)]">
+                <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-[var(--ps-warning)]" />
                 <span>
-                  {validationError ?? "内容尚未包含合法 JSON 边界（需包含 { 与 }）。"}
+                  {validationError ?? t("manualBridge.invalidBoundaryHint")}
                 </span>
               </div>
             )}
@@ -283,7 +310,7 @@ export function ManualBridgeModal() {
             onClick={handleCancel}
             className="ps-btn-secondary rounded-lg px-4 py-2 text-xs font-medium"
           >
-            取消任务
+            {t("manualBridge.cancelTask")}
           </button>
           <button
             type="button"
@@ -292,7 +319,7 @@ export function ManualBridgeModal() {
             className="ps-btn-primary inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-medium disabled:opacity-45"
           >
             <Send className="h-3.5 w-3.5" />
-            确认提交 JSON
+            {t("manualBridge.submitJson")}
           </button>
         </div>
       </div>

@@ -1,21 +1,28 @@
+use super::{OcrScanResult, OcrWordBox};
 use std::path::Path;
 use tauri::WebviewWindow;
 use windows::core::PWSTR;
 use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, POINT, RECT};
+use windows::Win32::Graphics::Gdi::{
+    BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, GetDC, GetDIBits,
+    ReleaseDC, SelectObject, SetStretchBltMode, StretchBlt, BITMAPINFO, BITMAPINFOHEADER, BI_RGB,
+    DIB_RGB_COLORS, HALFTONE, SRCCOPY,
+};
 use windows::Win32::Security::{GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY};
+use windows::Win32::System::SystemInformation::GetTickCount64;
 use windows::Win32::System::Threading::{
-    GetCurrentProcess, OpenProcess, OpenProcessToken, QueryFullProcessImageNameW,
-    PROCESS_NAME_FORMAT, PROCESS_QUERY_LIMITED_INFORMATION,
+    GetCurrentProcess, GetExitCodeProcess, OpenProcess, OpenProcessToken,
+    QueryFullProcessImageNameW, PROCESS_NAME_FORMAT, PROCESS_QUERY_LIMITED_INFORMATION,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP,
-    VIRTUAL_KEY, VK_F1, VK_F10, VK_F11, VK_F12, VK_F2, VK_F3, VK_F4, VK_F5, VK_F6, VK_F7, VK_F8,
-    VK_F9, VK_MENU, VK_P, VK_PAUSE, VK_SPACE,
+    GetAsyncKeyState, GetLastInputInfo, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT,
+    KEYEVENTF_KEYUP, LASTINPUTINFO, VIRTUAL_KEY, VK_F1, VK_F10, VK_F11, VK_F12, VK_F2, VK_F3,
+    VK_F4, VK_F5, VK_F6, VK_F7, VK_F8, VK_F9, VK_MENU, VK_P, VK_PAUSE, VK_SPACE,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetCursorPos, GetForegroundWindow, GetWindowLongW, GetWindowRect, GetWindowThreadProcessId,
-    SetWindowLongW, SetWindowPos, GWL_EXSTYLE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
-    SWP_NOSIZE, SWP_NOZORDER, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    GetCursorPos, GetForegroundWindow, GetWindowLongW, GetWindowRect, GetWindowTextW,
+    GetWindowThreadProcessId, SetWindowLongW, SetWindowPos, GWL_EXSTYLE, SWP_FRAMECHANGED,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
 };
 
 /// Permanently keeps `WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE` on the overlay HWND so that
@@ -92,7 +99,7 @@ pub fn is_foreground_uipi_blocked() -> bool {
     }
 }
 
-pub fn get_foreground_executable_name() -> Option<String> {
+pub fn get_foreground_executable_with_pid() -> Option<(String, u32)> {
     unsafe {
         let hwnd = GetForegroundWindow();
         if hwnd.0.is_null() {
@@ -121,9 +128,30 @@ pub fn get_foreground_executable_name() -> Option<String> {
         }
 
         let full_path = String::from_utf16_lossy(&buffer[..size as usize]);
-        Path::new(&full_path)
+        let exe_name = Path::new(&full_path)
             .file_name()
-            .map(|name| name.to_string_lossy().into_owned())
+            .map(|name| name.to_string_lossy().into_owned())?;
+        Some((exe_name, pid))
+    }
+}
+
+pub fn get_foreground_executable_name() -> Option<String> {
+    get_foreground_executable_with_pid().map(|(name, _)| name)
+}
+
+/// Read-only check whether a Windows process ID is still running (`STILL_ACTIVE == 259`).
+pub fn is_process_alive(pid: u32) -> bool {
+    if pid == 0 {
+        return false;
+    }
+    unsafe {
+        let Ok(handle) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
+            return false;
+        };
+        let mut exit_code: u32 = 0;
+        let ok = GetExitCodeProcess(handle, &mut exit_code).is_ok();
+        let _ = CloseHandle(handle);
+        ok && exit_code == 259
     }
 }
 
@@ -302,4 +330,277 @@ pub fn set_autostart_enabled(enabled: bool) -> Result<bool, String> {
         let _ = RegCloseKey(hkey);
     }
     result
+}
+
+/// Reads the title text of the currently focused foreground window.
+pub fn get_foreground_window_title() -> Option<String> {
+    unsafe {
+        let hwnd = GetForegroundWindow();
+        if hwnd.0.is_null() {
+            return None;
+        }
+        let mut buf = [0u16; 512];
+        let len = GetWindowTextW(hwnd, &mut buf);
+        if len <= 0 {
+            return None;
+        }
+        Some(String::from_utf16_lossy(&buf[..len as usize]))
+    }
+}
+
+/// Returns milliseconds elapsed since the last global keyboard or mouse input event.
+pub fn get_idle_ms() -> u64 {
+    unsafe {
+        let mut lii = LASTINPUTINFO {
+            cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32,
+            dwTime: 0,
+        };
+        if !GetLastInputInfo(&mut lii).as_bool() {
+            return 0;
+        }
+        let now32 = (GetTickCount64() & 0xFFFF_FFFF) as u32;
+        now32.wrapping_sub(lii.dwTime) as u64
+    }
+}
+
+/// Returns the screen bounding rectangle `(left, top, right, bottom)` of the foreground window.
+pub fn get_foreground_window_rect() -> Option<(i32, i32, i32, i32)> {
+    unsafe {
+        let hwnd = GetForegroundWindow();
+        if hwnd.0.is_null() {
+            return None;
+        }
+        let mut rect = RECT::default();
+        if GetWindowRect(hwnd, &mut rect).is_ok()
+            && rect.right > rect.left
+            && rect.bottom > rect.top
+        {
+            Some((rect.left, rect.top, rect.right, rect.bottom))
+        } else {
+            None
+        }
+    }
+}
+
+/// Returns the screen bounding rectangle `(left, top, right, bottom)` of a Tauri WebviewWindow.
+pub fn get_window_rect(window: &WebviewWindow) -> Option<(i32, i32, i32, i32)> {
+    let raw_hwnd = window.hwnd().ok()?;
+    unsafe {
+        let hwnd = HWND(raw_hwnd.0 as *mut core::ffi::c_void);
+        let mut rect = RECT::default();
+        if GetWindowRect(hwnd, &mut rect).is_ok()
+            && rect.right > rect.left
+            && rect.bottom > rect.top
+        {
+            Some((rect.left, rect.top, rect.right, rect.bottom))
+        } else {
+            None
+        }
+    }
+}
+
+/// Read-only GDI screen region capture returning top-down 32-bit BGRA pixels.
+/// Downscales proportionally if the source exceeds `max_w` or `max_h`.
+pub fn capture_screen_region_bgra(
+    left: i32,
+    top: i32,
+    width: i32,
+    height: i32,
+    max_w: u32,
+    max_h: u32,
+) -> Result<(Vec<u8>, u32, u32), String> {
+    if width <= 0 || height <= 0 {
+        return Err("Invalid capture dimensions".to_string());
+    }
+    let src_w = width as u32;
+    let src_h = height as u32;
+    let max_w = max_w.max(1);
+    let max_h = max_h.max(1);
+
+    let scale = (max_w as f64 / src_w as f64)
+        .min(max_h as f64 / src_h as f64)
+        .min(1.0);
+    let out_w = ((src_w as f64 * scale).round() as u32).max(1);
+    let out_h = ((src_h as f64 * scale).round() as u32).max(1);
+
+    unsafe {
+        let screen_dc = GetDC(None);
+        if screen_dc.is_invalid() {
+            return Err("GetDC(None) failed".to_string());
+        }
+
+        let mem_dc = CreateCompatibleDC(screen_dc);
+        if mem_dc.is_invalid() {
+            let _ = ReleaseDC(None, screen_dc);
+            return Err("CreateCompatibleDC failed".to_string());
+        }
+
+        let bmp = CreateCompatibleBitmap(screen_dc, out_w as i32, out_h as i32);
+        if bmp.is_invalid() {
+            let _ = DeleteDC(mem_dc);
+            let _ = ReleaseDC(None, screen_dc);
+            return Err("CreateCompatibleBitmap failed".to_string());
+        }
+
+        let old_obj = SelectObject(mem_dc, bmp);
+
+        let blit_ok = if out_w == src_w && out_h == src_h {
+            BitBlt(
+                mem_dc,
+                0,
+                0,
+                out_w as i32,
+                out_h as i32,
+                screen_dc,
+                left,
+                top,
+                SRCCOPY,
+            )
+            .is_ok()
+        } else {
+            let _ = SetStretchBltMode(mem_dc, HALFTONE);
+            StretchBlt(
+                mem_dc,
+                0,
+                0,
+                out_w as i32,
+                out_h as i32,
+                screen_dc,
+                left,
+                top,
+                width,
+                height,
+                SRCCOPY,
+            )
+            .as_bool()
+        };
+
+        let result = if !blit_ok {
+            Err("GDI BitBlt/StretchBlt failed".to_string())
+        } else {
+            let mut bmi = BITMAPINFO::default();
+            bmi.bmiHeader = BITMAPINFOHEADER {
+                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: out_w as i32,
+                biHeight: -(out_h as i32), // top-down DIB
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB.0,
+                ..Default::default()
+            };
+
+            let byte_len = (out_w as usize)
+                .checked_mul(out_h as usize)
+                .and_then(|px| px.checked_mul(4))
+                .ok_or_else(|| "Capture buffer size overflow".to_string())?;
+            let mut pixels = vec![0u8; byte_len];
+
+            let lines = GetDIBits(
+                mem_dc,
+                bmp,
+                0,
+                out_h,
+                Some(pixels.as_mut_ptr() as *mut core::ffi::c_void),
+                &mut bmi,
+                DIB_RGB_COLORS,
+            );
+            if lines == 0 {
+                Err("GetDIBits failed".to_string())
+            } else {
+                Ok((pixels, out_w, out_h))
+            }
+        };
+
+        let _ = SelectObject(mem_dc, old_obj);
+        let _ = DeleteObject(bmp);
+        let _ = DeleteDC(mem_dc);
+        let _ = ReleaseDC(None, screen_dc);
+
+        result
+    }
+}
+
+/// Runs Windows built-in offline WinRT OCR (`Windows.Media.Ocr.OcrEngine`) on a 32-bit BGRA buffer.
+/// Gracefully returns `engine_available: false` if no Windows OCR language pack is installed.
+pub fn run_windows_offline_ocr(
+    bgra: &[u8],
+    width: u32,
+    height: u32,
+) -> Result<OcrScanResult, String> {
+    use windows::Graphics::Imaging::{BitmapPixelFormat, SoftwareBitmap};
+    use windows::Media::Ocr::OcrEngine;
+    use windows::Storage::Streams::DataWriter;
+
+    let expected_len = (width as usize)
+        .checked_mul(height as usize)
+        .and_then(|px| px.checked_mul(4))
+        .unwrap_or(0);
+    if width == 0 || height == 0 || bgra.len() < expected_len {
+        return Err("Invalid BGRA buffer for OCR".to_string());
+    }
+
+    let engine = match OcrEngine::TryCreateFromUserProfileLanguages() {
+        Ok(e) => e,
+        Err(_) => {
+            return Ok(OcrScanResult {
+                engine_available: false,
+                full_text: String::new(),
+                words: Vec::new(),
+            });
+        }
+    };
+
+    let writer = DataWriter::new().map_err(|e| format!("DataWriter::new failed: {e}"))?;
+    writer
+        .WriteBytes(&bgra[..expected_len])
+        .map_err(|e| format!("DataWriter::WriteBytes failed: {e}"))?;
+    let buffer = writer
+        .DetachBuffer()
+        .map_err(|e| format!("DataWriter::DetachBuffer failed: {e}"))?;
+
+    let bitmap = SoftwareBitmap::CreateCopyFromBuffer(
+        &buffer,
+        BitmapPixelFormat::Bgra8,
+        width as i32,
+        height as i32,
+    )
+    .map_err(|e| format!("SoftwareBitmap::CreateCopyFromBuffer failed: {e}"))?;
+
+    let ocr_result = engine
+        .RecognizeAsync(&bitmap)
+        .map_err(|e| format!("OcrEngine::RecognizeAsync failed: {e}"))?
+        .get()
+        .map_err(|e| format!("OcrEngine::RecognizeAsync::get failed: {e}"))?;
+
+    let full_text = ocr_result
+        .Text()
+        .map(|s| s.to_string_lossy())
+        .unwrap_or_default();
+
+    let mut words = Vec::new();
+    let wf = width as f32;
+    let hf = height as f32;
+    if let Ok(lines) = ocr_result.Lines() {
+        for line in lines {
+            if let Ok(line_words) = line.Words() {
+                for word in line_words {
+                    if let (Ok(w_text), Ok(rect)) = (word.Text(), word.BoundingRect()) {
+                        words.push(OcrWordBox {
+                            text: w_text.to_string_lossy(),
+                            x: (rect.X / wf).clamp(0.0, 1.0),
+                            y: (rect.Y / hf).clamp(0.0, 1.0),
+                            w: (rect.Width / wf).clamp(0.0, 1.0),
+                            h: (rect.Height / hf).clamp(0.0, 1.0),
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    Ok(OcrScanResult {
+        engine_available: true,
+        full_text,
+        words,
+    })
 }

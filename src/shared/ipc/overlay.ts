@@ -482,6 +482,64 @@ export async function subscribeOverlayOrderModeChanged(
   };
 }
 
+export type SessionGoalValue = 5 | 8 | 10 | 15 | 0;
+export const SESSION_GOAL_OPTIONS: readonly SessionGoalValue[] = [5, 8, 10, 15, 0] as const;
+
+const OVERLAY_SESSION_GOAL_STORAGE_KEY = "playscholar_overlay_session_goal_v1";
+export const OVERLAY_SESSION_GOAL_CHANGED_EVENT = "playscholar://overlay-session-goal-changed";
+
+export function parseSessionGoal(raw: unknown): SessionGoalValue {
+  const n = typeof raw === "number" ? raw : Number(raw);
+  if (n === 5 || n === 8 || n === 10 || n === 15 || n === 0) return n;
+  return 8;
+}
+
+export function loadOverlaySessionGoal(): SessionGoalValue {
+  try {
+    const raw = localStorage.getItem(OVERLAY_SESSION_GOAL_STORAGE_KEY);
+    if (raw === null) return 8;
+    return parseSessionGoal(raw);
+  } catch {
+    // Ignore storage errors
+  }
+  return 8;
+}
+
+export async function saveOverlaySessionGoal(goal: SessionGoalValue): Promise<void> {
+  const clean = parseSessionGoal(goal);
+  try {
+    localStorage.setItem(OVERLAY_SESSION_GOAL_STORAGE_KEY, String(clean));
+  } catch {
+    // Ignore storage errors
+  }
+  if (isTauriRuntime()) {
+    await emit(OVERLAY_SESSION_GOAL_CHANGED_EVENT, clean);
+  }
+}
+
+export async function subscribeOverlaySessionGoalChanged(
+  handler: (goal: SessionGoalValue) => void,
+): Promise<UnlistenFn> {
+  const onStorage = (e: StorageEvent) => {
+    if (e.key === OVERLAY_SESSION_GOAL_STORAGE_KEY) {
+      handler(loadOverlaySessionGoal());
+    }
+  };
+  window.addEventListener("storage", onStorage);
+
+  let unlistenTauri: UnlistenFn | undefined;
+  if (isTauriRuntime()) {
+    unlistenTauri = await listen<number>(OVERLAY_SESSION_GOAL_CHANGED_EVENT, (event) => {
+      handler(parseSessionGoal(event.payload));
+    });
+  }
+
+  return () => {
+    window.removeEventListener("storage", onStorage);
+    unlistenTauri?.();
+  };
+}
+
 export {
   DEFAULT_STUDY_LANGUAGE_PREFS,
   STUDY_LANG_OPTIONS,

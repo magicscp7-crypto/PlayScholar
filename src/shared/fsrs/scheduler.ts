@@ -7,11 +7,21 @@ import {
   type Grade,
   type RecordLogItem,
 } from "ts-fsrs";
+import { DEFAULT_FSRS_WEIGHTS } from "./optimizer";
+
+export interface FsrsWeightsMeta {
+  sampleCount: number;
+  baselineLogLoss: number;
+  optimizedLogLoss: number;
+  optimizedAt: string;
+}
 
 export interface FsrsUserPreferences {
   targetRetention: number;
   crunchRetention: number;
   maxIntervalDays: number;
+  customWeights?: number[] | null;
+  weightsMeta?: FsrsWeightsMeta | null;
 }
 
 const FSRS_PREFS_KEY = "playscholar_fsrs_prefs_v1";
@@ -20,17 +30,59 @@ export const DEFAULT_FSRS_PREFS: FsrsUserPreferences = {
   targetRetention: 0.9,
   crunchRetention: 0.94,
   maxIntervalDays: 36500,
+  customWeights: null,
+  weightsMeta: null,
 };
+
+function sanitizeCustomWeights(raw: unknown): number[] | null {
+  if (!Array.isArray(raw) || raw.length !== DEFAULT_FSRS_WEIGHTS.length) {
+    return null;
+  }
+  const out: number[] = [];
+  for (const item of raw) {
+    if (typeof item !== "number" || !Number.isFinite(item)) {
+      return null;
+    }
+    out.push(item);
+  }
+  return out;
+}
+
+function sanitizeWeightsMeta(raw: unknown): FsrsWeightsMeta | null {
+  if (!raw || typeof raw !== "object") return null;
+  const obj = raw as Record<string, unknown>;
+  if (
+    typeof obj.sampleCount !== "number" ||
+    !Number.isFinite(obj.sampleCount) ||
+    typeof obj.baselineLogLoss !== "number" ||
+    !Number.isFinite(obj.baselineLogLoss) ||
+    typeof obj.optimizedLogLoss !== "number" ||
+    !Number.isFinite(obj.optimizedLogLoss) ||
+    typeof obj.optimizedAt !== "string"
+  ) {
+    return null;
+  }
+  return {
+    sampleCount: Math.max(0, Math.round(obj.sampleCount)),
+    baselineLogLoss: obj.baselineLogLoss,
+    optimizedLogLoss: obj.optimizedLogLoss,
+    optimizedAt: obj.optimizedAt,
+  };
+}
 
 export function loadFsrsPrefs(): FsrsUserPreferences {
   try {
     const raw = localStorage.getItem(FSRS_PREFS_KEY);
     if (!raw) return DEFAULT_FSRS_PREFS;
     const parsed = JSON.parse(raw) as Partial<FsrsUserPreferences>;
+    const customWeights = sanitizeCustomWeights(parsed.customWeights);
+    const weightsMeta = customWeights ? sanitizeWeightsMeta(parsed.weightsMeta) : null;
     return {
       targetRetention: Math.min(0.97, Math.max(0.8, Number(parsed.targetRetention) || 0.9)),
       crunchRetention: Math.min(0.98, Math.max(0.85, Number(parsed.crunchRetention) || 0.94)),
       maxIntervalDays: Math.max(7, Math.round(Number(parsed.maxIntervalDays) || 36500)),
+      customWeights,
+      weightsMeta,
     };
   } catch {
     return DEFAULT_FSRS_PREFS;
@@ -63,6 +115,7 @@ export function createScheduler(options: SchedulerOptions = {}) {
       ? Math.max(1, Math.floor((examDaysRemaining ?? 7) * 0.4))
       : userPrefs.maxIntervalDays,
     enable_fuzz: true,
+    ...(userPrefs.customWeights ? { w: userPrefs.customWeights } : {}),
   });
 
   return fsrs(params);

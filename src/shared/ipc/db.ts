@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { isTauriRuntime } from "./overlay";
+import type { OptimizerReviewLog } from "../fsrs/optimizer";
 import type {
   CardFilter,
   CardRecord,
@@ -114,6 +115,15 @@ export async function getStudyAnalytics(deckId?: string): Promise<StudyAnalytics
   return invoke<StudyAnalyticsPayload>("get_study_analytics", { deckId: deckId ?? null });
 }
 
+export async function listReviewLogsForOptimizer(
+  deckId?: string | null,
+): Promise<OptimizerReviewLog[]> {
+  if (!isTauriRuntime()) return [];
+  return invoke<OptimizerReviewLog[]>("list_review_logs_for_optimizer", {
+    deckId: deckId ?? null,
+  });
+}
+
 export interface ApkgImportResult {
   deckId: string;
   importedCount: number;
@@ -138,6 +148,10 @@ export async function importFullBackupBase64(zipBase64: string): Promise<number>
 
 export async function submitCardReview(input: SubmitReviewInput): Promise<CardRecord> {
   return invoke<CardRecord>("submit_card_review", { input });
+}
+
+export async function undoLastReview(cardId: string): Promise<CardRecord> {
+  return invoke<CardRecord>("undo_last_review", { cardId });
 }
 
 export async function getTodayStats(): Promise<TodayStats> {
@@ -168,6 +182,7 @@ export async function getStudyProgress(deckId?: string): Promise<StudyProgressSu
       totalReviews: 0,
       accuracyPct: 0,
       streakDays: 0,
+      streakFreezes: 0,
       dailyHistory: [],
     };
   }

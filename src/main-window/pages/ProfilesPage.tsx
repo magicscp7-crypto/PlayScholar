@@ -1,16 +1,24 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { listen } from "@tauri-apps/api/event";
 import {
+  Activity,
   AlertTriangle,
+  Camera,
+  ChevronDown,
+  ChevronRight,
   Crosshair,
   Gamepad2,
   Keyboard,
   Plus,
   RotateCcw,
   Save,
+  ScanSearch,
+  ShieldCheck,
+  Timer,
   Trash2,
 } from "lucide-react";
+import { playSubtleChime } from "../../shared/audio/ttsEngine";
 import { formatHotkeyLabel } from "../../shared/data/sampleDeck";
 import {
   formatGamepadToken,
@@ -42,6 +50,26 @@ import {
   saveOverlayGeometry,
   upsertGameProfile,
 } from "../../shared/ipc/profiles";
+import {
+  captureVisualFingerprint,
+  createDefaultSmartTriggerProfileConfig,
+  getSmartTriggerSettings,
+  OCR_KEYWORD_PRESETS,
+  saveSmartTriggerSettings,
+  subscribeSmartTriggerStatus,
+  testSmartTriggerOcr,
+  type OcrTestResult,
+  type SmartTriggerProfileConfig,
+  type SmartTriggerSettings,
+  type SmartTriggerStatus,
+} from "../../shared/ipc/smartTrigger";
+import {
+  DEFAULT_FEEDBACK_SETTINGS,
+  getFeedbackSettings,
+  saveFeedbackSettings,
+  triggerGamepadRumble,
+  type FeedbackSettings,
+} from "../../shared/ipc/feedback";
 import type {
   CardFilter,
   GamepadBindings,
@@ -70,6 +98,7 @@ type HotkeySlot =
   | "replayVoice"
   | "peekSource"
   | "flagReview"
+  | "undo"
   | "toggleLock"
   | "panic";
 
@@ -124,14 +153,10 @@ function assignGamepadSlotUnique(
 
 const KEYMAP_TEMPLATES: {
   id: string;
-  labelZh: string;
-  labelEn: string;
   hotkeys: ProfileHotkeys;
 }[] = [
   {
     id: "wheel_x2",
-    labelZh: "滚轮切项 + 前侧键确认 + 后侧键重播",
-    labelEn: "Wheel Cycle + Forward Confirm + Back Replay",
     hotkeys: {
       choices: ["", "", "", ""],
       prevOption: "MouseWheelUp",
@@ -140,14 +165,13 @@ const KEYMAP_TEMPLATES: {
       replayVoice: "MouseX1",
       peekSource: "Alt+P",
       flagReview: "Alt+F",
+      undo: "Ctrl+Alt+Z",
       toggleLock: "Ctrl+Shift+L",
       panic: "Alt+Backquote",
     },
   },
   {
     id: "side_only",
-    labelZh: "前侧键切项 + 后侧键确认",
-    labelEn: "Forward Cycle + Back Confirm",
     hotkeys: {
       choices: ["", "", "", ""],
       prevOption: "",
@@ -156,14 +180,13 @@ const KEYMAP_TEMPLATES: {
       replayVoice: "MouseMiddle",
       peekSource: "Alt+P",
       flagReview: "Alt+F",
+      undo: "Ctrl+Alt+Z",
       toggleLock: "Ctrl+Shift+L",
       panic: "Alt+Backquote",
     },
   },
   {
     id: "wheel_mid",
-    labelZh: "滚轮切项 + 中键确认",
-    labelEn: "Wheel Cycle + Middle Confirm",
     hotkeys: {
       choices: ["", "", "", ""],
       prevOption: "MouseWheelUp",
@@ -178,8 +201,6 @@ const KEYMAP_TEMPLATES: {
   },
   {
     id: "alt_num",
-    labelZh: "纯键盘 Alt+1~4",
-    labelEn: "Keyboard Alt+1..4",
     hotkeys: {
       choices: ["Alt+1", "Alt+2", "Alt+3", "Alt+4"],
       prevOption: "Alt+Q",
@@ -188,14 +209,13 @@ const KEYMAP_TEMPLATES: {
       replayVoice: "Alt+R",
       peekSource: "Alt+P",
       flagReview: "Alt+F",
+      undo: "Ctrl+Alt+Z",
       toggleLock: "Ctrl+Shift+L",
       panic: "Alt+Backquote",
     },
   },
   {
     id: "alt_qwer",
-    labelZh: "纯键盘 Alt+QWER",
-    labelEn: "Keyboard Alt+QWER",
     hotkeys: {
       choices: ["Alt+Q", "Alt+W", "Alt+E", "Alt+R"],
       prevOption: "Alt+A",
@@ -204,6 +224,7 @@ const KEYMAP_TEMPLATES: {
       replayVoice: "Alt+V",
       peekSource: "Alt+G",
       flagReview: "Alt+F",
+      undo: "Ctrl+Alt+Z",
       toggleLock: "Ctrl+Shift+L",
       panic: "Alt+Backquote",
     },
@@ -240,6 +261,7 @@ function assignSlotUnique(
       "replayVoice",
       "peekSource",
       "flagReview",
+      "undo",
       "toggleLock",
       "panic",
     ];
@@ -255,14 +277,68 @@ function assignSlotUnique(
   return next;
 }
 
+const IGNORED_FOREGROUND_EXES = new Set([
+  "playscholar.exe",
+  "explorer.exe",
+  "searchhost.exe",
+  "shellexperiencehost.exe",
+  "applicationframehost.exe",
+  "taskmgr.exe",
+]);
+
+function sleepMs(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    window.setTimeout(resolve, ms);
+  });
+}
+
+async function waitForGameSwitch(
+  onTick: (remainSec: number) => void,
+  cancelToken: { cancelled: boolean },
+): Promise<string | null> {
+  const timeoutMs = 20_000;
+  const start = Date.now();
+
+  while (!cancelToken.cancelled) {
+    const remainMs = Math.max(0, timeoutMs - (Date.now() - start));
+    onTick(Math.ceil(remainMs / 1000));
+
+    let exe: string | null = null;
+    try {
+      exe = await getForegroundExe();
+    } catch {
+      exe = null;
+    }
+    if (cancelToken.cancelled) return null;
+
+    const trimmed = exe?.trim() ?? "";
+    if (trimmed && !IGNORED_FOREGROUND_EXES.has(trimmed.toLowerCase())) {
+      // Let Alt+Tab / window transition animations finish before capturing.
+      const settleStart = Date.now();
+      while (Date.now() - settleStart < 1200) {
+        if (cancelToken.cancelled) return null;
+        await sleepMs(150);
+      }
+      if (cancelToken.cancelled) return null;
+      return trimmed;
+    }
+
+    if (Date.now() - start >= timeoutMs) {
+      return "TIMEOUT";
+    }
+    await sleepMs(250);
+  }
+
+  return null;
+}
+
 export function ProfilesPage({
   profiles,
   overlay,
   onRefreshProfiles,
   onOverlayStateChange,
 }: ProfilesPageProps) {
-  const { i18n } = useTranslation();
-  const isZh = i18n.language === "zh-CN";
+  const { t } = useTranslation();
 
   const [selectedId, setSelectedId] = useState<string>(overlay.activeProfileId || "turn_based");
   const [draft, setDraft] = useState<GameProfileRecord | null>(null);
@@ -302,6 +378,70 @@ export function ProfilesPage({
   const [lastGamepad, setLastGamepad] = useState<string | null>(null);
   const [liveFgExe, setLiveFgExe] = useState<string | null>(overlay.lastDetectedExe ?? null);
   const [lastExternalExe, setLastExternalExe] = useState<string | null>(null);
+  const [feedbackSettings, setFeedbackSettings] = useState<FeedbackSettings>(
+    DEFAULT_FEEDBACK_SETTINGS,
+  );
+
+  useEffect(() => {
+    let cancelled = false;
+    void getFeedbackSettings()
+      .then((res) => {
+        if (!cancelled) setFeedbackSettings(res);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const updateFeedbackSettings = (next: FeedbackSettings) => {
+    setFeedbackSettings(next);
+    void saveFeedbackSettings(next)
+      .then(setFeedbackSettings)
+      .catch(() => {});
+  };
+
+  // Smart Scene Trigger state (per-profile)
+  const [smartTriggerSettings, setSmartTriggerSettings] = useState<SmartTriggerSettings>({
+    profiles: {},
+  });
+  const [smartTriggerExpanded, setSmartTriggerExpanded] = useState(false);
+  const [smartTriggerStatus, setSmartTriggerStatus] = useState<SmartTriggerStatus | null>(null);
+  const [ocrTesting, setOcrTesting] = useState(false);
+  const [ocrTestResult, setOcrTestResult] = useState<OcrTestResult | null>(null);
+  const [sampleNameInput, setSampleNameInput] = useState("");
+  const [capturingSample, setCapturingSample] = useState(false);
+  const [armedCaptureMode, setArmedCaptureMode] = useState<"sample" | "ocr" | null>(null);
+  const [armedRemainSec, setArmedRemainSec] = useState(20);
+  const armedCancelRef = useRef<{ cancelled: boolean } | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (armedCancelRef.current) {
+        armedCancelRef.current.cancelled = true;
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    let unlistenSmartStatus: (() => void) | undefined;
+    void getSmartTriggerSettings()
+      .then((res) => {
+        if (!cancelled) setSmartTriggerSettings(res);
+      })
+      .catch(() => {});
+    void subscribeSmartTriggerStatus((st) => {
+      if (!cancelled) setSmartTriggerStatus(st);
+    }).then((fn) => {
+      if (cancelled) fn();
+      else unlistenSmartStatus = fn;
+    });
+    return () => {
+      cancelled = true;
+      unlistenSmartStatus?.();
+    };
+  }, []);
 
   useEffect(() => {
     if (!draft || draft.safetyTier !== "offline_emulator") return;
@@ -488,6 +628,7 @@ export function ProfilesPage({
       draft.hotkeys.replayVoice ?? "",
       draft.hotkeys.peekSource,
       draft.hotkeys.flagReview,
+      draft.hotkeys.undo ?? "",
       draft.hotkeys.toggleLock,
       draft.hotkeys.panic,
     ].filter(Boolean);
@@ -518,18 +659,210 @@ export function ProfilesPage({
     setAutoPauseIntervalInput(String(parsedInterval));
     setAutoPauseQuotaInput(String(parsedQuota));
     const saved = await upsertGameProfile(payload);
+    await saveSmartTriggerSettings(smartTriggerSettings);
     await onRefreshProfiles();
     if (saved.id === overlay.activeProfileId) {
       const next = await setOverlayProfile(saved.id, saved.opacity);
       onOverlayStateChange(next);
     }
-    flashMessage(isZh ? "预设与键位已保存并实时生效！" : "Profile & hotkeys saved live!");
+    flashMessage(t("profilesPage.savedToast"));
+  };
+
+  const currentSmartCfg: SmartTriggerProfileConfig = useMemo(() => {
+    const pid = draft?.id ?? selectedId;
+    return smartTriggerSettings.profiles[pid] ?? createDefaultSmartTriggerProfileConfig();
+  }, [smartTriggerSettings, draft?.id, selectedId]);
+
+  const updateCurrentSmartCfg = (
+    updater: (prev: SmartTriggerProfileConfig) => SmartTriggerProfileConfig,
+  ) => {
+    const pid = draft?.id ?? selectedId;
+    setSmartTriggerSettings((prev) => {
+      const base = prev.profiles[pid] ?? createDefaultSmartTriggerProfileConfig();
+      return {
+        ...prev,
+        profiles: {
+          ...prev.profiles,
+          [pid]: updater(base),
+        },
+      };
+    });
+  };
+
+  const parseKeywordList = (raw: string): string[] =>
+    raw
+      .split(/[,，\n]+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+
+  const handleSaveSmartTriggerOnly = async () => {
+    const saved = await saveSmartTriggerSettings(smartTriggerSettings);
+    setSmartTriggerSettings(saved);
+    flashMessage(t("profilesPage.smartTrigger.savedToast"));
+  };
+
+  const handleCancelArmed = () => {
+    if (armedCancelRef.current) {
+      armedCancelRef.current.cancelled = true;
+      armedCancelRef.current = null;
+    }
+    setArmedCaptureMode(null);
+    setOcrTesting(false);
+    setCapturingSample(false);
+  };
+
+  const renderArmedBanner = (mode: "sample" | "ocr") => {
+    if (armedCaptureMode !== mode) return null;
+    const textKey =
+      mode === "sample"
+        ? "profilesPage.smartTrigger.armedWaitingSample"
+        : "profilesPage.smartTrigger.armedWaitingOcr";
+    return (
+      <div
+        className="flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2 text-[11px]"
+        style={{
+          borderColor: "var(--ps-warning)",
+          backgroundColor: "var(--ps-accent-soft)",
+          color: "var(--ps-text)",
+        }}
+      >
+        <div className="flex items-center gap-2">
+          <Timer className="h-3.5 w-3.5 shrink-0 animate-pulse text-[var(--ps-warning)]" />
+          <span className="tabular-nums">{t(textKey, { sec: armedRemainSec })}</span>
+        </div>
+        <button
+          type="button"
+          onClick={handleCancelArmed}
+          className="rounded border px-2 py-0.5 text-[11px] font-medium transition hover:opacity-90"
+          style={{
+            borderColor: "var(--ps-hairline-strong)",
+            backgroundColor: "var(--ps-raised)",
+            color: "var(--ps-text)",
+          }}
+        >
+          {t("profilesPage.smartTrigger.armedCancelBtn")}
+        </button>
+      </div>
+    );
+  };
+
+  const runArmedGameAction = async (
+    mode: "sample" | "ocr",
+    timeoutToastKey: string,
+    setBusy: (busy: boolean) => void,
+    action: (switchedExe: string, cancelToken: { cancelled: boolean }) => Promise<void>,
+  ) => {
+    if (armedCancelRef.current) {
+      armedCancelRef.current.cancelled = true;
+    }
+    const cancelToken = { cancelled: false };
+    armedCancelRef.current = cancelToken;
+    setArmedCaptureMode(mode);
+    setArmedRemainSec(20);
+    setBusy(true);
+    try {
+      const switchedExe = await waitForGameSwitch((sec) => {
+        if (!cancelToken.cancelled) setArmedRemainSec(sec);
+      }, cancelToken);
+      if (armedCancelRef.current === cancelToken) {
+        setArmedCaptureMode(null);
+      }
+      if (cancelToken.cancelled || switchedExe === null) return;
+      if (switchedExe === "TIMEOUT") {
+        flashMessage(t(timeoutToastKey));
+        return;
+      }
+      await action(switchedExe, cancelToken);
+    } finally {
+      if (armedCancelRef.current === cancelToken) {
+        armedCancelRef.current = null;
+        setArmedCaptureMode(null);
+      }
+      setBusy(false);
+    }
+  };
+
+  const handleTestOcr = async () => {
+    if (!draft) return;
+    await runArmedGameAction(
+      "ocr",
+      "profilesPage.smartTrigger.armedTimeoutOcrToast",
+      setOcrTesting,
+      async (switchedExe, cancelToken) => {
+        try {
+          const res = await testSmartTriggerOcr({
+            profileId: draft.id,
+            config: currentSmartCfg,
+          });
+          if (cancelToken.cancelled) return;
+          setOcrTestResult(res);
+          playSubtleChime();
+          flashMessage(
+            t("profilesPage.smartTrigger.testedOcrToast", {
+              exe: res.foregroundExe || switchedExe,
+            }),
+          );
+        } catch (err) {
+          if (!cancelToken.cancelled) {
+            setOcrTestResult({
+              engineAvailable: false,
+              fullText: String(err),
+              matchedKeyword: null,
+              matchedRect: null,
+              windowTitle: "",
+              foregroundExe: null,
+              latencyMs: 0,
+            });
+          }
+        }
+      },
+    );
+  };
+
+  const handleCaptureVisualSample = async () => {
+    await runArmedGameAction(
+      "sample",
+      "profilesPage.smartTrigger.armedTimeoutToast",
+      setCapturingSample,
+      async (switchedExe, cancelToken) => {
+        try {
+          const sample = await captureVisualFingerprint(
+            sampleNameInput.trim() || `Scene ${currentSmartCfg.visualSamples.length + 1}`,
+            currentSmartCfg.ocrRoi,
+          );
+          if (cancelToken.cancelled) return;
+          const nextSettings: SmartTriggerSettings = {
+            ...smartTriggerSettings,
+            profiles: {
+              ...smartTriggerSettings.profiles,
+              [draft?.id ?? selectedId]: {
+                ...currentSmartCfg,
+                visualEnabled: true,
+                visualSamples: [...currentSmartCfg.visualSamples, sample],
+              },
+            },
+          };
+          setSmartTriggerSettings(nextSettings);
+          await saveSmartTriggerSettings(nextSettings);
+          setSampleNameInput("");
+          playSubtleChime();
+          flashMessage(
+            t("profilesPage.smartTrigger.capturedSampleToast", {
+              name: sample.name,
+              exe: switchedExe,
+            }),
+          );
+        } catch {
+          // ignore capture error when no foreground window
+        }
+      },
+    );
   };
 
   const handleCreateCustom = async () => {
     const custom: GameProfileRecord = {
       id: "",
-      name: isZh ? "自定义游戏预设" : "Custom Game Profile",
+      name: t("profilesPage.customProfileDefaultName"),
       archetype: "action_bar",
       isBuiltin: false,
       processNames: [],
@@ -548,6 +881,7 @@ export function ProfilesPage({
         replayVoice: "MouseX1",
         peekSource: "Alt+P",
         flagReview: "Alt+F",
+        undo: "Ctrl+Alt+Z",
         prevOption: "Alt+Q",
         nextOption: "Alt+E",
         choices: ["Alt+1", "Alt+2", "Alt+3", "Alt+4"],
@@ -562,7 +896,7 @@ export function ProfilesPage({
     const created = await upsertGameProfile(custom);
     await onRefreshProfiles();
     setSelectedId(created.id);
-    flashMessage(isZh ? "已创建自定义预设" : "Custom profile created");
+    flashMessage(t("profilesPage.createdToast"));
   };
 
   const handleCaptureGeometry = async () => {
@@ -571,9 +905,12 @@ export function ProfilesPage({
     setDraft(saved);
     await onRefreshProfiles();
     flashMessage(
-      isZh
-        ? `已保存当前悬浮窗坐标 (${saved.x}, ${saved.y}) · ${saved.width}×${saved.height}`
-        : `Saved geometry (${saved.x}, ${saved.y}) · ${saved.width}×${saved.height}`,
+      t("profilesPage.capturedGeometryToast", {
+        x: saved.x,
+        y: saved.y,
+        width: saved.width,
+        height: saved.height,
+      }),
     );
   };
 
@@ -588,7 +925,7 @@ export function ProfilesPage({
       const next = await setOverlayProfile(reset.id, reset.opacity);
       onOverlayStateChange(next);
     }
-    flashMessage(isZh ? "已恢复默认键位与布局" : "Restored default hotkeys & layout");
+    flashMessage(t("profilesPage.resetBuiltinToast"));
   };
 
   const handleDelete = async () => {
@@ -609,34 +946,30 @@ export function ProfilesPage({
   if (!draft) return null;
 
   const hotkeyRows: { slot: HotkeySlot; label: string; value: string }[] = [
-    { slot: "choice0", label: isZh ? "直选选项 1 / 评分 Again" : "Direct Option 1 / Again", value: draft.hotkeys.choices[0] },
-    { slot: "choice1", label: isZh ? "直选选项 2 / 评分 Hard" : "Direct Option 2 / Hard", value: draft.hotkeys.choices[1] },
-    { slot: "choice2", label: isZh ? "直选选项 3 / 评分 Good" : "Direct Option 3 / Good", value: draft.hotkeys.choices[2] },
-    { slot: "choice3", label: isZh ? "直选选项 4 / 评分 Easy" : "Direct Option 4 / Easy", value: draft.hotkeys.choices[3] },
-    { slot: "prevOption", label: isZh ? "切换上一选项（双键游标）" : "Previous Option (2-Key Cycle)", value: draft.hotkeys.prevOption },
-    { slot: "nextOption", label: isZh ? "切换下一选项（双键游标）" : "Next Option (2-Key Cycle)", value: draft.hotkeys.nextOption },
-    { slot: "flip", label: isZh ? "确认高亮项 / 翻面 / 下一题" : "Confirm / Flip / Next Card", value: draft.hotkeys.flip },
-    { slot: "replayVoice", label: isZh ? "重播当前语音" : "Replay Current Voice", value: draft.hotkeys.replayVoice ?? "" },
-    { slot: "peekSource", label: isZh ? "原课件页码速览" : "Peek Source Slide", value: draft.hotkeys.peekSource },
-    { slot: "flagReview", label: isZh ? "标为赛后复盘" : "Flag for Post-Match", value: draft.hotkeys.flagReview },
-    { slot: "toggleLock", label: isZh ? "穿透锁开关" : "Toggle Click-Through Lock", value: draft.hotkeys.toggleLock },
-    { slot: "panic", label: isZh ? "一键隐身 + 静音 (Panic)" : "Panic Hide + Mute", value: draft.hotkeys.panic },
+    { slot: "choice0", label: t("profilesPage.slots.choice0"), value: draft.hotkeys.choices[0] },
+    { slot: "choice1", label: t("profilesPage.slots.choice1"), value: draft.hotkeys.choices[1] },
+    { slot: "choice2", label: t("profilesPage.slots.choice2"), value: draft.hotkeys.choices[2] },
+    { slot: "choice3", label: t("profilesPage.slots.choice3"), value: draft.hotkeys.choices[3] },
+    { slot: "prevOption", label: t("profilesPage.slots.prevOptionKbm"), value: draft.hotkeys.prevOption },
+    { slot: "nextOption", label: t("profilesPage.slots.nextOptionKbm"), value: draft.hotkeys.nextOption },
+    { slot: "flip", label: t("profilesPage.slots.flip"), value: draft.hotkeys.flip },
+    { slot: "replayVoice", label: t("profilesPage.slots.replayVoice"), value: draft.hotkeys.replayVoice ?? "" },
+    { slot: "peekSource", label: t("profilesPage.slots.peekSource"), value: draft.hotkeys.peekSource },
+    { slot: "flagReview", label: t("profilesPage.slots.flagReview"), value: draft.hotkeys.flagReview },
+    { slot: "undo", label: t("profiles.hotkeyUndo"), value: draft.hotkeys.undo ?? "Ctrl+Alt+Z" },
+    { slot: "toggleLock", label: t("profilesPage.slots.toggleLock"), value: draft.hotkeys.toggleLock },
+    { slot: "panic", label: t("profilesPage.slots.panicKbm"), value: draft.hotkeys.panic },
   ];
 
   return (
     <div className="space-y-6">
       <header className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <div className="flex items-center gap-2">
-            <Gamepad2 className="h-5 w-5 text-indigo-400" />
-            <h1 className="text-xl font-semibold text-white">
-              {isZh ? "游戏预设与键位自定义" : "Game Profiles & Custom Hotkeys"}
-            </h1>
-          </div>
-          <p className="mt-0.5 text-xs text-zinc-400">
-            {isZh
-              ? "每个动作都可自由绑定键盘按键或鼠标（滚轮、前/后侧键、中键）任意组合，点击按钮直接录入或使用下方快捷胶囊，保存后实时生效。"
-              : "Freely bind any action to keyboard keys or mouse inputs (wheel, side buttons, middle click) in any combination."}
+          <h1 className="text-[20px] font-semibold tracking-tight text-[var(--ps-text)]">
+            {t("profilesPage.title")}
+          </h1>
+          <p className="mt-0.5 text-xs text-[var(--ps-text-secondary)]">
+            {t("profilesPage.subtitle")}
           </p>
         </div>
 
@@ -652,16 +985,16 @@ export function ProfilesPage({
                 : "border-zinc-800 bg-zinc-900 text-zinc-400"
             }`}
           >
-            {isZh
-              ? `前台进程自动切换: ${overlay.autoSwitchEnabled ? "开" : "关"}`
-              : `Auto-Switch by .exe: ${overlay.autoSwitchEnabled ? "ON" : "OFF"}`}
+            {overlay.autoSwitchEnabled
+              ? t("profilesPage.autoSwitchOn")
+              : t("profilesPage.autoSwitchOff")}
           </button>
           <button
             onClick={() => void handleCreateCustom()}
             className="ps-btn-primary flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium"
           >
             <Plus className="h-3.5 w-3.5" />
-            <span>{isZh ? "新建预设" : "New Profile"}</span>
+            <span>{t("profilesPage.newProfile")}</span>
           </button>
         </div>
       </header>
@@ -671,12 +1004,10 @@ export function ProfilesPage({
         <div className="flex items-center justify-between gap-2">
           <div>
             <div className="text-xs font-medium">
-              {isZh ? "悬浮窗排版与尺寸样式" : "Overlay HUD Layout & Proportions"}
+              {t("profilesPage.overlayLayoutTitle")}
             </div>
             <div className="text-[11px]" style={{ color: "var(--ps-text-muted)" }}>
-              {isZh
-                ? "按游戏画面安全区选择悬浮窗长宽高与排版结构，点击立即实时变换（左下角也可快捷切换）"
-                : "Choose HUD width, height, and option grid layout; applies live immediately."}
+              {t("profilesPage.overlayLayoutDesc")}
             </div>
           </div>
         </div>
@@ -694,7 +1025,7 @@ export function ProfilesPage({
                 className="flex flex-col gap-2 rounded-lg border p-2.5 text-left transition"
                 style={{
                   borderColor: active ? "var(--ps-accent)" : "var(--ps-hairline)",
-                  backgroundColor: active ? "var(--ps-raised)" : "var(--ps-card)",
+                  backgroundColor: active ? "var(--ps-accent-soft)" : "var(--ps-card)",
                 }}
               >
                 {/* Wireframe Geometry Preview (Screen Box + HUD Shape) */}
@@ -784,20 +1115,20 @@ export function ProfilesPage({
                 <div>
                   <div className="flex items-center justify-between gap-1">
                     <span className="text-xs font-medium">
-                      {isZh ? preset.nameZh : preset.nameEn}
+                      {t(`profilesPage.overlayPresets.${preset.id}.name`)}
                     </span>
                   </div>
                   <div
                     className="mt-0.5 font-mono text-[10px]"
                     style={{ color: active ? "var(--ps-accent)" : "var(--ps-text-muted)" }}
                   >
-                    {isZh ? preset.tagZh : preset.tagEn}
+                    {t(`profilesPage.overlayPresets.${preset.id}.tag`)}
                   </div>
                   <div
                     className="mt-0.5 line-clamp-2 text-[10px] leading-snug"
                     style={{ color: "var(--ps-text-muted)" }}
                   >
-                    {isZh ? preset.descZh : preset.descEn}
+                    {t(`profilesPage.overlayPresets.${preset.id}.desc`)}
                   </div>
                 </div>
               </button>
@@ -817,14 +1148,14 @@ export function ProfilesPage({
               onClick={() => setSelectedId(p.id)}
               className={`flex items-center gap-2 rounded-lg border px-3 py-1.5 text-xs transition ${
                 isSelected
-                  ? "border-indigo-500 bg-indigo-500/15 font-medium text-white"
+                  ? "border-[var(--ps-accent)] bg-[var(--ps-accent-soft)] font-medium text-[var(--ps-text)]"
                   : "border-zinc-800 bg-zinc-900/50 text-zinc-400 hover:border-zinc-700 hover:text-zinc-200"
               }`}
             >
               <span>{p.name}</span>
               {isActive && (
                 <span className="rounded bg-emerald-500/20 px-1.5 py-0.5 text-[10px] text-emerald-300">
-                  {isZh ? "当前激活" : "Active"}
+                  {t("profilesPage.activeBadge")}
                 </span>
               )}
             </button>
@@ -834,7 +1165,7 @@ export function ProfilesPage({
 
       {lastRawMouse && (
         <div className="rounded-lg border border-sky-500/30 bg-sky-500/10 px-3 py-1.5 font-mono text-[11px] text-sky-200">
-          {isZh ? "实时检测到鼠标原始信号: " : "Live Raw Mouse Signal: "}
+          {t("profilesPage.liveRawMouse")}
           <span className="font-semibold text-white">{lastRawMouse}</span>
         </div>
       )}
@@ -851,53 +1182,53 @@ export function ProfilesPage({
           <div className="space-y-3">
             <div>
               <label className="mb-1 block text-[11px] text-zinc-400">
-                {isZh ? "预设名称" : "Profile Name"}
+                {t("profilesPage.profileNameLabel")}
               </label>
               <input
                 value={draft.name}
                 onChange={(e) => setDraft({ ...draft, name: e.target.value })}
-                className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 text-xs text-zinc-100 focus:border-indigo-500 focus:outline-none"
+                className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 text-xs text-zinc-100 focus:border-[var(--ps-accent)] focus-visible:outline-none"
               />
             </div>
 
             <div className="grid grid-cols-2 gap-2.5">
               <div>
                 <label className="mb-1 block text-[11px] text-zinc-400">
-                  {isZh ? "悬浮窗形态" : "Overlay Archetype"}
+                  {t("profilesPage.archetypeLabel")}
                 </label>
                 <select
                   value={draft.archetype}
                   onChange={(e) =>
                     setDraft({ ...draft, archetype: e.target.value as ProfileArchetype })
                   }
-                  className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-2 py-1.5 text-xs text-zinc-100"
+                  className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-2 py-1.5 text-xs text-zinc-100 focus-visible:outline-none"
                 >
-                  <option value="turn_based">{isZh ? "回合制折叠胶囊" : "Turn-Based Capsule"}</option>
-                  <option value="action_bar">{isZh ? "动作顶部横条" : "Action Top Bar"}</option>
-                  <option value="desktop_card">{isZh ? "通用桌面卡片" : "Desktop Card"}</option>
+                  <option value="turn_based">{t("profilesPage.archetypeTurnBased")}</option>
+                  <option value="action_bar">{t("profilesPage.archetypeActionBar")}</option>
+                  <option value="desktop_card">{t("profilesPage.archetypeDesktopCard")}</option>
                 </select>
               </div>
               <div>
                 <label className="mb-1 block text-[11px] text-zinc-400">
-                  {isZh ? "默认题型筛选" : "Default Card Filter"}
+                  {t("profilesPage.cardFilterLabel")}
                 </label>
                 <select
                   value={draft.cardFilter}
                   onChange={(e) =>
                     setDraft({ ...draft, cardFilter: e.target.value as CardFilter })
                   }
-                  className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-2 py-1.5 text-xs text-zinc-100"
+                  className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-2 py-1.5 text-xs text-zinc-100 focus-visible:outline-none"
                 >
-                  <option value="all">{isZh ? "双轨混合" : "All (Mixed)"}</option>
-                  <option value="mcq">{isZh ? "仅 4选1 选择题" : "MCQ Only"}</option>
-                  <option value="cloze">{isZh ? "仅概念挖空卡" : "Cloze Only"}</option>
+                  <option value="all">{t("profilesPage.filterAll")}</option>
+                  <option value="mcq">{t("profilesPage.filterMcq")}</option>
+                  <option value="cloze">{t("profilesPage.filterCloze")}</option>
                 </select>
               </div>
             </div>
 
             <div>
               <div className="mb-1 flex justify-between text-[11px] text-zinc-400">
-                <span>{isZh ? "默认透明度" : "Default Opacity"}</span>
+                <span>{t("profilesPage.defaultOpacity")}</span>
                 <span>{Math.round(draft.opacity * 100)}%</span>
               </div>
               <input
@@ -907,25 +1238,24 @@ export function ProfilesPage({
                 step={0.02}
                 value={draft.opacity}
                 onChange={(e) => setDraft({ ...draft, opacity: Number(e.target.value) })}
-                className="w-full accent-indigo-500"
+                className="w-full"
               />
             </div>
 
-            <div className="flex items-center justify-between rounded-lg border border-zinc-800 bg-zinc-950/60 px-3 py-2 text-xs">
+            <div className="flex items-center justify-between rounded-lg border border-[var(--ps-hairline)] px-3 py-2 text-xs">
               <span className="text-zinc-300">
-                {isZh ? "切入时默认锁定穿透（防误触）" : "Lock Click-Through by Default"}
+                {t("profilesPage.lockClickThroughDefault")}
               </span>
               <input
                 type="checkbox"
                 checked={draft.clickThroughDefault}
                 onChange={(e) => setDraft({ ...draft, clickThroughDefault: e.target.checked })}
-                className="accent-indigo-500"
               />
             </div>
 
             <div>
               <div className="mb-1 flex justify-between text-[11px] text-zinc-400">
-                <span>{isZh ? "悬停唤醒延迟（0 表示关闭）" : "Hover Wakeup Delay (0 = Off)"}</span>
+                <span>{t("profilesPage.hoverWakeupDelay")}</span>
                 <span>{draft.hoverWakeupMs ? `${draft.hoverWakeupMs} ms` : "OFF"}</span>
               </div>
               <input
@@ -938,18 +1268,18 @@ export function ProfilesPage({
                   const v = Number(e.target.value);
                   setDraft({ ...draft, hoverWakeupMs: v > 0 ? v : null });
                 }}
-                className="w-full accent-indigo-500"
+                className="w-full"
               />
             </div>
 
             {/* Process .exe Binding */}
             <div className="space-y-2 border-t border-zinc-800 pt-3">
               <div className="flex items-center justify-between text-[11px] text-zinc-400">
-                <span>{isZh ? "绑定游戏进程名（.exe）" : "Bound Game Processes (.exe)"}</span>
+                <span>{t("profilesPage.boundProcesses")}</span>
                 {overlay.lastDetectedExe && (
                   <button
                     onClick={() => addProcessName(overlay.lastDetectedExe!)}
-                    className="text-indigo-400 hover:underline"
+                    className="text-[var(--ps-accent)] hover:underline"
                   >
                     + {overlay.lastDetectedExe}
                   </button>
@@ -969,7 +1299,7 @@ export function ProfilesPage({
                           processNames: draft.processNames.filter((p) => p !== exe),
                         })
                       }
-                      className="text-zinc-500 hover:text-rose-400"
+                      className="text-zinc-500 hover:text-[var(--ps-negative)]"
                     >
                       ×
                     </button>
@@ -984,13 +1314,13 @@ export function ProfilesPage({
                     if (e.key === "Enter") addProcessName(newExeInput);
                   }}
                   placeholder="e.g. dwrg.exe"
-                  className="flex-1 rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1 text-xs text-zinc-200"
+                  className="flex-1 rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1 text-xs text-zinc-200 focus-visible:outline-none"
                 />
                 <button
                   onClick={() => addProcessName(newExeInput)}
                   className="rounded-lg border border-zinc-700 px-2.5 py-1 text-xs text-zinc-300 hover:text-white"
                 >
-                  {isZh ? "添加" : "Add"}
+                  {t("profilesPage.addProcessBtn")}
                 </button>
               </div>
             </div>
@@ -1002,10 +1332,10 @@ export function ProfilesPage({
               </span>
               <button
                 onClick={() => void handleCaptureGeometry()}
-                className="flex items-center gap-1 rounded-md border border-zinc-700 bg-zinc-950 px-2 py-1 text-zinc-200 hover:border-indigo-500"
+                className="flex items-center gap-1 rounded-md border border-[var(--ps-hairline-strong)] bg-[var(--ps-raised)] px-2 py-1 text-[var(--ps-text)] hover:border-[var(--ps-accent)]"
               >
-                <Crosshair className="h-3 w-3 text-indigo-400" />
-                <span>{isZh ? "记录当前悬浮窗位置" : "Capture Overlay Pos"}</span>
+                <Crosshair className="h-3 w-3 text-[var(--ps-accent)]" />
+                <span>{t("profilesPage.captureOverlayPos")}</span>
               </button>
             </div>
           </div>
@@ -1014,7 +1344,7 @@ export function ProfilesPage({
           <div className="space-y-2.5 border-t border-zinc-800/80 pt-3">
             <div>
               <label className="mb-1 block text-[11px] text-zinc-400">
-                {isZh ? "安全策略分级（网游与模拟器彻底隔离）" : "Safety Policy Tier"}
+                {t("profilesPage.safetyTierLabel")}
               </label>
               <select
                 value={draft.safetyTier}
@@ -1032,18 +1362,10 @@ export function ProfilesPage({
                     autoPauseIntervalSec: nextInterval,
                   });
                 }}
-                className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-2 py-1.5 text-xs text-zinc-100"
+                className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-2 py-1.5 text-xs text-zinc-100 focus-visible:outline-none"
               >
-                <option value="online_strict">
-                  {isZh
-                    ? "网游严格模式 (online_strict) — 物理禁止模拟按键与联动"
-                    : "Online Strict — Zero synthetic input"}
-                </option>
-                <option value="offline_emulator">
-                  {isZh
-                    ? "单机 / 模拟器模式 (offline_emulator) — 允许学习自动暂停"
-                    : "Offline / Emulator — Allows auto-pause on Study Mode"}
-                </option>
+                <option value="online_strict">{t("profilesPage.safetyOnlineStrict")}</option>
+                <option value="offline_emulator">{t("profilesPage.safetyOfflineEmulator")}</option>
               </select>
             </div>
 
@@ -1051,15 +1373,9 @@ export function ProfilesPage({
               <div className="space-y-2.5 rounded-lg border border-amber-500/25 bg-amber-500/5 p-2.5">
                 <label className="flex items-center justify-between gap-2 text-xs text-zinc-200">
                   <div>
-                    <div>
-                      {isZh
-                        ? "实时十字键（D-Pad）边玩边答（不暂停）"
-                        : "Real-time D-Pad answering (no pause)"}
-                    </div>
+                    <div>{t("profilesPage.dpadRealtimeTitle")}</div>
                     <div className="text-[10px] text-zinc-400">
-                      {isZh
-                        ? "↑↓ 切项 · → 翻面/确认/下一题 · ← 重播语音"
-                        : "↑↓ Cycle · → Flip/Confirm/Next · ← Replay Voice"}
+                      {t("profilesPage.dpadRealtimeDesc")}
                     </div>
                   </div>
                   <input
@@ -1068,33 +1384,23 @@ export function ProfilesPage({
                     onChange={(e) =>
                       setDraft({ ...draft, dpadRealtimeEnabled: e.target.checked })
                     }
-                    className="accent-indigo-500"
                   />
                 </label>
 
                 <label className="flex items-center justify-between gap-2 border-t border-amber-500/15 pt-2 text-xs text-zinc-200">
-                  <span>
-                    {isZh
-                      ? "手柄组合键进入/退出学习模式时暂停/恢复模拟器"
-                      : "Pause/resume emulator on manual Study Chord"}
-                  </span>
+                  <span>{t("profilesPage.autoPauseOnChord")}</span>
                   <input
                     type="checkbox"
                     checked={draft.autoPauseOnStudy}
                     onChange={(e) =>
                       setDraft({ ...draft, autoPauseOnStudy: e.target.checked })
                     }
-                    className="accent-indigo-500"
                   />
                 </label>
 
                 <div className="space-y-2 border-t border-amber-500/15 pt-2">
                   <div className="flex items-center justify-between gap-2 text-[11px] text-zinc-300">
-                    <span>
-                      {isZh
-                        ? "定时自动暂停间隔（0 = 关闭）"
-                        : "Periodic Auto-Pause Interval (0 = Off)"}
-                    </span>
+                    <span>{t("profilesPage.periodicAutoPauseLabel")}</span>
                     <div className="flex items-center gap-1.5">
                       <input
                         type="number"
@@ -1128,19 +1434,17 @@ export function ProfilesPage({
                           }
                         }}
                         placeholder="0"
-                        className="w-24 rounded border border-zinc-700 bg-zinc-950 px-2 py-1 text-center font-mono text-[11px] text-zinc-100"
+                        className="w-24 rounded border border-zinc-700 bg-zinc-950 px-2 py-1 text-center font-mono text-[11px] text-zinc-100 focus-visible:outline-none"
                       />
-                      <span className="text-[10px] text-zinc-400">{isZh ? "秒" : "s"}</span>
+                      <span className="text-[10px] text-zinc-400">
+                        {t("profilesPage.secondsUnit")}
+                      </span>
                     </div>
                   </div>
 
                   {draft.autoPauseIntervalSec > 0 && (
                     <div className="flex items-center justify-between gap-2 text-[11px] text-zinc-400">
-                      <span>
-                        {isZh
-                          ? "每次定时暂停需答完题数（答完自动恢复）"
-                          : "Cards per Auto-Pause (auto-resumes after)"}
-                      </span>
+                      <span>{t("profilesPage.cardsPerPauseLabel")}</span>
                       <div className="flex items-center gap-1.5">
                         <input
                           type="number"
@@ -1174,10 +1478,10 @@ export function ProfilesPage({
                             }
                           }}
                           placeholder="1"
-                          className="w-24 rounded border border-zinc-700 bg-zinc-950 px-2 py-1 text-center font-mono text-[11px] text-zinc-100"
+                          className="w-24 rounded border border-zinc-700 bg-zinc-950 px-2 py-1 text-center font-mono text-[11px] text-zinc-100 focus-visible:outline-none"
                         />
                         <span className="text-[10px] text-zinc-400">
-                          {isZh ? "题" : "cards"}
+                          {t("profilesPage.cardsUnit")}
                         </span>
                       </div>
                     </div>
@@ -1211,12 +1515,12 @@ export function ProfilesPage({
                         : null;
 
                     return (
-                      <div className="space-y-1.5 rounded-md border border-zinc-800/90 bg-zinc-950/75 px-2.5 py-2 text-[10.5px]">
+                      <div className="space-y-1.5 rounded-md border border-[var(--ps-hairline)] px-2.5 py-2 text-[10.5px]">
                         <div className="flex flex-wrap items-center justify-between gap-1.5">
                           <div className="flex items-center gap-1.5 text-zinc-400">
-                            <span>{isZh ? "前台进程:" : "Foreground:"}</span>
+                            <span>{t("profilesPage.foregroundLabel")}</span>
                             <span className="font-mono text-zinc-100">
-                              {fgExe ?? (isZh ? "检测中..." : "Detecting...")}
+                              {fgExe ?? t("profilesPage.detecting")}
                             </span>
                             <span
                               className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${
@@ -1226,12 +1530,8 @@ export function ProfilesPage({
                               }`}
                             >
                               {fgMatched
-                                ? isZh
-                                  ? "已命中"
-                                  : "Matched"
-                                : isZh
-                                  ? "未命中"
-                                  : "Not matched"}
+                                ? t("profilesPage.matched")
+                                : t("profilesPage.notMatched")}
                             </span>
                           </div>
                           {canQuickAddExternal && lastExternalExe && (
@@ -1240,17 +1540,13 @@ export function ProfilesPage({
                               onClick={() => {
                                 addProcessName(lastExternalExe);
                                 flashMessage(
-                                  isZh
-                                    ? `已将 ${lastExternalExe} 加入关联进程，点击保存生效`
-                                    : `Added ${lastExternalExe}, click Save to apply`,
+                                  t("profilesPage.addedProcessToast", {
+                                    exe: lastExternalExe,
+                                  }),
                                 );
                               }}
-                              className="rounded border border-indigo-500/40 bg-indigo-500/15 px-1.5 py-0.5 font-mono text-[10px] text-indigo-200 hover:bg-indigo-500/25"
-                              title={
-                                isZh
-                                  ? "把最近切换过的外部程序加入此预设的进程列表"
-                                  : "Add last active external process to this profile"
-                              }
+                              className="rounded border border-[var(--ps-accent)] bg-[var(--ps-accent-soft)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--ps-accent)] hover:opacity-90"
+                              title={t("profilesPage.addExternalProcessTitle")}
                             >
                               + {lastExternalExe}
                             </button>
@@ -1259,49 +1555,42 @@ export function ProfilesPage({
 
                         <div className="flex flex-wrap items-center justify-between gap-1.5 border-t border-zinc-800/70 pt-1.5">
                           <span className="text-zinc-400">
-                            {isZh ? "倒计时状态:" : "Timer Status:"}
+                            {t("profilesPage.timerStatusLabel")}
                           </span>
                           {!isProfileActive ? (
                             <span className="text-amber-300">
-                              {isZh
-                                ? "此预设未激活（请点右下角激活）"
-                                : "Profile not active"}
+                              {t("profilesPage.profileNotActive")}
                             </span>
                           ) : intervalUnsaved ? (
                             <span className="text-amber-300">
-                              {isZh
-                                ? "间隔已修改，请先点击保存生效"
-                                : "Unsaved interval change"}
+                              {t("profilesPage.unsavedInterval")}
                             </span>
                           ) : overlay.autoPauseIntervalSec <= 0 ? (
                             <span className="text-zinc-500">
-                              {isZh ? "已关闭（间隔为 0）" : "Off (interval = 0)"}
+                              {t("profilesPage.timerOff")}
                             </span>
                           ) : overlay.gamepadStudyMode &&
                             overlay.autoPauseRemainingCards > 0 ? (
                             <span className="rounded bg-amber-500/20 px-1.5 py-0.5 font-medium text-amber-200">
-                              {isZh
-                                ? `定时答题中 · 剩 ${overlay.autoPauseRemainingCards} 题`
-                                : `Paused · ${overlay.autoPauseRemainingCards} left`}
+                              {t("profilesPage.pausedCardsLeft", {
+                                count: overlay.autoPauseRemainingCards,
+                              })}
                             </span>
                           ) : countdownText ? (
                             <span className="flex items-center gap-1.5 font-mono text-sky-300">
-                              <span>⏱ {countdownText}</span>
+                              <Timer size={14} strokeWidth={1.75} className="shrink-0" />
+                              <span>{countdownText}</span>
                               <span className="font-sans text-[10px] text-zinc-400">
                                 {fgMatched
-                                  ? isZh
-                                    ? "(计时中)"
-                                    : "(running)"
-                                  : isZh
-                                    ? "(已暂挂，切回模拟器继续)"
-                                    : "(paused until emulator focused)"}
+                                  ? t("profilesPage.timerRunning")
+                                  : t("profilesPage.timerPausedUntilFocus")}
                               </span>
                             </span>
                           ) : (
                             <span className="text-zinc-400">
-                              {isZh
-                                ? `等待模拟器切至前台（目标 ${overlay.autoPauseIntervalSec}s）`
-                                : `Waiting for emulator focus (${overlay.autoPauseIntervalSec}s)`}
+                              {t("profilesPage.waitingEmulatorFocus", {
+                                sec: overlay.autoPauseIntervalSec,
+                              })}
                             </span>
                           )}
                         </div>
@@ -1311,14 +1600,14 @@ export function ProfilesPage({
                 </div>
 
                 <div className="flex items-center justify-between gap-2 border-t border-amber-500/15 pt-2 text-[11px] text-zinc-400">
-                  <span>{isZh ? "模拟器暂停热键（Ryujinx 默认 F5）" : "Emulator Pause Key"}</span>
+                  <span>{t("profilesPage.emulatorPauseKeyLabel")}</span>
                   <input
                     value={draft.emulatorPauseKey}
                     onChange={(e) =>
                       setDraft({ ...draft, emulatorPauseKey: e.target.value })
                     }
                     placeholder="F5"
-                    className="w-24 rounded border border-zinc-700 bg-zinc-950 px-2 py-1 text-center font-mono text-xs text-zinc-100"
+                    className="w-24 rounded border border-zinc-700 bg-zinc-950 px-2 py-1 text-center font-mono text-xs text-zinc-100 focus-visible:outline-none"
                   />
                 </div>
               </div>
@@ -1340,12 +1629,12 @@ export function ProfilesPage({
                   }}
                   className={`flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition ${
                     controlTab === "kbm"
-                      ? "bg-indigo-500/20 text-white shadow-sm ring-1 ring-indigo-500/40"
+                      ? "bg-[var(--ps-accent-soft)] text-[var(--ps-text)] shadow-sm ring-1 ring-[var(--ps-accent)]"
                       : "text-zinc-400 hover:text-zinc-200"
                   }`}
                 >
-                  <Keyboard className="h-3.5 w-3.5 text-indigo-400" />
-                  <span>{isZh ? "键盘 / 鼠标" : "Keyboard & Mouse"}</span>
+                  <Keyboard className="h-3.5 w-3.5 text-[var(--ps-accent)]" />
+                  <span>{t("profilesPage.tabKbm")}</span>
                 </button>
                 <button
                   type="button"
@@ -1355,15 +1644,15 @@ export function ProfilesPage({
                   }}
                   className={`flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition ${
                     controlTab === "gamepad"
-                      ? "bg-indigo-500/20 text-white shadow-sm ring-1 ring-indigo-500/40"
+                      ? "bg-[var(--ps-accent-soft)] text-[var(--ps-text)] shadow-sm ring-1 ring-[var(--ps-accent)]"
                       : "text-zinc-400 hover:text-zinc-200"
                   }`}
                 >
-                  <Gamepad2 className="h-3.5 w-3.5 text-indigo-400" />
-                  <span>{isZh ? "手柄 (XInput)" : "Gamepad (XInput)"}</span>
+                  <Gamepad2 className="h-3.5 w-3.5 text-[var(--ps-accent)]" />
+                  <span>{t("profilesPage.tabGamepad")}</span>
                   <span
                     className={`h-1.5 w-1.5 rounded-full ${
-                      overlay.gamepadEnabled ? "bg-emerald-400" : "bg-zinc-600"
+                      overlay.gamepadEnabled ? "bg-[var(--ps-positive)]" : "bg-zinc-600"
                     }`}
                   />
                 </button>
@@ -1371,16 +1660,16 @@ export function ProfilesPage({
 
               {controlTab === "kbm" ? (
                 duplicateKeys.size > 0 && (
-                  <span className="flex items-center gap-1 text-xs text-amber-400">
+                  <span className="flex items-center gap-1 text-xs text-[var(--ps-warning)]">
                     <AlertTriangle className="h-3.5 w-3.5" />
-                    <span>{isZh ? "存在重复键位" : "Duplicate hotkey"}</span>
+                    <span>{t("profilesPage.duplicateHotkey")}</span>
                   </span>
                 )
               ) : (
                 <div className="flex items-center gap-2">
                   {overlay.gamepadStudyMode && (
                     <span className="rounded bg-emerald-500/20 px-1.5 py-0.5 text-[10px] font-medium text-emerald-300">
-                      {isZh ? "学习模式 ON" : "Study Mode ON"}
+                      {t("profilesPage.studyModeOn")}
                     </span>
                   )}
                   <button
@@ -1395,9 +1684,9 @@ export function ProfilesPage({
                         : "border-zinc-800 bg-zinc-900 text-zinc-400"
                     }`}
                   >
-                    {isZh
-                      ? `手柄监听: ${overlay.gamepadEnabled ? "开" : "关"}`
-                      : `Gamepad: ${overlay.gamepadEnabled ? "ON" : "OFF"}`}
+                    {overlay.gamepadEnabled
+                      ? t("profilesPage.gamepadListenOn")
+                      : t("profilesPage.gamepadListenOff")}
                   </button>
                 </div>
               )}
@@ -1406,35 +1695,32 @@ export function ProfilesPage({
             {controlTab === "kbm" ? (
               <>
                 <div className="text-[11px] text-zinc-400">
-                  {isZh
-                    ? "点击任意右侧键位槽直接录入键盘组合键或鼠标输入（滚轮 / 侧键 / 中键），按 Backspace 清空，保存后实时生效。"
-                    : "Click any slot to record keyboard combos or mouse inputs (wheel / side / middle click). Press Backspace to clear."}
+                  {t("profilesPage.kbmHint")}
                 </div>
 
                 {/* One-Click Hybrid & Keyboard Combo Templates */}
-                <div className="flex flex-wrap items-center gap-1.5 rounded-lg border border-zinc-800/80 bg-zinc-950/50 p-2">
+                <div className="flex flex-wrap items-center gap-1.5 rounded-lg border border-[var(--ps-hairline)] p-2">
                   <span className="mr-1 text-[11px] text-zinc-500">
-                    {isZh ? "键鼠预设:" : "KBM Presets:"}
+                    {t("profilesPage.kbmPresetsLabel")}
                   </span>
-                  {KEYMAP_TEMPLATES.map((tpl) => (
-                    <button
-                      key={tpl.id}
-                      onClick={() => {
-                        setDraft({
-                          ...draft,
-                          hotkeys: structuredClone(tpl.hotkeys),
-                        });
-                        flashMessage(
-                          isZh
-                            ? `已套用「${tpl.labelZh}」，可继续单独微调任意项，点保存生效`
-                            : `Applied ${tpl.labelEn}, tweak freely and click Save`,
-                        );
-                      }}
-                      className="rounded-md border border-zinc-700 bg-zinc-900 px-2 py-1 text-[11px] text-zinc-200 transition hover:border-indigo-500/60 hover:text-white"
-                    >
-                      {isZh ? tpl.labelZh : tpl.labelEn}
-                    </button>
-                  ))}
+                  {KEYMAP_TEMPLATES.map((tpl) => {
+                    const tplLabel = t(`profilesPage.keymapTemplates.${tpl.id}`);
+                    return (
+                      <button
+                        key={tpl.id}
+                        onClick={() => {
+                          setDraft({
+                            ...draft,
+                            hotkeys: structuredClone(tpl.hotkeys),
+                          });
+                          flashMessage(t("profilesPage.appliedKbmToast", { name: tplLabel }));
+                        }}
+                        className="rounded-md border border-[var(--ps-hairline-strong)] bg-[var(--ps-raised)] px-2 py-1 text-[11px] text-[var(--ps-text)] transition hover:border-[var(--ps-accent)]"
+                      >
+                        {tplLabel}
+                      </button>
+                    );
+                  })}
                   <button
                     onClick={() => {
                       setDraft({
@@ -1443,9 +1729,9 @@ export function ProfilesPage({
                       });
                     }}
                     className="ml-auto rounded-md border border-zinc-800 px-2 py-1 text-[11px] text-zinc-400 hover:text-zinc-200"
-                    title={isZh ? "清空 1~4 直选键，悬浮窗选项只显示 A/B/C/D" : "Clear direct 1-4 keys"}
+                    title={t("profilesPage.clearDirectKeysTitle")}
                   >
-                    {isZh ? "清空 1~4 直选键" : "Clear 1-4 Keys"}
+                    {t("profilesPage.clearDirectKeys")}
                   </button>
                 </div>
 
@@ -1456,15 +1742,15 @@ export function ProfilesPage({
                     const quickMouseOptions: { token: string; label: string }[] =
                       row.slot === "prevOption"
                         ? [
-                            { token: "MouseWheelUp", label: "滚轮↑" },
-                            { token: "MouseX1", label: "后侧" },
-                            { token: "MouseX2", label: "前侧" },
+                            { token: "MouseWheelUp", label: t("profilesPage.mouseWheelUp") },
+                            { token: "MouseX1", label: t("profilesPage.mouseBack") },
+                            { token: "MouseX2", label: t("profilesPage.mouseForward") },
                           ]
                         : row.slot === "nextOption"
                           ? [
-                              { token: "MouseWheelDown", label: "滚轮↓" },
-                              { token: "MouseX2", label: "前侧" },
-                              { token: "MouseX1", label: "后侧" },
+                              { token: "MouseWheelDown", label: t("profilesPage.mouseWheelDown") },
+                              { token: "MouseX2", label: t("profilesPage.mouseForward") },
+                              { token: "MouseX1", label: t("profilesPage.mouseBack") },
                             ]
                           : row.slot === "flip" ||
                               row.slot === "replayVoice" ||
@@ -1473,16 +1759,16 @@ export function ProfilesPage({
                               row.slot === "toggleLock" ||
                               row.slot === "panic"
                             ? [
-                                { token: "MouseX2", label: "前侧" },
-                                { token: "MouseX1", label: "后侧" },
-                                { token: "MouseMiddle", label: "中键" },
+                                { token: "MouseX2", label: t("profilesPage.mouseForward") },
+                                { token: "MouseX1", label: t("profilesPage.mouseBack") },
+                                { token: "MouseMiddle", label: t("profilesPage.mouseMiddle") },
                               ]
                             : [];
 
                     return (
                       <div
                         key={row.slot}
-                        className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-zinc-800/80 bg-zinc-950/60 px-3 py-1.5"
+                        className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--ps-hairline)] px-3 py-1.5"
                       >
                         <span className="text-xs text-zinc-200">{row.label}</span>
                         <div className="flex items-center gap-1">
@@ -1531,21 +1817,17 @@ export function ProfilesPage({
                             }}
                           >
                             {isRecording
-                              ? isZh
-                                ? "按键或鼠标..."
-                                : "Press key/mouse..."
+                              ? t("profilesPage.pressKeyOrMouse")
                               : row.value
                                 ? formatHotkeyLabel(row.value)
-                                : isZh
-                                  ? "未绑定"
-                                  : "Unbound"}
+                                : t("profilesPage.unbound")}
                           </button>
                           {row.value && (
                             <button
                               type="button"
                               onClick={() => bindSlot(row.slot, "")}
-                              className="rounded px-1.5 py-1 text-[11px] text-zinc-500 hover:text-rose-300"
-                              title={isZh ? "解绑（关闭此槽位）" : "Unbind"}
+                              className="rounded px-1.5 py-1 text-[11px] text-zinc-500 hover:text-[var(--ps-negative)]"
+                              title={t("profilesPage.unbindTitle")}
                             >
                               ×
                             </button>
@@ -1568,99 +1850,92 @@ export function ProfilesPage({
               }[] = [
                 {
                   slot: "choice0",
-                  label: isZh ? "直选选项 1 / 评分 Again" : "Direct Option 1 / Again",
+                  label: t("profilesPage.slots.choice0"),
                   value: activeGamepadBindings.choices[0],
                 },
                 {
                   slot: "choice1",
-                  label: isZh ? "直选选项 2 / 评分 Hard" : "Direct Option 2 / Hard",
+                  label: t("profilesPage.slots.choice1"),
                   value: activeGamepadBindings.choices[1],
                 },
                 {
                   slot: "choice2",
-                  label: isZh ? "直选选项 3 / 评分 Good" : "Direct Option 3 / Good",
+                  label: t("profilesPage.slots.choice2"),
                   value: activeGamepadBindings.choices[2],
                 },
                 {
                   slot: "choice3",
-                  label: isZh ? "直选选项 4 / 评分 Easy" : "Direct Option 4 / Easy",
+                  label: t("profilesPage.slots.choice3"),
                   value: activeGamepadBindings.choices[3],
                 },
                 {
                   slot: "prevOption",
-                  label: isZh ? "切换上一选项（游标）" : "Previous Option",
+                  label: t("profilesPage.slots.prevOptionPad"),
                   value: activeGamepadBindings.prevOption,
                   hint: activeGamepadBindings.stickNavEnabled
-                    ? isZh
-                      ? "含摇杆 ↑"
-                      : "+ Stick ↑"
+                    ? t("profilesPage.slots.stickUpHint")
                     : undefined,
                 },
                 {
                   slot: "nextOption",
-                  label: isZh ? "切换下一选项（游标）" : "Next Option",
+                  label: t("profilesPage.slots.nextOptionPad"),
                   value: activeGamepadBindings.nextOption,
                   hint: activeGamepadBindings.stickNavEnabled
-                    ? isZh
-                      ? "含摇杆 ↓"
-                      : "+ Stick ↓"
+                    ? t("profilesPage.slots.stickDownHint")
                     : undefined,
                 },
                 {
                   slot: "flip",
-                  label: isZh ? "确认高亮项 / 翻面 / 下一题" : "Confirm / Flip / Next Card",
+                  label: t("profilesPage.slots.flip"),
                   value: activeGamepadBindings.flip,
                 },
                 {
                   slot: "replayVoice",
-                  label: isZh ? "重播当前语音" : "Replay Current Voice",
+                  label: t("profilesPage.slots.replayVoice"),
                   value: activeGamepadBindings.replayVoice,
                 },
                 {
                   slot: "peekSource",
-                  label: isZh ? "原课件页码速览" : "Peek Source Slide",
+                  label: t("profilesPage.slots.peekSource"),
                   value: activeGamepadBindings.peekSource,
                 },
                 {
                   slot: "flagReview",
-                  label: isZh ? "标为赛后复盘" : "Flag for Post-Match",
+                  label: t("profilesPage.slots.flagReview"),
                   value: activeGamepadBindings.flagReview,
                 },
                 {
                   slot: "toggleStudy",
-                  label: isZh
-                    ? "手动进入 / 退出学习模式（支持双键组合）"
-                    : "Toggle Study Mode (Chord Supported)",
+                  label: t("profilesPage.slots.toggleStudy"),
                   value: activeGamepadBindings.toggleStudy,
                   accent: true,
                 },
                 {
                   slot: "panic",
-                  label: isZh
-                    ? "一键隐身 + 静音 + 恢复模拟器 (Panic)"
-                    : "Panic Hide + Mute + Resume",
+                  label: t("profilesPage.slots.panicPad"),
                   value: activeGamepadBindings.panic,
                 },
               ];
               return (
               <>
                 {/* Gamepad Hardware Layout Picker (Xbox / Switch / PlayStation) */}
-                <div className="space-y-2 rounded-lg border border-zinc-800/80 bg-zinc-950/50 p-2.5">
+                <div className="space-y-2 rounded-lg border border-[var(--ps-hairline)] p-2.5">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="text-[11px] font-medium text-zinc-300">
-                      {isZh ? "手柄类型与按键印字预设" : "Controller Type & Button Layout"}
+                      {t("profilesPage.gamepadTypeSection")}
                     </span>
                     {lastGamepad && (
                       <span className="rounded border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 font-mono text-[10px] text-emerald-200">
-                        {isZh
-                          ? `实时信号: ${formatGamepadToken(gamepadType, lastGamepad)}`
-                          : `Live: ${formatGamepadToken(gamepadType, lastGamepad)}`}
+                        {t("profilesPage.gamepadLiveSignal", {
+                          signal: formatGamepadToken(gamepadType, lastGamepad),
+                        })}
                       </span>
                     )}
                   </div>
                   <div className="grid grid-cols-3 gap-2">
                     {GAMEPAD_TYPE_PRESETS.map((preset) => {
                       const active = gamepadType === preset.id;
+                      const presetName = t(`profilesPage.gamepadTypes.${preset.id}.name`);
                       return (
                         <button
                           key={preset.id}
@@ -1669,20 +1944,16 @@ export function ProfilesPage({
                             setGamepadType(preset.id);
                             void saveGamepadTypeId(preset.id);
                             flashMessage(
-                              isZh
-                                ? `已切换为「${preset.nameZh}」键位显示（悬浮窗同步生效）`
-                                : `Switched to ${preset.nameEn} layout (live on overlay)`,
+                              t("profilesPage.switchedGamepadTypeToast", { name: presetName }),
                             );
                           }}
                           className={`flex flex-col items-start rounded-lg border px-2.5 py-2 text-left transition ${
                             active
-                              ? "border-indigo-500 bg-indigo-500/15 text-white"
+                              ? "border-[var(--ps-accent)] bg-[var(--ps-accent-soft)] text-[var(--ps-text)]"
                               : "border-zinc-800 bg-zinc-900/70 text-zinc-300 hover:border-zinc-700 hover:text-white"
                           }`}
                         >
-                          <span className="text-xs font-medium">
-                            {isZh ? preset.nameZh : preset.nameEn}
-                          </span>
+                          <span className="text-xs font-medium">{presetName}</span>
                           <span className="mt-0.5 font-mono text-[10px] text-zinc-400">
                             {preset.badge}
                           </span>
@@ -1691,52 +1962,51 @@ export function ProfilesPage({
                     })}
                   </div>
                   <div className="text-[11px] text-zinc-400">
-                    {isZh ? activePad.hintZh : activePad.hintEn}
+                    {t(`profilesPage.gamepadTypes.${activePad.id}.hint`)}
                   </div>
                 </div>
 
                 {/* Gamepad Presets (Analogous to KBM Presets) */}
-                <div className="flex flex-wrap items-center gap-1.5 rounded-lg border border-zinc-800/80 bg-zinc-950/50 p-2">
+                <div className="flex flex-wrap items-center gap-1.5 rounded-lg border border-[var(--ps-hairline)] p-2">
                   <span className="mr-1 text-[11px] text-zinc-500">
-                    {isZh ? "手柄预设:" : "Gamepad Presets:"}
+                    {t("profilesPage.gamepadPresetsLabel")}
                   </span>
-                  {GAMEPAD_BINDING_TEMPLATES.map((tpl) => (
-                    <button
-                      key={tpl.id}
-                      type="button"
-                      onClick={() => {
-                        void commitGamepadBindings(
-                          structuredClone(tpl.bindings),
-                          isZh
-                            ? `已套用手柄「${tpl.labelZh}」（实时生效）`
-                            : `Applied ${tpl.labelEn} (live)`,
-                        );
-                      }}
-                      className="rounded-md border border-zinc-700 bg-zinc-900 px-2 py-1 text-[11px] text-zinc-200 transition hover:border-indigo-500/60 hover:text-white"
-                    >
-                      {isZh ? tpl.labelZh : tpl.labelEn}
-                    </button>
-                  ))}
+                  {GAMEPAD_BINDING_TEMPLATES.map((tpl) => {
+                    const tplLabel = t(`profilesPage.gamepadTemplates.${tpl.id}`);
+                    return (
+                      <button
+                        key={tpl.id}
+                        type="button"
+                        onClick={() => {
+                          void commitGamepadBindings(
+                            structuredClone(tpl.bindings),
+                            t("profilesPage.appliedGamepadTemplateToast", { name: tplLabel }),
+                          );
+                        }}
+                        className="rounded-md border border-[var(--ps-hairline-strong)] bg-[var(--ps-raised)] px-2 py-1 text-[11px] text-[var(--ps-text)] transition hover:border-[var(--ps-accent)]"
+                      >
+                        {tplLabel}
+                      </button>
+                    );
+                  })}
                   <button
                     type="button"
                     onClick={() => {
                       void commitGamepadBindings(
                         { ...activeGamepadBindings, choices: ["", "", "", ""] },
-                        isZh ? "已清空手柄 1~4 直选键" : "Cleared direct 1-4 gamepad buttons",
+                        t("profilesPage.clearedGamepadDirectToast"),
                       );
                     }}
                     className="ml-auto rounded-md border border-zinc-800 px-2 py-1 text-[11px] text-zinc-400 hover:text-zinc-200"
                   >
-                    {isZh ? "清空 1~4 直选键" : "Clear 1-4"}
+                    {t("profilesPage.clearGamepadDirect")}
                   </button>
                 </div>
 
                 {/* Analog Stick Navigation Toggle + Recording Hint */}
-                <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-zinc-800/80 bg-zinc-950/40 px-3 py-1.5 text-[11px]">
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--ps-hairline)] px-3 py-1.5 text-[11px]">
                   <span className="text-zinc-400">
-                    {isZh
-                      ? "点击右侧任意槽位后直接按手柄按键录入（支持扳机键与双键组合），按 Backspace 清空，改完即刻生效。"
-                      : "Click any slot and press a gamepad button (supports triggers & chords). Backspace clears; saves live."}
+                    {t("profilesPage.gamepadRecordHint")}
                   </span>
                   <label className="flex shrink-0 items-center gap-1.5 text-zinc-200">
                     <input
@@ -1748,19 +2018,69 @@ export function ProfilesPage({
                           stickNavEnabled: e.target.checked,
                         });
                       }}
-                      className="accent-indigo-500"
                     />
-                    <span>{isZh ? "摇杆上下滑动选项" : "Stick Up/Down Nav"}</span>
+                    <span>{t("profilesPage.stickNavLabel")}</span>
                   </label>
+                </div>
+
+                {/* Independent Opt-In Gamepad Micro-Rumble Feedback */}
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--ps-hairline)] px-3 py-2 text-[11px]">
+                  <div className="min-w-0 flex-1 space-y-0.5">
+                    <div className="flex items-center gap-2">
+                      <span className="font-medium text-[var(--ps-text)]">
+                        {t("profilesPage.feedback.title")}
+                      </span>
+                      <span
+                        className="rounded px-1.5 py-0.5 font-mono text-[10px]"
+                        style={{
+                          backgroundColor: feedbackSettings.gamepadRumbleEnabled
+                            ? "var(--ps-accent-soft)"
+                            : "var(--ps-card)",
+                          color: feedbackSettings.gamepadRumbleEnabled
+                            ? "var(--ps-accent)"
+                            : "var(--ps-text-muted)",
+                        }}
+                      >
+                        {feedbackSettings.gamepadRumbleEnabled
+                          ? t("profilesPage.feedback.badgeOn")
+                          : t("profilesPage.feedback.badgeOff")}
+                      </span>
+                    </div>
+                    <p className="text-[10.5px] text-[var(--ps-text-secondary)]">
+                      {t("profilesPage.feedback.desc")}
+                    </p>
+                  </div>
+                  <div className="flex shrink-0 items-center gap-2">
+                    <label className="flex cursor-pointer items-center gap-1.5 text-[var(--ps-text)]">
+                      <input
+                        type="checkbox"
+                        checked={feedbackSettings.gamepadRumbleEnabled}
+                        onChange={(e) =>
+                          updateFeedbackSettings({
+                            ...feedbackSettings,
+                            gamepadRumbleEnabled: e.target.checked,
+                          })
+                        }
+                      />
+                      <span>{t("profilesPage.feedback.enableLabel")}</span>
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => void triggerGamepadRumble("combo", true)}
+                      className="rounded-md border border-[var(--ps-hairline-strong)] bg-[var(--ps-raised)] px-2 py-1 text-[11px] text-[var(--ps-text)] transition hover:border-[var(--ps-accent)]"
+                    >
+                      {t("profilesPage.feedback.testBtn")}
+                    </button>
+                  </div>
                 </div>
 
                 {/* Section 1: Editable Pause / Study Mode Bindings */}
                 <div className="space-y-1.5">
                   <div className="flex items-center justify-between px-0.5">
                     <span className="text-[11px] font-medium text-amber-300">
-                      {isZh
-                        ? `暂停 / 学习模式键位 · ${activePad.nameZh}（点击即可自由改键）`
-                        : `Pause / Study Mode · ${activePad.nameEn} (Click to Remap)`}
+                      {t("profilesPage.pauseStudyBindingsHeader", {
+                        name: t(`profilesPage.gamepadTypes.${activePad.id}.name`),
+                      })}
                     </span>
                   </div>
                   {gamepadRows.map((row) => {
@@ -1769,7 +2089,7 @@ export function ProfilesPage({
                     return (
                       <div
                         key={row.slot}
-                        className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-zinc-800/80 bg-zinc-950/60 px-3 py-1.5"
+                        className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--ps-hairline)] px-3 py-1.5"
                       >
                         <div className="flex items-center gap-1.5">
                           <span className="text-xs text-zinc-200">{row.label}</span>
@@ -1790,14 +2110,14 @@ export function ProfilesPage({
                               borderColor: isRecording
                                 ? "var(--ps-accent)"
                                 : row.accent && row.value
-                                  ? "rgba(99, 102, 241, 0.55)"
+                                  ? "var(--ps-accent)"
                                   : row.value
                                     ? "var(--ps-hairline-strong)"
                                     : "var(--ps-hairline)",
                               backgroundColor: isRecording
                                 ? "var(--ps-accent-soft)"
                                 : row.accent && row.value
-                                  ? "rgba(99, 102, 241, 0.14)"
+                                  ? "var(--ps-accent-soft)"
                                   : row.value
                                     ? "var(--ps-card)"
                                     : "var(--ps-raised)",
@@ -1809,10 +2129,8 @@ export function ProfilesPage({
                             }}
                           >
                             {isRecording
-                              ? isZh
-                                ? "请按手柄键..."
-                                : "Press button..."
-                              : displayLabel || (isZh ? "未绑定" : "Unbound")}
+                              ? t("profilesPage.pressGamepadButton")
+                              : displayLabel || t("profilesPage.unbound")}
                           </button>
                           {row.value && (
                             <button
@@ -1825,8 +2143,8 @@ export function ProfilesPage({
                                 );
                                 void commitGamepadBindings(next);
                               }}
-                              className="rounded px-1.5 py-1 text-[11px] text-zinc-500 hover:text-rose-300"
-                              title={isZh ? "解绑（关闭此槽位）" : "Unbind"}
+                              className="rounded px-1.5 py-1 text-[11px] text-zinc-500 hover:text-[var(--ps-negative)]"
+                              title={t("profilesPage.unbindTitle")}
                             >
                               ×
                             </button>
@@ -1841,9 +2159,7 @@ export function ProfilesPage({
                 <div className="space-y-1.5 border-t border-zinc-800/80 pt-2.5">
                   <div className="flex flex-wrap items-center justify-between gap-2 px-0.5">
                     <span className="text-[11px] font-medium text-emerald-300">
-                      {isZh
-                        ? "实时十字键边玩边答（不暂停游戏，仅单机/模拟器模式）"
-                        : "Real-Time D-Pad Mode (No Pause, Offline/Emulator Only)"}
+                      {t("profilesPage.dpadSectionTitle")}
                     </span>
                     {draft.safetyTier === "offline_emulator" ? (
                       <button
@@ -1861,16 +2177,12 @@ export function ProfilesPage({
                         }`}
                       >
                         {draft.dpadRealtimeEnabled
-                          ? isZh
-                            ? "已启用（保存生效）"
-                            : "Enabled (Save to Apply)"
-                          : isZh
-                            ? "未启用 · 点击开启"
-                            : "Off · Click to Enable"}
+                          ? t("profilesPage.dpadEnabled")
+                          : t("profilesPage.dpadOffClickEnable")}
                       </button>
                     ) : (
                       <span className="rounded border border-zinc-800 bg-zinc-900 px-2 py-0.5 text-[10px] text-zinc-500">
-                        {isZh ? "需先在左侧切至单机/模拟器模式" : "Requires Offline/Emulator Tier"}
+                        {t("profilesPage.dpadRequiresOffline")}
                       </span>
                     )}
                   </div>
@@ -1882,14 +2194,14 @@ export function ProfilesPage({
                     }`}
                   >
                     {[
-                      { label: isZh ? "切换上一选项" : "Prev Option", key: padLabels.dpadUp },
-                      { label: isZh ? "切换下一选项" : "Next Option", key: padLabels.dpadDown },
-                      { label: isZh ? "翻面 / 确认 / 下一题" : "Flip / Confirm / Next", key: padLabels.dpadRight },
-                      { label: isZh ? "重播当前语音" : "Replay Voice", key: padLabels.dpadLeft },
+                      { label: t("profilesPage.dpadPrevOption"), key: padLabels.dpadUp },
+                      { label: t("profilesPage.dpadNextOption"), key: padLabels.dpadDown },
+                      { label: t("profilesPage.dpadFlipConfirm"), key: padLabels.dpadRight },
+                      { label: t("profilesPage.dpadReplayVoice"), key: padLabels.dpadLeft },
                     ].map((item) => (
                       <div
                         key={item.label}
-                        className="flex items-center justify-between gap-2 rounded-lg border border-zinc-800/80 bg-zinc-950/60 px-2.5 py-1.5"
+                        className="flex items-center justify-between gap-2 rounded-lg border border-[var(--ps-hairline)] px-2.5 py-1.5"
                       >
                         <span className="text-[11px] text-zinc-300">{item.label}</span>
                         <span className="rounded border border-zinc-700 bg-zinc-900 px-1.5 py-0.5 font-mono text-[11px] font-medium text-zinc-100">
@@ -1904,6 +2216,764 @@ export function ProfilesPage({
             })()}
           </div>
 
+          {/* Smart Scene Trigger (Offline OCR / Visual Fingerprint / High-APM Guard) */}
+          <div
+            className="mt-4 rounded-xl border"
+            style={{
+              borderColor: currentSmartCfg.enabled ? "var(--ps-accent)" : "var(--ps-hairline)",
+              backgroundColor: "var(--ps-card)",
+            }}
+          >
+            <button
+              type="button"
+              onClick={() => setSmartTriggerExpanded((v) => !v)}
+              className="flex w-full items-center justify-between gap-2 px-3.5 py-2.5 text-left"
+            >
+              <div className="flex items-center gap-2">
+                {smartTriggerExpanded ? (
+                  <ChevronDown className="h-4 w-4 text-[var(--ps-text-muted)]" />
+                ) : (
+                  <ChevronRight className="h-4 w-4 text-[var(--ps-text-muted)]" />
+                )}
+                <ScanSearch className="h-4 w-4 text-[var(--ps-accent)]" />
+                <span className="text-xs font-semibold text-[var(--ps-text)]">
+                  {t("profilesPage.smartTrigger.sectionTitle")}
+                </span>
+              </div>
+              <div className="flex items-center gap-1.5">
+                {smartTriggerStatus?.enabled && draft.id === overlay.activeProfileId && (
+                  <span
+                    className="rounded-full border px-2 py-0.5 font-mono text-[10px]"
+                    style={{
+                      borderColor: smartTriggerStatus.hushedByApm
+                        ? "var(--ps-warning)"
+                        : "var(--ps-hairline-strong)",
+                      backgroundColor: smartTriggerStatus.hushedByApm
+                        ? "var(--ps-accent-soft)"
+                        : "var(--ps-raised)",
+                      color: smartTriggerStatus.hushedByApm
+                        ? "var(--ps-warning)"
+                        : "var(--ps-text-secondary)",
+                    }}
+                  >
+                    {smartTriggerStatus.hushedByApm
+                      ? t("profilesPage.smartTrigger.liveHushedPill")
+                      : t("profilesPage.smartTrigger.liveApmPill", {
+                          apm: smartTriggerStatus.apm,
+                        })}
+                  </span>
+                )}
+                <span
+                  className="rounded-full border px-2 py-0.5 text-[10px] font-medium"
+                  style={{
+                    borderColor: currentSmartCfg.enabled
+                      ? "var(--ps-accent)"
+                      : "var(--ps-hairline)",
+                    backgroundColor: currentSmartCfg.enabled
+                      ? "var(--ps-accent-soft)"
+                      : "var(--ps-raised)",
+                    color: currentSmartCfg.enabled
+                      ? "var(--ps-accent)"
+                      : "var(--ps-text-muted)",
+                  }}
+                >
+                  {currentSmartCfg.enabled
+                    ? t("profilesPage.smartTrigger.sectionBadgeOn")
+                    : t("profilesPage.smartTrigger.sectionBadgeOff")}
+                </span>
+              </div>
+            </button>
+
+            {smartTriggerExpanded && (
+              <div
+                className="space-y-4 border-t px-3.5 py-3.5"
+                style={{ borderColor: "var(--ps-hairline)" }}
+              >
+                {/* Transparent Zero-Injection Guarantee + Master Toggle */}
+                <div
+                  className="flex flex-wrap items-start justify-between gap-3 rounded-lg border p-2.5"
+                  style={{
+                    borderColor: "var(--ps-hairline)",
+                    backgroundColor: "var(--ps-raised)",
+                  }}
+                >
+                  <div className="flex items-start gap-2 text-[11px] text-[var(--ps-text-secondary)]">
+                    <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-[var(--ps-positive)]" />
+                    <span>{t("profilesPage.smartTrigger.zeroInjectionNote")}</span>
+                  </div>
+                  <label className="flex shrink-0 cursor-pointer items-center gap-2 text-xs font-medium text-[var(--ps-text)]">
+                    <input
+                      type="checkbox"
+                      checked={currentSmartCfg.enabled}
+                      onChange={(e) =>
+                        updateCurrentSmartCfg((prev) => ({
+                          ...prev,
+                          enabled: e.target.checked,
+                        }))
+                      }
+                    />
+                    <span>{t("profilesPage.smartTrigger.masterToggle")}</span>
+                  </label>
+                </div>
+
+                {/* Live Diagnostics Strip */}
+                {smartTriggerStatus?.enabled && draft.id === overlay.activeProfileId && (
+                  <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                    <span
+                      className="inline-flex items-center gap-1 rounded-md border px-2 py-0.5 font-mono"
+                      style={{
+                        borderColor: "var(--ps-hairline-strong)",
+                        backgroundColor: "var(--ps-raised)",
+                        color: "var(--ps-text)",
+                      }}
+                    >
+                      <Activity className="h-3 w-3 text-[var(--ps-accent)]" />
+                      {t("profilesPage.smartTrigger.liveApmPill", {
+                        apm: smartTriggerStatus.apm,
+                      })}
+                    </span>
+                    {smartTriggerStatus.followActive && (
+                      <span
+                        className="rounded-md border px-2 py-0.5"
+                        style={{
+                          borderColor: "var(--ps-accent)",
+                          backgroundColor: "var(--ps-accent-soft)",
+                          color: "var(--ps-accent)",
+                        }}
+                      >
+                        {t("profilesPage.smartTrigger.liveFollowPill")}
+                      </span>
+                    )}
+                    {smartTriggerStatus.matchedKeyword && (
+                      <span
+                        className="rounded-md border px-2 py-0.5"
+                        style={{
+                          borderColor: "var(--ps-positive)",
+                          backgroundColor: "var(--ps-raised)",
+                          color: "var(--ps-positive)",
+                        }}
+                      >
+                        {t("profilesPage.smartTrigger.liveMatchedPill", {
+                          keyword: smartTriggerStatus.matchedKeyword,
+                        })}
+                      </span>
+                    )}
+                  </div>
+                )}
+
+                {/* 1. Offline OCR Keyword Wakeup */}
+                <div
+                  className="space-y-2.5 rounded-lg border p-3"
+                  style={{ borderColor: "var(--ps-hairline)" }}
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <label className="flex cursor-pointer items-center gap-2 text-xs font-medium text-[var(--ps-text)]">
+                      <input
+                        type="checkbox"
+                        checked={currentSmartCfg.ocrEnabled}
+                        onChange={(e) =>
+                          updateCurrentSmartCfg((prev) => ({
+                            ...prev,
+                            ocrEnabled: e.target.checked,
+                          }))
+                        }
+                      />
+                      <span>{t("profilesPage.smartTrigger.ocrTitle")}</span>
+                    </label>
+                    <button
+                      type="button"
+                      disabled={ocrTesting || capturingSample || armedCaptureMode !== null}
+                      onClick={() => void handleTestOcr()}
+                      className="flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-[11px] font-medium transition hover:opacity-90 disabled:opacity-50"
+                      style={{
+                        borderColor: "var(--ps-accent)",
+                        backgroundColor: "var(--ps-accent-soft)",
+                        color: "var(--ps-accent)",
+                      }}
+                    >
+                      <ScanSearch className="h-3.5 w-3.5" />
+                      <span>
+                        {armedCaptureMode === "ocr"
+                          ? t("profilesPage.smartTrigger.waitingGameBtn")
+                          : ocrTesting
+                            ? t("profilesPage.smartTrigger.testingOcrBtn")
+                            : t("profilesPage.smartTrigger.testOcrBtn")}
+                      </span>
+                    </button>
+                  </div>
+
+                  {renderArmedBanner("ocr")}
+
+                  {/* 1-Click Keyword Presets */}
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="text-[11px] text-[var(--ps-text-muted)]">
+                      {t("profilesPage.smartTrigger.ocrPresetsLabel")}
+                    </span>
+                    {(
+                      [
+                        {
+                          key: "identity5_queue" as const,
+                          label: t("profilesPage.smartTrigger.presetIdentity5"),
+                        },
+                        {
+                          key: "turn_based" as const,
+                          label: t("profilesPage.smartTrigger.presetTurnBased"),
+                        },
+                        {
+                          key: "loading_respawn" as const,
+                          label: t("profilesPage.smartTrigger.presetLoadingRespawn"),
+                        },
+                      ] as const
+                    ).map((preset) => (
+                      <button
+                        key={preset.key}
+                        type="button"
+                        onClick={() =>
+                          updateCurrentSmartCfg((prev) => ({
+                            ...prev,
+                            ocrKeywords: [...OCR_KEYWORD_PRESETS[preset.key]],
+                          }))
+                        }
+                        className="rounded-md border px-2 py-0.5 text-[11px] transition hover:border-[var(--ps-accent)]"
+                        style={{
+                          borderColor: "var(--ps-hairline-strong)",
+                          backgroundColor: "var(--ps-raised)",
+                          color: "var(--ps-text)",
+                        }}
+                      >
+                        {preset.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  <div className="grid grid-cols-1 gap-2.5 md:grid-cols-2">
+                    <div>
+                      <label className="mb-1 block text-[11px] text-[var(--ps-text-secondary)]">
+                        {t("profilesPage.smartTrigger.ocrKeywordsLabel")}
+                      </label>
+                      <input
+                        type="text"
+                        value={currentSmartCfg.ocrKeywords.join(", ")}
+                        onChange={(e) =>
+                          updateCurrentSmartCfg((prev) => ({
+                            ...prev,
+                            ocrKeywords: parseKeywordList(e.target.value),
+                          }))
+                        }
+                        placeholder={t("profilesPage.smartTrigger.ocrKeywordsPlaceholder")}
+                        className="w-full rounded-md border px-2.5 py-1.5 text-xs"
+                        style={{
+                          borderColor: "var(--ps-hairline-strong)",
+                          backgroundColor: "var(--ps-raised)",
+                          color: "var(--ps-text)",
+                        }}
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-[11px] text-[var(--ps-text-secondary)]">
+                        {t("profilesPage.smartTrigger.ocrExcludeLabel")}
+                      </label>
+                      <input
+                        type="text"
+                        value={currentSmartCfg.ocrExcludeKeywords.join(", ")}
+                        onChange={(e) =>
+                          updateCurrentSmartCfg((prev) => ({
+                            ...prev,
+                            ocrExcludeKeywords: parseKeywordList(e.target.value),
+                          }))
+                        }
+                        placeholder={t("profilesPage.smartTrigger.ocrExcludePlaceholder")}
+                        className="w-full rounded-md border px-2.5 py-1.5 text-xs"
+                        style={{
+                          borderColor: "var(--ps-hairline-strong)",
+                          backgroundColor: "var(--ps-raised)",
+                          color: "var(--ps-text)",
+                        }}
+                      />
+                    </div>
+                  </div>
+
+                  {/* Scan Mode Toggle: Full Window + Follow-Up vs Manual ROI */}
+                  <div className="space-y-2">
+                    <div className="text-[11px] text-[var(--ps-text-secondary)]">
+                      {t("profilesPage.smartTrigger.scanModeLabel")}
+                    </div>
+                    <div className="flex flex-wrap gap-2">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          updateCurrentSmartCfg((prev) => ({
+                            ...prev,
+                            ocrRoi: null,
+                            ocrFollowEnabled: true,
+                          }))
+                        }
+                        className="rounded-md border px-2.5 py-1 text-[11px] font-medium transition"
+                        style={{
+                          borderColor:
+                            currentSmartCfg.ocrRoi === null
+                              ? "var(--ps-accent)"
+                              : "var(--ps-hairline)",
+                          backgroundColor:
+                            currentSmartCfg.ocrRoi === null
+                              ? "var(--ps-accent-soft)"
+                              : "var(--ps-raised)",
+                          color:
+                            currentSmartCfg.ocrRoi === null
+                              ? "var(--ps-accent)"
+                              : "var(--ps-text-secondary)",
+                        }}
+                      >
+                        {t("profilesPage.smartTrigger.scanModeFullFollow")}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          updateCurrentSmartCfg((prev) => ({
+                            ...prev,
+                            ocrRoi: prev.ocrRoi ?? { x: 0.25, y: 0.0, w: 0.5, h: 0.25 },
+                            ocrFollowEnabled: false,
+                          }))
+                        }
+                        className="rounded-md border px-2.5 py-1 text-[11px] font-medium transition"
+                        style={{
+                          borderColor:
+                            currentSmartCfg.ocrRoi !== null
+                              ? "var(--ps-accent)"
+                              : "var(--ps-hairline)",
+                          backgroundColor:
+                            currentSmartCfg.ocrRoi !== null
+                              ? "var(--ps-accent-soft)"
+                              : "var(--ps-raised)",
+                          color:
+                            currentSmartCfg.ocrRoi !== null
+                              ? "var(--ps-accent)"
+                              : "var(--ps-text-secondary)",
+                        }}
+                      >
+                        {t("profilesPage.smartTrigger.scanModeManualRoi")}
+                      </button>
+                    </div>
+
+                    {currentSmartCfg.ocrRoi && (
+                      <div className="grid grid-cols-2 gap-2.5 pt-1 sm:grid-cols-4">
+                        {(
+                          [
+                            { key: "x" as const, label: t("profilesPage.smartTrigger.roiX") },
+                            { key: "y" as const, label: t("profilesPage.smartTrigger.roiY") },
+                            { key: "w" as const, label: t("profilesPage.smartTrigger.roiW") },
+                            { key: "h" as const, label: t("profilesPage.smartTrigger.roiH") },
+                          ] as const
+                        ).map((axis) => (
+                          <div key={axis.key} className="space-y-1">
+                            <div className="flex justify-between text-[10px] text-[var(--ps-text-muted)]">
+                              <span>{axis.label}</span>
+                              <span className="font-mono">
+                                {Math.round((currentSmartCfg.ocrRoi?.[axis.key] ?? 0) * 100)}%
+                              </span>
+                            </div>
+                            <input
+                              type="range"
+                              min={axis.key === "w" || axis.key === "h" ? 5 : 0}
+                              max={axis.key === "w" || axis.key === "h" ? 100 : 95}
+                              value={Math.round((currentSmartCfg.ocrRoi?.[axis.key] ?? 0) * 100)}
+                              onChange={(e) => {
+                                const v = Number(e.target.value) / 100;
+                                updateCurrentSmartCfg((prev) => ({
+                                  ...prev,
+                                  ocrRoi: {
+                                    ...(prev.ocrRoi ?? { x: 0, y: 0, w: 1, h: 1 }),
+                                    [axis.key]: v,
+                                  },
+                                }));
+                              }}
+                              className="w-full accent-[var(--ps-accent)]"
+                            />
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Interval & Debounce Controls */}
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    <div className="space-y-1">
+                      <div className="flex justify-between text-[11px] text-[var(--ps-text-secondary)]">
+                        <span>{t("profilesPage.smartTrigger.intervalLabel")}</span>
+                        <span className="font-mono">{currentSmartCfg.ocrIntervalMs} ms</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={1000}
+                        max={5000}
+                        step={200}
+                        value={currentSmartCfg.ocrIntervalMs}
+                        onChange={(e) =>
+                          updateCurrentSmartCfg((prev) => ({
+                            ...prev,
+                            ocrIntervalMs: Number(e.target.value),
+                          }))
+                        }
+                        className="w-full accent-[var(--ps-accent)]"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <div className="flex justify-between text-[11px] text-[var(--ps-text-secondary)]">
+                        <span>{t("profilesPage.smartTrigger.confirmFramesLabel")}</span>
+                        <span className="font-mono">
+                          {currentSmartCfg.ocrConfirmFrames}{" "}
+                          {t("profilesPage.smartTrigger.framesUnit")}
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min={1}
+                        max={5}
+                        step={1}
+                        value={currentSmartCfg.ocrConfirmFrames}
+                        onChange={(e) =>
+                          updateCurrentSmartCfg((prev) => ({
+                            ...prev,
+                            ocrConfirmFrames: Number(e.target.value),
+                          }))
+                        }
+                        className="w-full accent-[var(--ps-accent)]"
+                      />
+                    </div>
+                  </div>
+
+                  {/* OCR Test Result Box */}
+                  {ocrTestResult && (
+                    <div
+                      className="rounded-md border p-2 text-[11px]"
+                      style={{
+                        borderColor: ocrTestResult.matchedKeyword
+                          ? "var(--ps-positive)"
+                          : "var(--ps-hairline)",
+                        backgroundColor: "var(--ps-raised)",
+                      }}
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2 font-medium text-[var(--ps-text)]">
+                        <span>
+                          {!ocrTestResult.engineAvailable
+                            ? t("profilesPage.smartTrigger.testOcrNoEngine")
+                            : ocrTestResult.matchedKeyword
+                              ? t("profilesPage.smartTrigger.testOcrMatched", {
+                                  keyword: ocrTestResult.matchedKeyword,
+                                  ms: ocrTestResult.latencyMs,
+                                })
+                              : t("profilesPage.smartTrigger.testOcrNoMatch", {
+                                  ms: ocrTestResult.latencyMs,
+                                })}
+                        </span>
+                        {ocrTestResult.foregroundExe && (
+                          <span className="font-mono text-[10px] text-[var(--ps-text-muted)]">
+                            {t("profilesPage.smartTrigger.testOcrTargetPrefix", {
+                              exe: ocrTestResult.foregroundExe,
+                            })}
+                          </span>
+                        )}
+                      </div>
+                      <div className="mt-1 max-h-20 overflow-y-auto break-all font-mono text-[10px] text-[var(--ps-text-muted)]">
+                        {ocrTestResult.fullText.trim() ||
+                          t("profilesPage.smartTrigger.testOcrEmptyText")}
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                {/* 2. Visual Fingerprint Sampling */}
+                <div
+                  className="space-y-2 rounded-lg border p-3"
+                  style={{ borderColor: "var(--ps-hairline)" }}
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <label className="flex cursor-pointer items-center gap-2 text-xs font-medium text-[var(--ps-text)]">
+                      <input
+                        type="checkbox"
+                        checked={currentSmartCfg.visualEnabled}
+                        onChange={(e) =>
+                          updateCurrentSmartCfg((prev) => ({
+                            ...prev,
+                            visualEnabled: e.target.checked,
+                          }))
+                        }
+                      />
+                      <span>{t("profilesPage.smartTrigger.visualTitle")}</span>
+                    </label>
+                  </div>
+                  <p className="text-[11px] text-[var(--ps-text-muted)]">
+                    {t("profilesPage.smartTrigger.visualDesc")}
+                  </p>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <input
+                      type="text"
+                      value={sampleNameInput}
+                      onChange={(e) => setSampleNameInput(e.target.value)}
+                      placeholder={t("profilesPage.smartTrigger.sampleNamePlaceholder")}
+                      className="min-w-[180px] flex-1 rounded-md border px-2.5 py-1 text-xs"
+                      style={{
+                        borderColor: "var(--ps-hairline-strong)",
+                        backgroundColor: "var(--ps-raised)",
+                        color: "var(--ps-text)",
+                      }}
+                    />
+                    <button
+                      type="button"
+                      disabled={capturingSample || ocrTesting || armedCaptureMode !== null}
+                      onClick={() => void handleCaptureVisualSample()}
+                      className="flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-[11px] font-medium transition hover:border-[var(--ps-accent)] disabled:opacity-50"
+                      style={{
+                        borderColor: "var(--ps-hairline-strong)",
+                        backgroundColor: "var(--ps-raised)",
+                        color: "var(--ps-text)",
+                      }}
+                    >
+                      <Camera className="h-3.5 w-3.5" />
+                      <span>
+                        {armedCaptureMode === "sample"
+                          ? t("profilesPage.smartTrigger.waitingGameBtn")
+                          : capturingSample
+                            ? t("profilesPage.smartTrigger.capturingSampleBtn")
+                            : t("profilesPage.smartTrigger.captureSampleBtn")}
+                      </span>
+                    </button>
+                  </div>
+                  {renderArmedBanner("sample")}
+                  {currentSmartCfg.visualSamples.length === 0 ? (
+                    <div className="text-[11px] text-[var(--ps-text-muted)]">
+                      {t("profilesPage.smartTrigger.noSamples")}
+                    </div>
+                  ) : (
+                    <div className="flex flex-wrap gap-1.5">
+                      {currentSmartCfg.visualSamples.map((sample) => (
+                        <span
+                          key={sample.id}
+                          className="inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 text-[11px]"
+                          style={{
+                            borderColor: "var(--ps-hairline-strong)",
+                            backgroundColor: "var(--ps-raised)",
+                            color: "var(--ps-text)",
+                          }}
+                        >
+                          <span>{sample.name}</span>
+                          <button
+                            type="button"
+                            title={t("profilesPage.smartTrigger.deleteSampleTitle")}
+                            onClick={() =>
+                              updateCurrentSmartCfg((prev) => ({
+                                ...prev,
+                                visualSamples: prev.visualSamples.filter((s) => s.id !== sample.id),
+                              }))
+                            }
+                            className="text-[var(--ps-text-muted)] hover:text-[var(--ps-negative)]"
+                          >
+                            ×
+                          </button>
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                {/* 3. High-APM Ranked Focus Guard */}
+                <div
+                  className="space-y-2 rounded-lg border p-3"
+                  style={{ borderColor: "var(--ps-hairline)" }}
+                >
+                  <label className="flex cursor-pointer items-center gap-2 text-xs font-medium text-[var(--ps-text)]">
+                    <input
+                      type="checkbox"
+                      checked={currentSmartCfg.apmGuardEnabled}
+                      onChange={(e) =>
+                        updateCurrentSmartCfg((prev) => ({
+                          ...prev,
+                          apmGuardEnabled: e.target.checked,
+                        }))
+                      }
+                    />
+                    <span>{t("profilesPage.smartTrigger.apmTitle")}</span>
+                  </label>
+                  <p className="text-[11px] text-[var(--ps-text-muted)]">
+                    {t("profilesPage.smartTrigger.apmDesc")}
+                  </p>
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    <div className="space-y-1">
+                      <div className="flex justify-between text-[11px] text-[var(--ps-text-secondary)]">
+                        <span>{t("profilesPage.smartTrigger.apmThresholdLabel")}</span>
+                        <span className="font-mono">{currentSmartCfg.apmThreshold} APM</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={30}
+                        max={240}
+                        step={10}
+                        value={currentSmartCfg.apmThreshold}
+                        onChange={(e) =>
+                          updateCurrentSmartCfg((prev) => ({
+                            ...prev,
+                            apmThreshold: Number(e.target.value),
+                          }))
+                        }
+                        className="w-full accent-[var(--ps-accent)]"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <div className="flex justify-between text-[11px] text-[var(--ps-text-secondary)]">
+                        <span>{t("profilesPage.smartTrigger.apmCooldownLabel")}</span>
+                        <span className="font-mono">
+                          {currentSmartCfg.apmCooldownSec} {t("profilesPage.secondsUnit")}
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min={2}
+                        max={20}
+                        step={1}
+                        value={currentSmartCfg.apmCooldownSec}
+                        onChange={(e) =>
+                          updateCurrentSmartCfg((prev) => ({
+                            ...prev,
+                            apmCooldownSec: Number(e.target.value),
+                          }))
+                        }
+                        className="w-full accent-[var(--ps-accent)]"
+                      />
+                    </div>
+                  </div>
+                </div>
+
+                {/* 4. Optional Window Title & Idle Fallbacks */}
+                <div
+                  className="space-y-2.5 rounded-lg border p-3"
+                  style={{ borderColor: "var(--ps-hairline)" }}
+                >
+                  <div className="text-xs font-medium text-[var(--ps-text)]">
+                    {t("profilesPage.smartTrigger.optionalTitle")}
+                  </div>
+                  <div className="space-y-2">
+                    <label className="flex cursor-pointer items-center gap-2 text-xs text-[var(--ps-text-secondary)]">
+                      <input
+                        type="checkbox"
+                        checked={currentSmartCfg.titleEnabled}
+                        onChange={(e) =>
+                          updateCurrentSmartCfg((prev) => ({
+                            ...prev,
+                            titleEnabled: e.target.checked,
+                          }))
+                        }
+                      />
+                      <span>{t("profilesPage.smartTrigger.titleToggle")}</span>
+                    </label>
+                    {currentSmartCfg.titleEnabled && (
+                      <div className="grid grid-cols-1 gap-2 md:grid-cols-2">
+                        <div>
+                          <label className="mb-1 block text-[11px] text-[var(--ps-text-muted)]">
+                            {t("profilesPage.smartTrigger.titleWakeLabel")}
+                          </label>
+                          <input
+                            type="text"
+                            value={currentSmartCfg.titleWakeKeywords.join(", ")}
+                            onChange={(e) =>
+                              updateCurrentSmartCfg((prev) => ({
+                                ...prev,
+                                titleWakeKeywords: parseKeywordList(e.target.value),
+                              }))
+                            }
+                            placeholder={t("profilesPage.smartTrigger.titleWakePlaceholder")}
+                            className="w-full rounded-md border px-2.5 py-1 text-xs"
+                            style={{
+                              borderColor: "var(--ps-hairline-strong)",
+                              backgroundColor: "var(--ps-raised)",
+                              color: "var(--ps-text)",
+                            }}
+                          />
+                        </div>
+                        <div>
+                          <label className="mb-1 block text-[11px] text-[var(--ps-text-muted)]">
+                            {t("profilesPage.smartTrigger.titleHideLabel")}
+                          </label>
+                          <input
+                            type="text"
+                            value={currentSmartCfg.titleHideKeywords.join(", ")}
+                            onChange={(e) =>
+                              updateCurrentSmartCfg((prev) => ({
+                                ...prev,
+                                titleHideKeywords: parseKeywordList(e.target.value),
+                              }))
+                            }
+                            placeholder={t("profilesPage.smartTrigger.titleHidePlaceholder")}
+                            className="w-full rounded-md border px-2.5 py-1 text-xs"
+                            style={{
+                              borderColor: "var(--ps-hairline-strong)",
+                              backgroundColor: "var(--ps-raised)",
+                              color: "var(--ps-text)",
+                            }}
+                          />
+                        </div>
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                    <label className="flex cursor-pointer items-center gap-2 text-xs text-[var(--ps-text-secondary)]">
+                      <input
+                        type="checkbox"
+                        checked={currentSmartCfg.idleEnabled}
+                        onChange={(e) =>
+                          updateCurrentSmartCfg((prev) => ({
+                            ...prev,
+                            idleEnabled: e.target.checked,
+                          }))
+                        }
+                      />
+                      <span>{t("profilesPage.smartTrigger.idleToggle")}</span>
+                    </label>
+                    {currentSmartCfg.idleEnabled && (
+                      <div className="flex items-center gap-2 text-[11px] text-[var(--ps-text-secondary)]">
+                        <span>{t("profilesPage.smartTrigger.idleSecondsLabel")}</span>
+                        <input
+                          type="number"
+                          min={2}
+                          max={60}
+                          value={currentSmartCfg.idleSeconds}
+                          onChange={(e) =>
+                            updateCurrentSmartCfg((prev) => ({
+                              ...prev,
+                              idleSeconds: Math.max(1, Number(e.target.value) || 4),
+                            }))
+                          }
+                          className="w-16 rounded-md border px-2 py-0.5 font-mono text-xs"
+                          style={{
+                            borderColor: "var(--ps-hairline-strong)",
+                            backgroundColor: "var(--ps-raised)",
+                            color: "var(--ps-text)",
+                          }}
+                        />
+                        <span>{t("profilesPage.secondsUnit")}</span>
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                <div className="flex justify-end">
+                  <button
+                    type="button"
+                    onClick={() => void handleSaveSmartTriggerOnly()}
+                    className="rounded-lg border px-3 py-1.5 text-xs font-medium transition hover:opacity-90"
+                    style={{
+                      borderColor: "var(--ps-accent)",
+                      backgroundColor: "var(--ps-accent-soft)",
+                      color: "var(--ps-accent)",
+                    }}
+                  >
+                    {t("profilesPage.smartTrigger.saveBtn")}
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+
           <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-zinc-800 pt-3">
             <div className="flex items-center gap-2">
               {draft.isBuiltin ? (
@@ -1912,7 +2982,7 @@ export function ProfilesPage({
                   className="flex items-center gap-1.5 rounded-lg border border-zinc-800 px-3 py-1.5 text-xs text-zinc-400 hover:border-zinc-700 hover:text-zinc-200"
                 >
                   <RotateCcw className="h-3.5 w-3.5" />
-                  <span>{isZh ? "恢复默认" : "Reset Default"}</span>
+                  <span>{t("profilesPage.resetDefault")}</span>
                 </button>
               ) : (
                 <button
@@ -1920,7 +2990,7 @@ export function ProfilesPage({
                   className="flex items-center gap-1.5 rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-1.5 text-xs text-rose-300 hover:bg-rose-500/20"
                 >
                   <Trash2 className="h-3.5 w-3.5" />
-                  <span>{isZh ? "删除预设" : "Delete"}</span>
+                  <span>{t("profilesPage.deleteProfile")}</span>
                 </button>
               )}
             </div>
@@ -1932,16 +3002,16 @@ export function ProfilesPage({
                   const next = await setOverlayProfile(draft.id, draft.opacity);
                   onOverlayStateChange(next);
                 }}
-                className="rounded-lg border border-indigo-500/50 bg-indigo-500/15 px-3 py-1.5 text-xs font-medium text-indigo-200 hover:bg-indigo-500/25"
+                className="rounded-lg border border-[var(--ps-accent)] bg-[var(--ps-accent-soft)] px-3 py-1.5 text-xs font-medium text-[var(--ps-accent)] hover:opacity-90"
               >
-                {isZh ? "保存并立即启用此预设" : "Save & Activate"}
+                {t("profilesPage.saveAndActivate")}
               </button>
               <button
                 onClick={() => void handleSave()}
-                className="flex items-center gap-1.5 rounded-lg bg-indigo-500 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-indigo-400"
+                className="ps-btn-primary flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-medium"
               >
                 <Save className="h-3.5 w-3.5" />
-                <span>{isZh ? "保存修改" : "Save"}</span>
+                <span>{t("profilesPage.saveChanges")}</span>
               </button>
             </div>
           </div>

@@ -42,6 +42,7 @@ pub fn bind_profile_hotkeys(
             (hotkeys.peek_source.clone(), "peekSource"),
             (hotkeys.flag_review.clone(), "flagReview"),
             (hotkeys.replay_voice.clone(), "replayVoice"),
+            (hotkeys.undo.clone(), "undoReview"),
             (hotkeys.toggle_lock.clone(), "toggleLock"),
             (hotkeys.panic.clone(), "panic"),
         ]

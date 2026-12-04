@@ -5,11 +5,158 @@ use serde::Serialize;
 use std::fs::{self, File};
 use std::io::{Cursor, Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use tauri::{AppHandle, Manager, State};
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
 use super::{emit_data_changed, init_schema, DbState};
+
+static BACKUP_TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+struct TempFileGuard(PathBuf);
+
+impl Drop for TempFileGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
+fn is_secret_key(key: &str) -> bool {
+    let lower = key.to_ascii_lowercase();
+    lower.contains("api_key")
+        || lower.contains("apikey")
+        || lower.contains("token")
+        || lower.contains("secret")
+        || lower.contains("password")
+}
+
+fn scrub_json_value(val: &mut serde_json::Value) -> bool {
+    match val {
+        serde_json::Value::Object(map) => {
+            let mut changed = false;
+            for (k, v) in map.iter_mut() {
+                if is_secret_key(k) {
+                    match v {
+                        serde_json::Value::String(s) => {
+                            if !s.is_empty() {
+                                *s = String::new();
+                                changed = true;
+                            }
+                        }
+                        serde_json::Value::Object(_) | serde_json::Value::Array(_) => {
+                            changed |= scrub_json_value(v);
+                        }
+                        _ => {}
+                    }
+                } else {
+                    changed |= scrub_json_value(v);
+                }
+            }
+            changed
+        }
+        serde_json::Value::Array(arr) => {
+            let mut changed = false;
+            for item in arr.iter_mut() {
+                changed |= scrub_json_value(item);
+            }
+            changed
+        }
+        serde_json::Value::String(s) => {
+            if s.starts_with("dpapi:") {
+                *s = String::new();
+                true
+            } else {
+                false
+            }
+        }
+        _ => false,
+    }
+}
+
+fn scrub_snapshot_secrets(snap_path: &Path) -> Result<(), String> {
+    let conn =
+        Connection::open(snap_path).map_err(|e| format!("Open snapshot for scrubbing failed: {e}"))?;
+    let rows: Vec<(String, String)> = {
+        let mut stmt = conn
+            .prepare("SELECT key, value_json FROM app_settings")
+            .map_err(|e| format!("Query app_settings in snapshot failed: {e}"))?;
+        let mapped = stmt
+            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+            .map_err(|e| format!("Read app_settings in snapshot failed: {e}"))?;
+        mapped.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())?
+    };
+
+    for (key, value_json) in rows {
+        if is_secret_key(&key) || value_json.starts_with("dpapi:") {
+            conn.execute(
+                "UPDATE app_settings SET value_json = '' WHERE key = ?1",
+                params![&key],
+            )
+            .map_err(|e| format!("Scrub app_settings key '{key}' failed: {e}"))?;
+        } else if let Ok(mut parsed) = serde_json::from_str::<serde_json::Value>(&value_json) {
+            if scrub_json_value(&mut parsed) {
+                let scrubbed_json =
+                    serde_json::to_string(&parsed).map_err(|e| format!("Serialize scrubbed '{key}' failed: {e}"))?;
+                conn.execute(
+                    "UPDATE app_settings SET value_json = ?1 WHERE key = ?2",
+                    params![&scrubbed_json, &key],
+                )
+                .map_err(|e| format!("Update scrubbed '{key}' failed: {e}"))?;
+            }
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn export_backup_zip_bytes_with<F>(
+    vacuum_fn: F,
+    pages_dir: Option<&Path>,
+) -> Result<Vec<u8>, String>
+where
+    F: FnOnce(&Path) -> Result<(), String>,
+{
+    let ts = Utc::now().timestamp_nanos_opt().unwrap_or_default();
+    let seq = BACKUP_TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let snap_path = std::env::temp_dir().join(format!(
+        "playscholar_snap_{}_{ts:x}_{seq}.db",
+        std::process::id()
+    ));
+    let guard = TempFileGuard(snap_path);
+
+    vacuum_fn(&guard.0)?;
+    scrub_snapshot_secrets(&guard.0)?;
+
+    let db_bytes = fs::read(&guard.0).map_err(|e| format!("Read snapshot failed: {e}"))?;
+    drop(guard);
+
+    let cursor = Cursor::new(Vec::new());
+    let mut zip = ZipWriter::new(cursor);
+    let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+
+    zip.start_file("playscholar.db", options)
+        .map_err(|e| e.to_string())?;
+    zip.write_all(&db_bytes).map_err(|e| e.to_string())?;
+
+    if let Some(dir) = pages_dir {
+        add_dir_to_zip(&mut zip, dir, "pages", options)?;
+    }
+
+    let finished = zip.finish().map_err(|e| e.to_string())?;
+    Ok(finished.into_inner())
+}
+
+#[cfg(test)]
+pub(crate) fn export_backup_archive_with<F>(
+    vacuum_fn: F,
+    pages_dir: Option<&Path>,
+) -> Result<String, String>
+where
+    F: FnOnce(&Path) -> Result<(), String>,
+{
+    let bytes = export_backup_zip_bytes_with(vacuum_fn, pages_dir)?;
+    Ok(BASE64.encode(bytes))
+}
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -221,6 +368,28 @@ fn add_dir_to_zip(
     Ok(())
 }
 
+pub(crate) fn export_backup_zip_bytes(
+    app: &AppHandle,
+    db: &DbState,
+) -> Result<Vec<u8>, String> {
+    let app_dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| format!("Failed to locate app data dir: {e}"))?;
+    let pages_dir = app_dir.join("pages");
+
+    export_backup_zip_bytes_with(
+        |snap_path| {
+            let snap_sql = snap_path.to_string_lossy().replace('\'', "''");
+            let conn = db.0.lock().unwrap_or_else(|e| e.into_inner());
+            conn.execute(&format!("VACUUM INTO '{snap_sql}'"), [])
+                .map_err(|e| format!("SQLite snapshot failed: {e}"))?;
+            Ok(())
+        },
+        Some(&pages_dir),
+    )
+}
+
 /// Creates a WAL-consistent full offline backup archive (`.playscholar.zip`) containing
 /// `playscholar.db` (via `VACUUM INTO`) and cached courseware slide images (`pages/**`),
 /// returned as base64 so the frontend can trigger a standard Save/Download.
@@ -229,53 +398,15 @@ pub fn export_full_backup_base64(
     app: AppHandle,
     db: State<'_, DbState>,
 ) -> Result<String, String> {
-    let app_dir = app
-        .path()
-        .app_data_dir()
-        .map_err(|e| format!("Failed to locate app data dir: {e}"))?;
-    let ts = Utc::now().timestamp_nanos_opt().unwrap_or_default();
-    let snap_path = std::env::temp_dir().join(format!("playscholar_snap_{ts:x}.db"));
-    let snap_sql = snap_path.to_string_lossy().replace('\'', "''");
-
-    {
-        let conn = db.0.lock().unwrap_or_else(|e| e.into_inner());
-        conn.execute(&format!("VACUUM INTO '{snap_sql}'"), [])
-            .map_err(|e| format!("SQLite snapshot failed: {e}"))?;
-    }
-
-    let db_bytes = fs::read(&snap_path).map_err(|e| format!("Read snapshot failed: {e}"))?;
-    let _ = fs::remove_file(&snap_path);
-
-    let cursor = Cursor::new(Vec::new());
-    let mut zip = ZipWriter::new(cursor);
-    let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
-
-    zip.start_file("playscholar.db", options)
-        .map_err(|e| e.to_string())?;
-    zip.write_all(&db_bytes).map_err(|e| e.to_string())?;
-
-    let pages_dir = app_dir.join("pages");
-    add_dir_to_zip(&mut zip, &pages_dir, "pages", options)?;
-
-    let finished = zip.finish().map_err(|e| e.to_string())?;
-    Ok(BASE64.encode(finished.into_inner()))
+    let bytes = export_backup_zip_bytes(&app, &db)?;
+    Ok(BASE64.encode(bytes))
 }
 
-/// Restores a full `.playscholar.zip` backup into app_data_dir and reloads the SQLite connection.
-#[tauri::command]
-pub fn import_full_backup_base64(
-    app: AppHandle,
-    db: State<'_, DbState>,
-    zip_base64: String,
+pub(crate) fn restore_backup_zip_bytes(
+    app: &AppHandle,
+    db: &DbState,
+    bytes: &[u8],
 ) -> Result<usize, String> {
-    let clean = zip_base64
-        .split_once(',')
-        .map(|(_, rest)| rest)
-        .unwrap_or(zip_base64.as_str());
-    let bytes = BASE64
-        .decode(clean.trim())
-        .map_err(|e| format!("Invalid backup base64: {e}"))?;
-
     let mut archive =
         ZipArchive::new(Cursor::new(bytes)).map_err(|e| format!("Invalid backup zip: {e}"))?;
 
@@ -335,8 +466,25 @@ pub fn import_full_backup_base64(
         *conn_guard = new_conn;
     }
 
-    emit_data_changed(&app);
+    emit_data_changed(app);
     Ok(restored_files)
+}
+
+/// Restores a full `.playscholar.zip` backup into app_data_dir and reloads the SQLite connection.
+#[tauri::command]
+pub fn import_full_backup_base64(
+    app: AppHandle,
+    db: State<'_, DbState>,
+    zip_base64: String,
+) -> Result<usize, String> {
+    let clean = zip_base64
+        .split_once(',')
+        .map(|(_, rest)| rest)
+        .unwrap_or(zip_base64.as_str());
+    let bytes = BASE64
+        .decode(clean.trim())
+        .map_err(|e| format!("Invalid backup base64: {e}"))?;
+    restore_backup_zip_bytes(&app, &db, &bytes)
 }
 
 #[cfg(test)]
@@ -372,5 +520,172 @@ mod tests {
         assert_eq!(notes[0].2, "Layer 4");
         assert!(notes[1].0.contains("{{c1::O(n log n)}}"));
         assert_eq!(notes[1].2, "Master Theorem");
+    }
+
+    #[test]
+    fn export_backup_scrubs_secrets_and_preserves_cards_and_decks() {
+        use crate::db::documents::AiSettings;
+
+        let conn = Connection::open_in_memory().unwrap();
+        init_schema(&conn).unwrap();
+
+        let now = Utc::now().to_rfc3339();
+        conn.execute(
+            "INSERT INTO decks (id, name, description, exam_date, crunch_mode, created_at)
+             VALUES ('deck_sec', 'Security Test Deck', 'desc', NULL, 0, ?1)",
+            params![&now],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO cards (
+                id, knowledge_point_id, deck_id, card_type, page_number, source_title,
+                question, cloze_answer, options_json, correct_option_index,
+                explanation, speech_question, speech_answer, due_at, created_at
+             ) VALUES (
+                'card_sec_1', 'kp_1', 'deck_sec', 'cloze', 1, 'Slide 1',
+                'What is {{c1::TLS}}?', 'TLS', NULL, NULL,
+                'Transport Layer Security', '', '', ?1, ?1
+             )",
+            params![&now],
+        )
+        .unwrap();
+
+        let ai_json = serde_json::json!({
+            "providerPreset": "custom",
+            "textBaseUrl": "http://127.0.0.1:11434/v1",
+            "textApiKey": "dpapi:AQAAANCMnd8BFdERjHoAwE_secret1",
+            "textModel": "qwen2.5",
+            "textReasoningEffort": "default",
+            "visionSameAsText": false,
+            "visionBaseUrl": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+            "visionApiKey": "sk-plaintext-vision-key",
+            "visionModel": "qwen-vl-plus",
+            "chunkSize": 15,
+            "externalParserUrl": "http://localhost:5001",
+            "externalParserApiKey": "dpapi:AQAAANCMnd8_parser",
+            "activeProfileId": "p1",
+            "savedProfiles": [
+                {
+                    "id": "p1",
+                    "name": "Local Ollama",
+                    "textBaseUrl": "http://127.0.0.1:11434/v1",
+                    "textApiKey": "dpapi:AQAAANCMnd8_prof_text",
+                    "textModel": "qwen2.5",
+                    "textReasoningEffort": "default",
+                    "visionSameAsText": false,
+                    "visionBaseUrl": "https://api.openai.com/v1",
+                    "visionApiKey": "sk-prof-vision",
+                    "visionModel": "gpt-4o"
+                }
+            ]
+        })
+        .to_string();
+
+        conn.execute(
+            "INSERT OR REPLACE INTO app_settings (key, value_json) VALUES ('ai_settings', ?1)",
+            params![&ai_json],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT OR REPLACE INTO app_settings (key, value_json) VALUES ('custom_api_token', 'tok-123')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT OR REPLACE INTO app_settings (key, value_json) VALUES ('raw_dpapi_entry', 'dpapi:deadbeef')",
+            [],
+        )
+        .unwrap();
+
+        let b64 = export_backup_archive_with(
+            |snap_path| {
+                let snap_sql = snap_path.to_string_lossy().replace('\'', "''");
+                conn.execute(&format!("VACUUM INTO '{snap_sql}'"), [])
+                    .map_err(|e| e.to_string())?;
+                Ok(())
+            },
+            None,
+        )
+        .unwrap();
+
+        // Ensure original in-memory DB was NOT scrubbed
+        let orig_ai: String = conn
+            .query_row(
+                "SELECT value_json FROM app_settings WHERE key = 'ai_settings'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(orig_ai.contains("dpapi:AQAAANCMnd8BFdERjHoAwE_secret1"));
+
+        // Unzip exported backup and open restored DB
+        let zip_bytes = BASE64.decode(b64).unwrap();
+        let mut archive = ZipArchive::new(Cursor::new(zip_bytes)).unwrap();
+        let mut restored_bytes = Vec::new();
+        archive
+            .by_name("playscholar.db")
+            .unwrap()
+            .read_to_end(&mut restored_bytes)
+            .unwrap();
+
+        let restored_path = std::env::temp_dir().join(format!(
+            "playscholar_restore_test_{}.db",
+            Utc::now().timestamp_nanos_opt().unwrap_or_default()
+        ));
+        let _restore_guard = TempFileGuard(restored_path.clone());
+        fs::write(&restored_path, &restored_bytes).unwrap();
+
+        let restored_conn = Connection::open(&restored_path).unwrap();
+        init_schema(&restored_conn).unwrap();
+
+        let deck_name: String = restored_conn
+            .query_row("SELECT name FROM decks WHERE id = 'deck_sec'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(deck_name, "Security Test Deck");
+
+        let card_q: String = restored_conn
+            .query_row(
+                "SELECT question FROM cards WHERE id = 'card_sec_1'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(card_q, "What is {{c1::TLS}}?");
+
+        let scrubbed_ai_raw: String = restored_conn
+            .query_row(
+                "SELECT value_json FROM app_settings WHERE key = 'ai_settings'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let scrubbed_ai: AiSettings = serde_json::from_str(&scrubbed_ai_raw).unwrap();
+        assert_eq!(scrubbed_ai.text_base_url, "http://127.0.0.1:11434/v1");
+        assert_eq!(scrubbed_ai.external_parser_url, "http://localhost:5001");
+        assert_eq!(scrubbed_ai.text_api_key, "");
+        assert_eq!(scrubbed_ai.vision_api_key, "");
+        assert_eq!(scrubbed_ai.external_parser_api_key, "");
+        assert_eq!(scrubbed_ai.saved_profiles.len(), 1);
+        assert_eq!(scrubbed_ai.saved_profiles[0].text_api_key, "");
+        assert_eq!(scrubbed_ai.saved_profiles[0].vision_api_key, "");
+        assert_eq!(scrubbed_ai.saved_profiles[0].name, "Local Ollama");
+
+        let scrubbed_token: String = restored_conn
+            .query_row(
+                "SELECT value_json FROM app_settings WHERE key = 'custom_api_token'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(scrubbed_token, "");
+
+        let scrubbed_dpapi: String = restored_conn
+            .query_row(
+                "SELECT value_json FROM app_settings WHERE key = 'raw_dpapi_entry'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(scrubbed_dpapi, "");
     }
 }

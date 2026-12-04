@@ -1,19 +1,164 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { BookOpen, CheckCheck, CheckCircle2, Flag, Pencil, Save, X } from "lucide-react";
+import {
+  ArrowRight,
+  BookOpen,
+  CheckCheck,
+  CheckCircle2,
+  Eye,
+  Loader2,
+  Pencil,
+  Play,
+  RotateCcw,
+  Save,
+  Sparkles,
+  X,
+} from "lucide-react";
+import {
+  appendDiagnosisToExplanation,
+  diagnoseMisconception,
+  type DiagnosisLabels,
+  type MisconceptionDiagnosis,
+} from "../../shared/ai/misconceptionDiagnosis";
 import { RichText } from "../../shared/components/RichText";
 import { toggleCardFlag, upsertCard } from "../../shared/ipc/db";
 import { getPageImageDataUrl } from "../../shared/ipc/documents";
-import type { CardRecord } from "../../shared/types";
+import type { CardRecord, UpsertCardInput } from "../../shared/types";
+import { createOptionOrder } from "../../shared/utils/mcq";
 
 interface PostMatchPageProps {
   flaggedCards: CardRecord[];
   onRefresh: () => Promise<void>;
 }
 
+function buildUpsertCardInput(
+  card: CardRecord,
+  overrides: Partial<UpsertCardInput> = {},
+): UpsertCardInput {
+  return {
+    id: card.id,
+    deckId: card.deckId,
+    knowledgePointId: card.knowledgePointId,
+    documentId: card.documentId,
+    cardType: card.cardType,
+    pageNumber: card.pageNumber,
+    sourceTitle: card.sourceTitle,
+    question: card.question,
+    clozeAnswer: card.clozeAnswer,
+    options: card.options,
+    correctOptionIndex: card.correctOptionIndex,
+    explanation: card.explanation,
+    speechQuestion: card.speechQuestion,
+    speechAnswer: card.speechAnswer,
+    importance: card.importance,
+    ...overrides,
+  };
+}
+
+function resolveDiagnosisLanguage(language: string): "zh" | "en" {
+  return language.toLowerCase().startsWith("zh") ? "zh" : "en";
+}
+
+function getDefaultDistractorIndex(card: CardRecord): number | null {
+  if (card.cardType !== "mcq" || !card.options || card.options.length === 0) {
+    return null;
+  }
+  const idx = card.options.findIndex((_, i) => i !== card.correctOptionIndex);
+  return idx >= 0 ? idx : null;
+}
+
+interface DiagnosisCalloutProps {
+  diagnosis: MisconceptionDiagnosis;
+  alreadyAppended: boolean;
+  appending: boolean;
+  onAppend: () => void;
+  labels: {
+    heading: string;
+    confusion: string;
+    whyWrong: string;
+    mnemonic: string;
+    appendBtn: string;
+    appendingBtn: string;
+    appendedBtn: string;
+  };
+}
+
+function DiagnosisCallout({
+  diagnosis,
+  alreadyAppended,
+  appending,
+  onAppend,
+  labels,
+}: DiagnosisCalloutProps) {
+  return (
+    <div
+      onClick={(e) => e.stopPropagation()}
+      className="mt-3 space-y-2 rounded-xl border border-[var(--ps-accent)]/40 bg-[var(--ps-accent-soft)] p-3 text-xs"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="flex items-center gap-1.5 font-medium text-[var(--ps-accent)]">
+          <Sparkles className="h-3.5 w-3.5" />
+          <span>{labels.heading}</span>
+        </span>
+        <button
+          type="button"
+          disabled={alreadyAppended || appending}
+          onClick={onAppend}
+          className={`flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-medium focus-visible:outline-none ${
+            alreadyAppended
+              ? "border border-[var(--ps-positive)]/40 bg-[var(--ps-positive-soft)] text-[var(--ps-positive)]"
+              : "ps-btn-secondary disabled:opacity-50"
+          }`}
+        >
+          {appending ? (
+            <Loader2 className="h-3 w-3 animate-spin" />
+          ) : alreadyAppended ? (
+            <CheckCircle2 className="h-3 w-3" />
+          ) : (
+            <Save className="h-3 w-3" />
+          )}
+          <span>
+            {alreadyAppended
+              ? labels.appendedBtn
+              : appending
+                ? labels.appendingBtn
+                : labels.appendBtn}
+          </span>
+        </button>
+      </div>
+
+      <div className="space-y-1.5 leading-relaxed text-[var(--ps-text)]">
+        {diagnosis.confusionPoint && (
+          <div>
+            <span className="mr-1.5 font-semibold text-[var(--ps-warning)]">
+              {labels.confusion}:
+            </span>
+            <RichText text={diagnosis.confusionPoint} revealCloze />
+          </div>
+        )}
+        {diagnosis.whyWrong && (
+          <div>
+            <span className="mr-1.5 font-semibold text-[var(--ps-negative)]">
+              {labels.whyWrong}:
+            </span>
+            <RichText text={diagnosis.whyWrong} revealCloze />
+          </div>
+        )}
+        {diagnosis.mnemonic && (
+          <div>
+            <span className="mr-1.5 font-semibold text-[var(--ps-positive)]">
+              {labels.mnemonic}:
+            </span>
+            <RichText text={diagnosis.mnemonic} revealCloze />
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
 export function PostMatchPage({ flaggedCards, onRefresh }: PostMatchPageProps) {
   const { t, i18n } = useTranslation();
-  const isZh = i18n.language === "zh-CN";
   const [selectedId, setSelectedId] = useState<string | null>(flaggedCards[0]?.id ?? null);
   const [slideImg, setSlideImg] = useState<string | null>(null);
   const [sourceFilter, setSourceFilter] = useState<string>("all");
@@ -22,6 +167,25 @@ export function PostMatchPage({ flaggedCards, onRefresh }: PostMatchPageProps) {
   const [editQuestion, setEditQuestion] = useState("");
   const [editExplanation, setEditExplanation] = useState("");
   const [savingEdit, setSavingEdit] = useState(false);
+
+  // AI misconception micro-diagnosis state
+  const [confusedOptionByCard, setConfusedOptionByCard] = useState<Record<string, number>>({});
+  const [diagnosisByCard, setDiagnosisByCard] = useState<Record<string, MisconceptionDiagnosis>>({});
+  const [diagnosingCardId, setDiagnosingCardId] = useState<string | null>(null);
+  const [diagnosisErrorByCard, setDiagnosisErrorByCard] = useState<Record<string, string>>({});
+  const [appendingCardId, setAppendingCardId] = useState<string | null>(null);
+  const [appendedCardIds, setAppendedCardIds] = useState<Record<string, boolean>>({});
+
+  // Closed-loop drill state
+  const [drillActive, setDrillActive] = useState(false);
+  const [drillQueue, setDrillQueue] = useState<CardRecord[]>([]);
+  const [drillTotal, setDrillTotal] = useState(0);
+  const [clearedCount, setClearedCount] = useState(0);
+  const [drillTurnKey, setDrillTurnKey] = useState(0);
+  const [drillSelectedOriginalIdx, setDrillSelectedOriginalIdx] = useState<number | null>(null);
+  const [drillClozeRevealed, setDrillClozeRevealed] = useState(false);
+  const [drillSubmitting, setDrillSubmitting] = useState(false);
+  const [drillSlideImg, setDrillSlideImg] = useState<string | null>(null);
 
   const uniqueSources = useMemo(
     () => Array.from(new Set(flaggedCards.map((c) => c.sourceTitle).filter(Boolean))),
@@ -39,6 +203,17 @@ export function PostMatchPage({ flaggedCards, onRefresh }: PostMatchPageProps) {
   const selectedCard =
     visibleCards.find((c) => c.id === selectedId) ?? visibleCards[0] ?? null;
 
+  const drillCurrentCard = drillActive ? (drillQueue[0] ?? null) : null;
+
+  const drillOptionOrder = useMemo(() => {
+    if (!drillCurrentCard || drillCurrentCard.cardType !== "mcq" || !drillCurrentCard.options) {
+      return [];
+    }
+    return createOptionOrder(drillCurrentCard.options.length);
+    // drillTurnKey intentionally triggers a fresh shuffle when a card returns to the front.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [drillCurrentCard?.id, drillCurrentCard?.options?.length, drillTurnKey]);
+
   useEffect(() => {
     if (!selectedCard?.documentId) {
       setSlideImg(null);
@@ -52,6 +227,45 @@ export function PostMatchPage({ flaggedCards, onRefresh }: PostMatchPageProps) {
       cancelled = true;
     };
   }, [selectedCard?.documentId, selectedCard?.pageNumber]);
+
+  useEffect(() => {
+    if (!drillActive || !drillCurrentCard?.documentId) {
+      setDrillSlideImg(null);
+      return;
+    }
+    let cancelled = false;
+    void getPageImageDataUrl(drillCurrentCard.documentId, drillCurrentCard.pageNumber).then(
+      (url) => {
+        if (!cancelled) setDrillSlideImg(url);
+      },
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [drillActive, drillCurrentCard?.documentId, drillCurrentCard?.pageNumber]);
+
+  const diagnosisLabels: DiagnosisLabels = useMemo(
+    () => ({
+      heading: t("postMatchPage.diagnosisHeading"),
+      confusion: t("postMatchPage.diagnosisConfusion"),
+      whyWrong: t("postMatchPage.diagnosisWhyWrong"),
+      mnemonic: t("postMatchPage.diagnosisMnemonic"),
+    }),
+    [t],
+  );
+
+  const diagnosisCalloutLabels = useMemo(
+    () => ({
+      heading: diagnosisLabels.heading,
+      confusion: diagnosisLabels.confusion,
+      whyWrong: diagnosisLabels.whyWrong,
+      mnemonic: diagnosisLabels.mnemonic,
+      appendBtn: t("postMatchPage.appendToExplanation"),
+      appendingBtn: t("postMatchPage.appendingExplanation"),
+      appendedBtn: t("postMatchPage.appendedToExplanation"),
+    }),
+    [diagnosisLabels, t],
+  );
 
   const handleClearAll = async () => {
     if (visibleCards.length === 0) return;
@@ -76,23 +290,12 @@ export function PostMatchPage({ flaggedCards, onRefresh }: PostMatchPageProps) {
     if (!editQuestion.trim()) return;
     setSavingEdit(true);
     try {
-      await upsertCard({
-        id: card.id,
-        deckId: card.deckId,
-        knowledgePointId: card.knowledgePointId,
-        documentId: card.documentId,
-        cardType: card.cardType,
-        pageNumber: card.pageNumber,
-        sourceTitle: card.sourceTitle,
-        question: editQuestion.trim(),
-        clozeAnswer: card.clozeAnswer,
-        options: card.options,
-        correctOptionIndex: card.correctOptionIndex,
-        explanation: editExplanation.trim(),
-        speechQuestion: card.speechQuestion,
-        speechAnswer: card.speechAnswer,
-        importance: card.importance,
-      });
+      await upsertCard(
+        buildUpsertCardInput(card, {
+          question: editQuestion.trim(),
+          explanation: editExplanation.trim(),
+        }),
+      );
       setEditingCardId(null);
       await onRefresh();
     } finally {
@@ -100,27 +303,252 @@ export function PostMatchPage({ flaggedCards, onRefresh }: PostMatchPageProps) {
     }
   };
 
+  const handleDiagnoseCard = async (
+    card: CardRecord,
+    explicitOptionIndex?: number | null,
+  ) => {
+    const resolvedOptionIndex =
+      card.cardType === "mcq"
+        ? explicitOptionIndex !== undefined
+          ? explicitOptionIndex
+          : (confusedOptionByCard[card.id] ?? getDefaultDistractorIndex(card))
+        : null;
+
+    setDiagnosingCardId(card.id);
+    setDiagnosisErrorByCard((prev) => {
+      const next = { ...prev };
+      delete next[card.id];
+      return next;
+    });
+
+    try {
+      const diagnosis = await diagnoseMisconception({
+        card,
+        chosenOptionIndex: resolvedOptionIndex,
+        language: resolveDiagnosisLanguage(i18n.language),
+      });
+      setDiagnosisByCard((prev) => ({ ...prev, [card.id]: diagnosis }));
+      setAppendedCardIds((prev) => ({ ...prev, [card.id]: false }));
+    } catch (err) {
+      const msg =
+        err instanceof Error && err.message === "AI_NOT_CONFIGURED"
+          ? t("postMatchPage.aiNotConfigured")
+          : t("postMatchPage.aiDiagnosisFailed", {
+              error: err instanceof Error ? err.message : String(err),
+            });
+      setDiagnosisErrorByCard((prev) => ({ ...prev, [card.id]: msg }));
+    } finally {
+      setDiagnosingCardId((cur) => (cur === card.id ? null : cur));
+    }
+  };
+
+  const isDiagnosisAlreadyAppended = (card: CardRecord, diagnosis: MisconceptionDiagnosis) => {
+    if (appendedCardIds[card.id]) return true;
+    const cp = diagnosis.confusionPoint.trim();
+    return Boolean(cp && card.explanation.includes(cp));
+  };
+
+  const handleAppendDiagnosis = async (
+    card: CardRecord,
+    diagnosis: MisconceptionDiagnosis,
+  ) => {
+    setAppendingCardId(card.id);
+    try {
+      const updatedExplanation = appendDiagnosisToExplanation(
+        card.explanation,
+        diagnosis,
+        diagnosisLabels,
+      );
+      if (updatedExplanation !== card.explanation) {
+        await upsertCard(
+          buildUpsertCardInput(card, {
+            explanation: updatedExplanation,
+          }),
+        );
+        if (drillActive) {
+          setDrillQueue((prev) =>
+            prev.map((item) =>
+              item.id === card.id ? { ...item, explanation: updatedExplanation } : item,
+            ),
+          );
+        }
+        await onRefresh();
+      }
+      setAppendedCardIds((prev) => ({ ...prev, [card.id]: true }));
+    } finally {
+      setAppendingCardId((cur) => (cur === card.id ? null : cur));
+    }
+  };
+
+  const handleStartDrill = () => {
+    if (visibleCards.length === 0) return;
+    setEditingCardId(null);
+    setDrillQueue([...visibleCards]);
+    setDrillTotal(visibleCards.length);
+    setClearedCount(0);
+    setDrillTurnKey((k) => k + 1);
+    setDrillSelectedOriginalIdx(null);
+    setDrillClozeRevealed(false);
+    setDrillSubmitting(false);
+    setDrillActive(true);
+  };
+
+  const handleExitDrill = () => {
+    const hadClears = clearedCount > 0;
+    setDrillActive(false);
+    setDrillQueue([]);
+    setDrillSelectedOriginalIdx(null);
+    setDrillClozeRevealed(false);
+    if (hadClears) {
+      void onRefresh();
+    }
+  };
+
+  const handleAdvanceClearedCard = useCallback(() => {
+    setDrillQueue((prev) => {
+      const next = prev.slice(1);
+      if (next.length === 0) {
+        void onRefresh();
+      }
+      return next;
+    });
+    setDrillSelectedOriginalIdx(null);
+    setDrillClozeRevealed(false);
+    setDrillTurnKey((k) => k + 1);
+  }, [onRefresh]);
+
+  const handleRequeueCurrentCard = useCallback(() => {
+    setDrillQueue((prev) => {
+      if (prev.length === 0) return prev;
+      const [head, ...rest] = prev;
+      return [...rest, head];
+    });
+    setDrillSelectedOriginalIdx(null);
+    setDrillClozeRevealed(false);
+    setDrillTurnKey((k) => k + 1);
+  }, []);
+
+  const handleSelectDrillMcqOption = useCallback(
+    async (displayIndex: number) => {
+      if (
+        !drillActive ||
+        !drillCurrentCard ||
+        drillCurrentCard.cardType !== "mcq" ||
+        drillSelectedOriginalIdx !== null ||
+        drillSubmitting
+      ) {
+        return;
+      }
+      const originalIdx = drillOptionOrder[displayIndex];
+      if (originalIdx === undefined) return;
+
+      setDrillSelectedOriginalIdx(originalIdx);
+      if (originalIdx === drillCurrentCard.correctOptionIndex) {
+        setDrillSubmitting(true);
+        try {
+          await toggleCardFlag(drillCurrentCard.id, false);
+          setClearedCount((c) => c + 1);
+        } finally {
+          setDrillSubmitting(false);
+        }
+      }
+    },
+    [drillActive, drillCurrentCard, drillOptionOrder, drillSelectedOriginalIdx, drillSubmitting],
+  );
+
+  const handleMasteredClozeCard = useCallback(async () => {
+    if (!drillCurrentCard || drillSubmitting) return;
+    setDrillSubmitting(true);
+    try {
+      await toggleCardFlag(drillCurrentCard.id, false);
+      setClearedCount((c) => c + 1);
+      handleAdvanceClearedCard();
+    } finally {
+      setDrillSubmitting(false);
+    }
+  }, [drillCurrentCard, drillSubmitting, handleAdvanceClearedCard]);
+
+  useEffect(() => {
+    if (!drillActive || !drillCurrentCard) return;
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.tagName === "SELECT" ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+
+      if (drillCurrentCard.cardType === "mcq") {
+        if (drillSelectedOriginalIdx === null && !drillSubmitting) {
+          if (e.key >= "1" && e.key <= "4") {
+            const pos = Number(e.key) - 1;
+            if (pos < drillOptionOrder.length) {
+              e.preventDefault();
+              void handleSelectDrillMcqOption(pos);
+            }
+          }
+        } else if (e.key === "Enter" && !drillSubmitting) {
+          e.preventDefault();
+          if (drillSelectedOriginalIdx === drillCurrentCard.correctOptionIndex) {
+            handleAdvanceClearedCard();
+          } else {
+            handleRequeueCurrentCard();
+          }
+        }
+      } else if (!drillClozeRevealed && (e.code === "Space" || e.key === " ")) {
+        e.preventDefault();
+        setDrillClozeRevealed(true);
+      }
+    };
+
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [
+    drillActive,
+    drillCurrentCard,
+    drillSelectedOriginalIdx,
+    drillSubmitting,
+    drillOptionOrder.length,
+    drillClozeRevealed,
+    handleSelectDrillMcqOption,
+    handleAdvanceClearedCard,
+    handleRequeueCurrentCard,
+  ]);
+
+  const drillMcqAnswered =
+    drillCurrentCard?.cardType === "mcq" && drillSelectedOriginalIdx !== null;
+  const drillMcqIsCorrect =
+    drillMcqAnswered && drillSelectedOriginalIdx === drillCurrentCard?.correctOptionIndex;
+  const drillSlideUnlocked =
+    drillCurrentCard?.cardType === "mcq" ? drillMcqAnswered : drillClozeRevealed;
+  const drillProgressPct =
+    drillTotal > 0 ? Math.min(100, Math.round((clearedCount / drillTotal) * 100)) : 0;
+
   return (
     <div className="space-y-6">
       <header className="flex flex-wrap items-center justify-between gap-3">
         <div className="space-y-1">
-          <div className="flex items-center gap-2">
-            <Flag className="h-5 w-5 text-amber-400" />
-            <h1 className="text-xl font-semibold text-white">{t("postMatch.title")}</h1>
-          </div>
-          <p className="text-xs text-zinc-400">{t("postMatch.subtitle")}</p>
+          <h1 className="text-[20px] font-semibold tracking-tight text-[var(--ps-text)]">
+            {t("postMatch.title")}
+          </h1>
+          <p className="text-xs text-[var(--ps-text-muted)]">{t("postMatch.subtitle")}</p>
         </div>
 
-        {flaggedCards.length > 0 && (
-          <div className="flex items-center gap-2">
+        {!drillActive && flaggedCards.length > 0 && (
+          <div className="flex flex-wrap items-center gap-2">
             {uniqueSources.length > 1 && (
               <select
                 value={sourceFilter}
                 onChange={(e) => setSourceFilter(e.target.value)}
-                className="rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 text-xs text-zinc-200"
+                className="rounded-lg border border-[var(--ps-hairline-strong)] bg-[var(--ps-raised)] px-2.5 py-1.5 text-xs text-[var(--ps-text)] tabular-nums focus:border-[var(--ps-accent)] focus-visible:outline-none"
               >
                 <option value="all">
-                  {isZh ? `全部来源 (${flaggedCards.length})` : `All sources (${flaggedCards.length})`}
+                  {t("postMatchPage.allSources", { count: flaggedCards.length })}
                 </option>
                 {uniqueSources.map((src) => (
                   <option key={src} value={src}>
@@ -129,30 +557,396 @@ export function PostMatchPage({ flaggedCards, onRefresh }: PostMatchPageProps) {
                 ))}
               </select>
             )}
+            {visibleCards.length > 0 && (
+              <button
+                type="button"
+                onClick={handleStartDrill}
+                className="ps-btn-primary flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-medium tabular-nums focus-visible:outline-none"
+              >
+                <Play className="h-3.5 w-3.5" />
+                <span>{t("postMatchPage.startDrill", { count: visibleCards.length })}</span>
+              </button>
+            )}
             <button
+              type="button"
               onClick={() => void handleClearAll()}
               disabled={clearingAll}
-              className="flex items-center gap-1.5 rounded-lg border border-emerald-500/30 bg-emerald-500/15 px-3 py-1.5 text-xs font-medium text-emerald-300 hover:bg-emerald-500/25 disabled:opacity-50"
+              className="ps-btn-secondary flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium focus-visible:outline-none disabled:opacity-50"
             >
-              <CheckCheck className="h-3.5 w-3.5" />
-              <span>{isZh ? "全部标为已消化" : "Clear All"}</span>
+              <CheckCheck className="h-3.5 w-3.5 text-[var(--ps-positive)]" />
+              <span>{t("postMatchPage.clearAll")}</span>
             </button>
           </div>
         )}
       </header>
 
-      {visibleCards.length === 0 ? (
-        <div className="rounded-2xl border border-dashed border-zinc-800 bg-zinc-900/20 p-12 text-center text-sm text-zinc-500">
+      {drillActive ? (
+        <div className="space-y-4">
+          {/* Compact Drill Progress Header */}
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--ps-hairline)] bg-[var(--ps-card)] px-4 py-3">
+            <div className="flex flex-wrap items-center gap-3">
+              <span className="rounded-md border border-[var(--ps-positive)]/40 bg-[var(--ps-positive-soft)] px-2 py-0.5 text-xs font-medium text-[var(--ps-positive)] tabular-nums">
+                {t("postMatchPage.drillClearedProgress", {
+                  cleared: clearedCount,
+                  total: drillTotal,
+                })}
+              </span>
+              <span className="text-xs text-[var(--ps-text-secondary)] tabular-nums">
+                · {t("postMatchPage.drillRemaining", { remaining: drillQueue.length })}
+              </span>
+              <div className="hidden h-1.5 w-32 overflow-hidden rounded-full bg-[var(--ps-raised)] sm:block">
+                <div
+                  className="h-full rounded-full bg-[var(--ps-positive)] transition-all duration-300"
+                  style={{ width: `${drillProgressPct}%` }}
+                />
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={handleExitDrill}
+              className="ps-btn-secondary flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium focus-visible:outline-none"
+            >
+              <X className="h-3.5 w-3.5" />
+              <span>{t("postMatchPage.exitDrill")}</span>
+            </button>
+          </div>
+
+          {drillCurrentCard === null ? (
+            /* Calm Completion Summary Card */
+            <div className="mx-auto max-w-xl rounded-2xl border border-[var(--ps-positive)]/40 bg-[var(--ps-card)] p-8 text-center shadow-sm">
+              <div className="mx-auto mb-3 flex h-11 w-11 items-center justify-center rounded-full border border-[var(--ps-positive)]/40 bg-[var(--ps-positive-soft)] text-[var(--ps-positive)]">
+                <CheckCircle2 className="h-6 w-6" />
+              </div>
+              <h2 className="text-base font-semibold text-[var(--ps-text)]">
+                {t("postMatchPage.drillCompleteTitle")}
+              </h2>
+              <p className="mt-1.5 text-xs text-[var(--ps-text-secondary)] tabular-nums">
+                {t("postMatchPage.drillCompleteSummary", {
+                  cleared: clearedCount,
+                  total: drillTotal,
+                })}
+              </p>
+              <button
+                type="button"
+                onClick={handleExitDrill}
+                className="ps-btn-primary mt-5 inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-medium focus-visible:outline-none"
+              >
+                <span>{t("postMatchPage.drillBackToList")}</span>
+              </button>
+            </div>
+          ) : (
+            <div className="grid grid-cols-12 gap-5">
+              {/* Active Drill Card */}
+              <div className="col-span-12 space-y-4 rounded-xl border border-[var(--ps-hairline)] bg-[var(--ps-card)] p-5 lg:col-span-7">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--ps-text-secondary)]">
+                  <div className="flex items-center gap-2">
+                    <span className="rounded border border-[var(--ps-hairline)] bg-[var(--ps-raised)] px-1.5 py-0.5 font-mono text-[var(--ps-warning)]">
+                      {drillCurrentCard.cardType === "mcq"
+                        ? t("postMatchPage.typeMcq")
+                        : t("postMatchPage.typeCloze")}
+                    </span>
+                    <span>{drillCurrentCard.sourceTitle}</span>
+                    <span className="tabular-nums">
+                      · {t("common.sourcePage", { page: drillCurrentCard.pageNumber })}
+                    </span>
+                  </div>
+                  <span className="text-[11px] text-[var(--ps-text-muted)]">
+                    {drillCurrentCard.cardType === "mcq"
+                      ? t("postMatchPage.drillHotkeyHint")
+                      : t("postMatchPage.drillClozeHotkeyHint")}
+                  </span>
+                </div>
+
+                <div className="text-sm leading-relaxed text-[var(--ps-text)]">
+                  <RichText
+                    text={drillCurrentCard.question}
+                    revealCloze={
+                      drillCurrentCard.cardType === "cloze" ? drillClozeRevealed : true
+                    }
+                  />
+                </div>
+
+                {drillCurrentCard.cardType === "mcq" && drillCurrentCard.options ? (
+                  <div className="space-y-3">
+                    <div className="grid grid-cols-1 gap-2">
+                      {drillOptionOrder.map((originalIdx, displayIdx) => {
+                        const optText = drillCurrentCard.options?.[originalIdx] ?? "";
+                        const isChosen = drillSelectedOriginalIdx === originalIdx;
+                        const isCorrectOpt = originalIdx === drillCurrentCard.correctOptionIndex;
+
+                        let optionStyle =
+                          "border-[var(--ps-hairline)] bg-[var(--ps-raised)] text-[var(--ps-text)] hover:border-[var(--ps-accent)]";
+                        if (drillMcqAnswered) {
+                          if (isCorrectOpt) {
+                            optionStyle =
+                              "border-[var(--ps-positive)] bg-[var(--ps-positive-soft)] text-[var(--ps-text)]";
+                          } else if (isChosen) {
+                            optionStyle =
+                              "border-[var(--ps-negative)] bg-[var(--ps-negative-soft)] text-[var(--ps-text)]";
+                          } else {
+                            optionStyle =
+                              "border-[var(--ps-hairline)] bg-[var(--ps-raised)]/50 text-[var(--ps-text-muted)]";
+                          }
+                        }
+
+                        return (
+                          <button
+                            key={`${drillTurnKey}-${originalIdx}`}
+                            type="button"
+                            disabled={drillMcqAnswered || drillSubmitting}
+                            onClick={() => void handleSelectDrillMcqOption(displayIdx)}
+                            className={`flex w-full items-start gap-2.5 rounded-lg border px-3 py-2.5 text-left text-xs transition focus-visible:outline-none ${optionStyle}`}
+                          >
+                            <span className="ps-kbd mt-0.5 shrink-0 tabular-nums">
+                              {displayIdx + 1}
+                            </span>
+                            <span className="flex-1 leading-relaxed">
+                              <RichText text={optText} revealCloze />
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    {drillMcqAnswered && (
+                      <div className="space-y-3 border-t border-[var(--ps-hairline)] pt-3">
+                        <div
+                          className={`rounded-lg border px-3 py-2 text-xs font-medium ${
+                            drillMcqIsCorrect
+                              ? "border-[var(--ps-positive)]/40 bg-[var(--ps-positive-soft)] text-[var(--ps-positive)]"
+                              : "border-[var(--ps-negative)]/40 bg-[var(--ps-negative-soft)] text-[var(--ps-negative)]"
+                          }`}
+                        >
+                          {drillMcqIsCorrect
+                            ? t("postMatchPage.drillCorrectNotice")
+                            : t("postMatchPage.drillWrongNotice")}
+                        </div>
+
+                        {drillCurrentCard.explanation && (
+                          <div className="whitespace-pre-wrap rounded-lg border border-[var(--ps-hairline)] bg-[var(--ps-raised)] p-3 text-xs leading-relaxed text-[var(--ps-text-secondary)]">
+                            <RichText text={drillCurrentCard.explanation} revealCloze />
+                          </div>
+                        )}
+
+                        {!drillMcqIsCorrect && (
+                          <div className="space-y-2">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <button
+                                type="button"
+                                disabled={diagnosingCardId === drillCurrentCard.id}
+                                onClick={() =>
+                                  void handleDiagnoseCard(
+                                    drillCurrentCard,
+                                    drillSelectedOriginalIdx,
+                                  )
+                                }
+                                className="ps-btn-secondary flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium focus-visible:outline-none disabled:opacity-50"
+                              >
+                                {diagnosingCardId === drillCurrentCard.id ? (
+                                  <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--ps-accent)]" />
+                                ) : (
+                                  <Sparkles className="h-3.5 w-3.5 text-[var(--ps-accent)]" />
+                                )}
+                                <span>
+                                  {diagnosingCardId === drillCurrentCard.id
+                                    ? t("postMatchPage.aiDiagnosing")
+                                    : t("postMatchPage.aiDiagnoseBtn")}
+                                </span>
+                              </button>
+
+                              <button
+                                type="button"
+                                onClick={handleRequeueCurrentCard}
+                                className="ps-btn-primary flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-medium focus-visible:outline-none"
+                              >
+                                <RotateCcw className="h-3.5 w-3.5" />
+                                <span>{t("postMatchPage.drillRequeueContinue")}</span>
+                              </button>
+                            </div>
+
+                            {diagnosisErrorByCard[drillCurrentCard.id] && (
+                              <div className="rounded-lg border border-[var(--ps-negative)]/40 bg-[var(--ps-negative-soft)] px-3 py-2 text-xs text-[var(--ps-negative)]">
+                                {diagnosisErrorByCard[drillCurrentCard.id]}
+                              </div>
+                            )}
+
+                            {diagnosisByCard[drillCurrentCard.id] && (
+                              <DiagnosisCallout
+                                diagnosis={diagnosisByCard[drillCurrentCard.id]}
+                                alreadyAppended={isDiagnosisAlreadyAppended(
+                                  drillCurrentCard,
+                                  diagnosisByCard[drillCurrentCard.id],
+                                )}
+                                appending={appendingCardId === drillCurrentCard.id}
+                                onAppend={() =>
+                                  void handleAppendDiagnosis(
+                                    drillCurrentCard,
+                                    diagnosisByCard[drillCurrentCard.id],
+                                  )
+                                }
+                                labels={diagnosisCalloutLabels}
+                              />
+                            )}
+                          </div>
+                        )}
+
+                        {drillMcqIsCorrect && (
+                          <div className="flex justify-end">
+                            <button
+                              type="button"
+                              disabled={drillSubmitting}
+                              onClick={handleAdvanceClearedCard}
+                              className="ps-btn-primary flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-medium focus-visible:outline-none disabled:opacity-50"
+                            >
+                              <span>{t("postMatchPage.drillNextEnter")}</span>
+                              <span className="ps-kbd">{t("postMatchPage.drillEnterKey")}</span>
+                              <ArrowRight className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                ) : (
+                  /* Cloze Card in Drill */
+                  <div className="space-y-3">
+                    {!drillClozeRevealed ? (
+                      <div className="flex justify-start pt-1">
+                        <button
+                          type="button"
+                          onClick={() => setDrillClozeRevealed(true)}
+                          className="ps-btn-primary flex items-center gap-2 rounded-lg px-4 py-2 text-xs font-medium focus-visible:outline-none"
+                        >
+                          <Eye className="h-3.5 w-3.5" />
+                          <span>{t("postMatchPage.drillRevealAnswer")}</span>
+                          <span className="ps-kbd">{t("postMatchPage.drillSpaceHint")}</span>
+                        </button>
+                      </div>
+                    ) : (
+                      <div className="space-y-3 border-t border-[var(--ps-hairline)] pt-3">
+                        {drillCurrentCard.clozeAnswer && (
+                          <div className="rounded-lg border border-[var(--ps-positive)]/40 bg-[var(--ps-positive-soft)] px-3 py-2 text-xs text-[var(--ps-text)]">
+                            <RichText text={drillCurrentCard.clozeAnswer} revealCloze />
+                          </div>
+                        )}
+
+                        {drillCurrentCard.explanation && (
+                          <div className="whitespace-pre-wrap rounded-lg border border-[var(--ps-hairline)] bg-[var(--ps-raised)] p-3 text-xs leading-relaxed text-[var(--ps-text-secondary)]">
+                            <RichText text={drillCurrentCard.explanation} revealCloze />
+                          </div>
+                        )}
+
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <button
+                            type="button"
+                            disabled={diagnosingCardId === drillCurrentCard.id}
+                            onClick={() => void handleDiagnoseCard(drillCurrentCard, null)}
+                            className="ps-btn-secondary flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium focus-visible:outline-none disabled:opacity-50"
+                          >
+                            {diagnosingCardId === drillCurrentCard.id ? (
+                              <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--ps-accent)]" />
+                            ) : (
+                              <Sparkles className="h-3.5 w-3.5 text-[var(--ps-accent)]" />
+                            )}
+                            <span>
+                              {diagnosingCardId === drillCurrentCard.id
+                                ? t("postMatchPage.aiDiagnosing")
+                                : t("postMatchPage.aiDiagnoseBtn")}
+                            </span>
+                          </button>
+
+                          <div className="flex flex-wrap items-center gap-2">
+                            <button
+                              type="button"
+                              disabled={drillSubmitting}
+                              onClick={handleRequeueCurrentCard}
+                              className="ps-btn-secondary flex items-center gap-1.5 rounded-lg border-[var(--ps-warning)]/40 bg-[var(--ps-warning-soft)] px-3 py-1.5 text-xs font-medium text-[var(--ps-warning)] focus-visible:outline-none disabled:opacity-50"
+                            >
+                              <RotateCcw className="h-3.5 w-3.5" />
+                              <span>{t("postMatchPage.drillStillShakyRequeue")}</span>
+                            </button>
+                            <button
+                              type="button"
+                              disabled={drillSubmitting}
+                              onClick={() => void handleMasteredClozeCard()}
+                              className="ps-btn-primary flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-medium focus-visible:outline-none disabled:opacity-50"
+                            >
+                              <CheckCircle2 className="h-3.5 w-3.5" />
+                              <span>{t("postMatchPage.drillMasteredClear")}</span>
+                            </button>
+                          </div>
+                        </div>
+
+                        {diagnosisErrorByCard[drillCurrentCard.id] && (
+                          <div className="rounded-lg border border-[var(--ps-negative)]/40 bg-[var(--ps-negative-soft)] px-3 py-2 text-xs text-[var(--ps-negative)]">
+                            {diagnosisErrorByCard[drillCurrentCard.id]}
+                          </div>
+                        )}
+
+                        {diagnosisByCard[drillCurrentCard.id] && (
+                          <DiagnosisCallout
+                            diagnosis={diagnosisByCard[drillCurrentCard.id]}
+                            alreadyAppended={isDiagnosisAlreadyAppended(
+                              drillCurrentCard,
+                              diagnosisByCard[drillCurrentCard.id],
+                            )}
+                            appending={appendingCardId === drillCurrentCard.id}
+                            onAppend={() =>
+                              void handleAppendDiagnosis(
+                                drillCurrentCard,
+                                diagnosisByCard[drillCurrentCard.id],
+                              )
+                            }
+                            labels={diagnosisCalloutLabels}
+                          />
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              {/* Drill Slide Preview (revealed after answering so it does not spoil the prompt) */}
+              <div className="col-span-12 space-y-2.5 rounded-xl border border-[var(--ps-hairline)] bg-[var(--ps-card)] p-4 lg:col-span-5">
+                <div className="flex items-center justify-between text-xs text-[var(--ps-text-secondary)]">
+                  <span className="flex items-center gap-1.5 font-medium">
+                    <BookOpen className="h-3.5 w-3.5 text-[var(--ps-accent)]" />
+                    <span className="tabular-nums">
+                      {`${drillCurrentCard.sourceTitle} · P.${drillCurrentCard.pageNumber}`}
+                    </span>
+                  </span>
+                </div>
+                {!drillSlideUnlocked ? (
+                  <div className="flex h-64 items-center justify-center rounded-lg border border-dashed border-[var(--ps-hairline-strong)] bg-[var(--ps-raised)]/40 p-6 text-center text-xs text-[var(--ps-text-muted)]">
+                    {t("postMatchPage.drillSlideRevealHint")}
+                  </div>
+                ) : drillSlideImg ? (
+                  <img
+                    src={drillSlideImg}
+                    alt="Original Slide"
+                    className="w-full rounded-lg border border-[var(--ps-hairline)] object-contain"
+                  />
+                ) : (
+                  <div className="flex h-64 items-center justify-center rounded-lg border border-dashed border-[var(--ps-hairline-strong)] p-6 text-center text-xs text-[var(--ps-text-muted)]">
+                    {t("postMatchPage.noSlideImageHint")}
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+        </div>
+      ) : visibleCards.length === 0 ? (
+        <div className="rounded-2xl border border-dashed border-[var(--ps-hairline-strong)] bg-[var(--ps-card)] p-12 text-center text-sm text-[var(--ps-text-muted)]">
           {t("postMatch.empty")}
         </div>
       ) : (
         <div className="grid grid-cols-12 gap-5">
           {/* Left: High-Res Original Slide Preview */}
-          <div className="col-span-6 space-y-2.5 rounded-xl border border-zinc-800/80 bg-zinc-900/40 p-4">
-            <div className="flex items-center justify-between text-xs text-zinc-300">
+          <div className="col-span-6 space-y-2.5 rounded-xl border border-[var(--ps-hairline)] bg-[var(--ps-card)] p-4">
+            <div className="flex items-center justify-between text-xs text-[var(--ps-text-secondary)]">
               <span className="flex items-center gap-1.5 font-medium">
-                <BookOpen className="h-3.5 w-3.5 text-indigo-400" />
-                <span>
+                <BookOpen className="h-3.5 w-3.5 text-[var(--ps-accent)]" />
+                <span className="tabular-nums">
                   {selectedCard
                     ? `${selectedCard.sourceTitle} · P.${selectedCard.pageNumber}`
                     : ""}
@@ -163,13 +957,11 @@ export function PostMatchPage({ flaggedCards, onRefresh }: PostMatchPageProps) {
               <img
                 src={slideImg}
                 alt="Original Slide"
-                className="w-full rounded-lg border border-zinc-800 object-contain"
+                className="w-full rounded-lg border border-[var(--ps-hairline)] object-contain"
               />
             ) : (
-              <div className="flex h-64 items-center justify-center rounded-lg border border-dashed border-zinc-800 p-6 text-center text-xs text-zinc-500">
-                {isZh
-                  ? "该卡片为手动/文本导入卡，无原课件图片；通过「覆盖核对表」上传 PDF/PPTX 生成的卡片将在此自动对照展示高清原页。"
-                  : "Manual/text card has no slide image. Cards generated from PDF/PPTX in Coverage Audit display the original slide here."}
+              <div className="flex h-64 items-center justify-center rounded-lg border border-dashed border-[var(--ps-hairline-strong)] p-6 text-center text-xs text-[var(--ps-text-muted)]">
+                {t("postMatchPage.noSlideImageHint")}
               </div>
             )}
           </div>
@@ -179,48 +971,80 @@ export function PostMatchPage({ flaggedCards, onRefresh }: PostMatchPageProps) {
             {visibleCards.map((card) => {
               const active = card.id === selectedCard?.id;
               const isEditing = editingCardId === card.id;
+              const diagnosis = diagnosisByCard[card.id];
+              const diagnosisError = diagnosisErrorByCard[card.id];
+              const isDiagnosing = diagnosingCardId === card.id;
+              const selectedDistractorIdx =
+                card.cardType === "mcq"
+                  ? (confusedOptionByCard[card.id] ?? getDefaultDistractorIndex(card))
+                  : null;
+
               return (
                 <div
                   key={card.id}
                   onClick={() => setSelectedId(card.id)}
                   className={`cursor-pointer rounded-xl border p-4 transition ${
                     active
-                      ? "border-amber-400/60 bg-zinc-900/80"
-                      : "border-zinc-800/80 bg-zinc-900/40 hover:border-zinc-700"
+                      ? "border-[var(--ps-accent)] bg-[var(--ps-raised)]"
+                      : "border-[var(--ps-hairline)] bg-[var(--ps-card)] hover:border-[var(--ps-hairline-strong)]"
                   }`}
                 >
-                  <div className="flex items-center justify-between gap-2 text-xs text-zinc-400">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--ps-text-secondary)]">
                     <div className="flex items-center gap-2">
-                      <span className="rounded bg-amber-500/15 px-1.5 py-0.5 font-mono text-amber-300">
+                      <span className="rounded border border-[var(--ps-hairline)] bg-[var(--ps-raised)] px-1.5 py-0.5 font-mono text-[var(--ps-warning)]">
                         {card.cardType === "mcq"
-                          ? isZh
-                            ? "选择题"
-                            : "MCQ"
-                          : isZh
-                            ? "挖空卡"
-                            : "Cloze"}
+                          ? t("postMatchPage.typeMcq")
+                          : t("postMatchPage.typeCloze")}
                       </span>
                       <span>{card.sourceTitle}</span>
-                      <span>· {t("common.sourcePage", { page: card.pageNumber })}</span>
+                      <span className="tabular-nums">
+                        · {t("common.sourcePage", { page: card.pageNumber })}
+                      </span>
                     </div>
-                    <div className="flex items-center gap-1.5">
+                    <div className="flex flex-wrap items-center gap-1.5">
                       <button
+                        type="button"
+                        disabled={isDiagnosing}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          void handleDiagnoseCard(card);
+                        }}
+                        className="ps-btn-secondary flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium focus-visible:outline-none disabled:opacity-50"
+                      >
+                        {isDiagnosing ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--ps-accent)]" />
+                        ) : (
+                          <Sparkles className="h-3.5 w-3.5 text-[var(--ps-accent)]" />
+                        )}
+                        <span>
+                          {isDiagnosing
+                            ? t("postMatchPage.aiDiagnosing")
+                            : t("postMatchPage.aiDiagnoseBtn")}
+                        </span>
+                      </button>
+                      <button
+                        type="button"
                         onClick={(e) => {
                           e.stopPropagation();
                           if (isEditing) setEditingCardId(null);
                           else handleStartEdit(card);
                         }}
-                        className="flex items-center gap-1 rounded-lg border border-zinc-700 bg-zinc-900 px-2 py-1 text-xs text-zinc-300 hover:border-indigo-500"
-                        title={isZh ? "快速修正题干/解析" : "Quick Edit"}
+                        className="flex items-center gap-1 rounded-lg border border-[var(--ps-hairline-strong)] bg-[var(--ps-raised)] px-2 py-1 text-xs text-[var(--ps-text-secondary)] hover:border-[var(--ps-accent)] hover:text-[var(--ps-text)] focus-visible:outline-none"
+                        title={t("postMatchPage.quickEditTitle")}
                       >
-                        {isEditing ? <X className="h-3.5 w-3.5" /> : <Pencil className="h-3.5 w-3.5" />}
+                        {isEditing ? (
+                          <X className="h-3.5 w-3.5" />
+                        ) : (
+                          <Pencil className="h-3.5 w-3.5" />
+                        )}
                       </button>
                       <button
+                        type="button"
                         onClick={(e) => {
                           e.stopPropagation();
                           void toggleCardFlag(card.id, false).then(onRefresh);
                         }}
-                        className="flex items-center gap-1.5 rounded-lg bg-emerald-500/15 px-2.5 py-1 text-xs font-medium text-emerald-300 ring-1 ring-emerald-500/30 hover:bg-emerald-500/25"
+                        className="flex items-center gap-1.5 rounded-lg border border-[var(--ps-hairline-strong)] bg-[var(--ps-positive-soft)] px-2.5 py-1 text-xs font-medium text-[var(--ps-positive)] transition hover:brightness-110 focus-visible:outline-none"
                       >
                         <CheckCircle2 className="h-3.5 w-3.5" />
                         <span>{t("postMatch.markCleared")}</span>
@@ -234,60 +1058,119 @@ export function PostMatchPage({ flaggedCards, onRefresh }: PostMatchPageProps) {
                         value={editQuestion}
                         onChange={(e) => setEditQuestion(e.target.value)}
                         rows={3}
-                        className="w-full rounded-lg border border-zinc-700 bg-zinc-950 p-2 text-xs text-zinc-100"
+                        className="w-full rounded-lg border border-[var(--ps-hairline-strong)] bg-[var(--ps-card)] p-2 text-xs text-[var(--ps-text)] focus:border-[var(--ps-accent)] focus-visible:outline-none"
                       />
                       <textarea
                         value={editExplanation}
                         onChange={(e) => setEditExplanation(e.target.value)}
                         rows={2}
-                        placeholder={isZh ? "解析..." : "Explanation..."}
-                        className="w-full rounded-lg border border-zinc-700 bg-zinc-950 p-2 text-xs text-zinc-200"
+                        placeholder={t("postMatchPage.explanationPlaceholder")}
+                        className="w-full rounded-lg border border-[var(--ps-hairline-strong)] bg-[var(--ps-card)] p-2 text-xs text-[var(--ps-text)] focus:border-[var(--ps-accent)] focus-visible:outline-none"
                       />
                       <div className="flex justify-end gap-2">
                         <button
+                          type="button"
                           onClick={() => setEditingCardId(null)}
-                          className="rounded-lg border border-zinc-700 px-2.5 py-1 text-xs text-zinc-400"
+                          className="ps-btn-secondary rounded-lg px-2.5 py-1 text-xs focus-visible:outline-none"
                         >
-                          {t("common.cancel")}
+                          {t("postMatchPage.cancel")}
                         </button>
                         <button
+                          type="button"
                           disabled={savingEdit}
                           onClick={() => void handleSaveEdit(card)}
-                          className="flex items-center gap-1 rounded-lg bg-indigo-500 px-3 py-1 text-xs font-medium text-white hover:bg-indigo-400 disabled:opacity-50"
+                          className="ps-btn-primary flex items-center gap-1 rounded-lg px-3 py-1 text-xs font-medium focus-visible:outline-none disabled:opacity-50"
                         >
                           <Save className="h-3.5 w-3.5" />
-                          <span>{t("common.save")}</span>
+                          <span>{t("postMatchPage.save")}</span>
                         </button>
                       </div>
                     </div>
                   ) : (
                     <>
-                      <div className="mt-2.5 text-sm leading-relaxed text-zinc-100">
+                      <div className="mt-2.5 text-sm leading-relaxed text-[var(--ps-text)]">
                         <RichText text={card.question} revealCloze />
                       </div>
 
                       {card.cardType === "mcq" && card.options && (
-                        <div className="mt-2.5 grid grid-cols-1 gap-1.5">
-                          {card.options.map((opt, idx) => (
-                            <div
-                              key={idx}
-                              className={`rounded-lg border px-2.5 py-1.5 text-xs ${
-                                idx === card.correctOptionIndex
-                                  ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-200"
-                                  : "border-zinc-800 bg-zinc-950/60 text-zinc-400"
-                              }`}
-                            >
-                              <span className="mr-1.5 font-mono">{idx + 1}.</span>
-                              <RichText text={opt} revealCloze />
-                            </div>
-                          ))}
+                        <div className="mt-2.5 space-y-1.5">
+                          <div className="text-[11px] text-[var(--ps-text-muted)]">
+                            {t("postMatchPage.pickDistractorHint")}
+                          </div>
+                          <div className="grid grid-cols-1 gap-1.5">
+                            {card.options.map((opt, idx) => {
+                              const isCorrectOpt = idx === card.correctOptionIndex;
+                              const isChosenDistractor =
+                                !isCorrectOpt && selectedDistractorIdx === idx;
+                              if (isCorrectOpt) {
+                                return (
+                                  <div
+                                    key={idx}
+                                    className="rounded-lg border border-[var(--ps-positive)] bg-[var(--ps-positive-soft)] px-2.5 py-1.5 text-xs text-[var(--ps-text)]"
+                                  >
+                                    <span className="mr-1.5 font-mono tabular-nums">
+                                      {idx + 1}.
+                                    </span>
+                                    <RichText text={opt} revealCloze />
+                                  </div>
+                                );
+                              }
+                              return (
+                                <button
+                                  key={idx}
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setSelectedId(card.id);
+                                    setConfusedOptionByCard((prev) => ({
+                                      ...prev,
+                                      [card.id]: idx,
+                                    }));
+                                  }}
+                                  className={`flex w-full items-center justify-between gap-2 rounded-lg border px-2.5 py-1.5 text-left text-xs transition focus-visible:outline-none ${
+                                    isChosenDistractor
+                                      ? "border-[var(--ps-negative)]/60 bg-[var(--ps-negative-soft)] text-[var(--ps-text)]"
+                                      : "border-[var(--ps-hairline)] bg-[var(--ps-card)] text-[var(--ps-text-secondary)] hover:border-[var(--ps-hairline-strong)]"
+                                  }`}
+                                >
+                                  <span>
+                                    <span className="mr-1.5 font-mono tabular-nums">
+                                      {idx + 1}.
+                                    </span>
+                                    <RichText text={opt} revealCloze />
+                                  </span>
+                                  {isChosenDistractor && (
+                                    <span className="shrink-0 rounded bg-[var(--ps-negative-soft)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--ps-negative)]">
+                                      {t("postMatchPage.selectedDistractorBadge")}
+                                    </span>
+                                  )}
+                                </button>
+                              );
+                            })}
+                          </div>
                         </div>
                       )}
 
                       {card.explanation && (
-                        <div className="mt-2.5 rounded-lg bg-zinc-950/70 p-2.5 text-xs text-zinc-300">
+                        <div className="mt-2.5 whitespace-pre-wrap rounded-lg border border-[var(--ps-hairline)] bg-[var(--ps-card)] p-2.5 text-xs leading-relaxed text-[var(--ps-text-secondary)]">
                           <RichText text={card.explanation} revealCloze />
                         </div>
+                      )}
+
+                      {diagnosisError && (
+                        <div className="mt-2.5 rounded-lg border border-[var(--ps-negative)]/40 bg-[var(--ps-negative-soft)] px-3 py-2 text-xs text-[var(--ps-negative)]">
+                          {diagnosisError}
+                        </div>
+                      )}
+
+                      {diagnosis && (
+                        <DiagnosisCallout
+                          diagnosis={diagnosis}
+                          alreadyAppended={isDiagnosisAlreadyAppended(card, diagnosis)}
+                          appending={appendingCardId === card.id}
+                          onAppend={() => void handleAppendDiagnosis(card, diagnosis)}
+                          labels={diagnosisCalloutLabels}
+                        />
                       )}
                     </>
                   )}

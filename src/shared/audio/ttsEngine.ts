@@ -4,6 +4,7 @@ import { isTauriRuntime } from "../ipc/overlay";
 export type TtsEngineKind = "edge" | "system" | "custom";
 export type CustomTtsProtocol = "gpt_sovits" | "fish_audio" | "openai";
 export type SpeechLangMode = "both" | "en" | "zh";
+export type VoiceStudyStyle = "quiz" | "shadowing";
 
 export interface CustomVoiceProfile {
   id: string;
@@ -33,6 +34,14 @@ export interface VoiceSettings {
   customVoice: string;
   voiceProfiles: CustomVoiceProfile[];
   activeVoiceProfileId: string;
+  voiceStyle: VoiceStudyStyle;
+  shadowingNormalRepeats: number; // 1..3
+  shadowingSlowRepeats: number; // 0..3
+  shadowingSlowRatePercent: number; // -35..-5
+  shadowingPauseSec: number; // 2..10
+  shadowingSpeakTranslation: boolean;
+  /** Repeats only the current card until user manually advances; never auto-advances. */
+  shadowingLoopSingleCard: boolean;
 }
 
 export const EDGE_VOICE_OPTIONS: { value: string; label: string }[] = [
@@ -110,9 +119,22 @@ export const DEFAULT_VOICE_SETTINGS: VoiceSettings = {
   customVoice: "",
   voiceProfiles: [],
   activeVoiceProfileId: "",
+  voiceStyle: "quiz",
+  shadowingNormalRepeats: 1,
+  shadowingSlowRepeats: 1,
+  shadowingSlowRatePercent: -20,
+  shadowingPauseSec: 4,
+  shadowingSpeakTranslation: true,
+  shadowingLoopSingleCard: true,
 };
 
 const STORAGE_KEY = "playscholar_voice_settings_v1";
+
+function clampInt(value: unknown, fallback: number, min: number, max: number): number {
+  const num = typeof value === "number" ? value : Number(value);
+  if (!Number.isFinite(num)) return fallback;
+  return Math.max(min, Math.min(max, Math.round(num)));
+}
 
 export function loadVoiceSettings(): VoiceSettings {
   try {
@@ -123,6 +145,39 @@ export function loadVoiceSettings(): VoiceSettings {
       ...DEFAULT_VOICE_SETTINGS,
       ...parsed,
       voiceProfiles: Array.isArray(parsed.voiceProfiles) ? parsed.voiceProfiles : [],
+      voiceStyle: parsed.voiceStyle === "shadowing" ? "shadowing" : "quiz",
+      shadowingNormalRepeats: clampInt(
+        parsed.shadowingNormalRepeats,
+        DEFAULT_VOICE_SETTINGS.shadowingNormalRepeats,
+        1,
+        3,
+      ),
+      shadowingSlowRepeats: clampInt(
+        parsed.shadowingSlowRepeats,
+        DEFAULT_VOICE_SETTINGS.shadowingSlowRepeats,
+        0,
+        3,
+      ),
+      shadowingSlowRatePercent: clampInt(
+        parsed.shadowingSlowRatePercent,
+        DEFAULT_VOICE_SETTINGS.shadowingSlowRatePercent,
+        -35,
+        -5,
+      ),
+      shadowingPauseSec: clampInt(
+        parsed.shadowingPauseSec,
+        DEFAULT_VOICE_SETTINGS.shadowingPauseSec,
+        2,
+        10,
+      ),
+      shadowingSpeakTranslation:
+        typeof parsed.shadowingSpeakTranslation === "boolean"
+          ? parsed.shadowingSpeakTranslation
+          : DEFAULT_VOICE_SETTINGS.shadowingSpeakTranslation,
+      shadowingLoopSingleCard:
+        typeof parsed.shadowingLoopSingleCard === "boolean"
+          ? parsed.shadowingLoopSingleCard
+          : DEFAULT_VOICE_SETTINGS.shadowingLoopSingleCard,
     };
   } catch {
     return DEFAULT_VOICE_SETTINGS;
@@ -138,6 +193,7 @@ export function saveVoiceSettings(settings: VoiceSettings): void {
 }
 
 let activeAudio: HTMLAudioElement | null = null;
+let duckVolume = 1.0;
 let activeAbort: (() => void) | null = null;
 let lastTtsErrorMsg: string | null = null;
 let speechGeneration = 0;
@@ -174,6 +230,14 @@ function setSessionCachedAudio(key: string, url: string): void {
 
 export function getLastTtsError(): string | null {
   return lastTtsErrorMsg;
+}
+
+export function setTtsDuckVolume(volume: number): void {
+  const clamped = Number.isFinite(volume) ? Math.max(0, Math.min(1, volume)) : 1.0;
+  duckVolume = clamped;
+  if (activeAudio) {
+    activeAudio.volume = duckVolume;
+  }
 }
 
 /**
@@ -226,6 +290,127 @@ export function playSubtleChime(): void {
   } catch {
     // AudioContext blocked or unavailable
   }
+}
+
+/**
+ * Subtle two-tone soft WebAudio cue signaling "your turn to shadow aloud".
+ */
+export function playMetronomeCue(): void {
+  try {
+    const ctx = new AudioContext();
+    const now = ctx.currentTime;
+    const tones = [
+      { freq: 523.25, start: 0, dur: 0.06, peak: 0.045 },
+      { freq: 659.25, start: 0.085, dur: 0.075, peak: 0.05 },
+    ];
+    let lastOsc: OscillatorNode | null = null;
+    for (const tone of tones) {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = "sine";
+      osc.frequency.setValueAtTime(tone.freq, now + tone.start);
+      gain.gain.setValueAtTime(0.0001, now + tone.start);
+      gain.gain.linearRampToValueAtTime(tone.peak, now + tone.start + 0.012);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + tone.start + tone.dur);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now + tone.start);
+      osc.stop(now + tone.start + tone.dur + 0.01);
+      lastOsc = osc;
+    }
+    if (lastOsc) {
+      lastOsc.onended = () => {
+        void ctx.close();
+      };
+    }
+  } catch {
+    // AudioContext blocked or unavailable
+  }
+}
+
+export interface ShadowingStep {
+  phase: "normal" | "slow" | "shadow_cue" | "translation";
+  text?: string;
+  ratePercent?: number;
+  pauseSec?: number;
+  repeatIndex?: number;
+  totalRepeats?: number;
+}
+
+/**
+ * Builds the pure shadowing playback sequence for a single card.
+ * Never produces any auto-advance step; the user always advances cards manually.
+ */
+export function buildShadowingSequence(params: {
+  primaryText: string;
+  translationText?: string;
+  settings: VoiceSettings;
+}): ShadowingStep[] {
+  const primary = params.primaryText.trim();
+  const translation = params.translationText?.trim() ?? "";
+  const { settings } = params;
+
+  const normalRepeats = clampInt(
+    settings.shadowingNormalRepeats,
+    DEFAULT_VOICE_SETTINGS.shadowingNormalRepeats,
+    1,
+    3,
+  );
+  const slowRepeats = clampInt(
+    settings.shadowingSlowRepeats,
+    DEFAULT_VOICE_SETTINGS.shadowingSlowRepeats,
+    0,
+    3,
+  );
+  const slowRatePercent = clampInt(
+    settings.shadowingSlowRatePercent,
+    DEFAULT_VOICE_SETTINGS.shadowingSlowRatePercent,
+    -35,
+    -5,
+  );
+  const pauseSec = clampInt(
+    settings.shadowingPauseSec,
+    DEFAULT_VOICE_SETTINGS.shadowingPauseSec,
+    2,
+    10,
+  );
+
+  const steps: ShadowingStep[] = [];
+  if (primary) {
+    for (let i = 1; i <= normalRepeats; i += 1) {
+      steps.push({
+        phase: "normal",
+        text: primary,
+        ratePercent: settings.ratePercent,
+        repeatIndex: i,
+        totalRepeats: normalRepeats,
+      });
+    }
+    for (let i = 1; i <= slowRepeats; i += 1) {
+      steps.push({
+        phase: "slow",
+        text: primary,
+        ratePercent: slowRatePercent,
+        repeatIndex: i,
+        totalRepeats: slowRepeats,
+      });
+    }
+  }
+
+  steps.push({
+    phase: "shadow_cue",
+    pauseSec,
+  });
+
+  if (settings.shadowingSpeakTranslation && translation) {
+    steps.push({
+      phase: "translation",
+      text: translation,
+      ratePercent: settings.ratePercent,
+    });
+  }
+
+  return steps;
 }
 
 /**
@@ -557,6 +742,7 @@ function playAudioUrl(
     }
 
     const audio = new Audio(url);
+    audio.volume = duckVolume;
     activeAudio = audio;
     let settled = false;
 

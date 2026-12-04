@@ -1,5 +1,4 @@
-import katex from "katex";
-import { Fragment } from "react";
+import { Fragment, useEffect, useState } from "react";
 
 interface RichTextProps {
   text: string;
@@ -7,7 +6,27 @@ interface RichTextProps {
   className?: string;
 }
 
+type MathRenderFn = (expr: string, displayMode: boolean) => string;
+
 const TOKEN_REGEX = /(\{\{c\d+::[\s\S]*?\}\}|\$\$[\s\S]+?\$\$|\$[^$\n]+?\$)/g;
+
+let cachedMathRenderer: MathRenderFn | null = null;
+let mathRendererPromise: Promise<MathRenderFn | null> | null = null;
+
+function loadMathRenderer(): Promise<MathRenderFn | null> {
+  if (cachedMathRenderer) {
+    return Promise.resolve(cachedMathRenderer);
+  }
+  if (!mathRendererPromise) {
+    mathRendererPromise = import("./mathRenderer")
+      .then((mod) => {
+        cachedMathRenderer = mod.renderMathHtml;
+        return cachedMathRenderer;
+      })
+      .catch(() => null);
+  }
+  return mathRendererPromise;
+}
 
 export function escapeHtml(str: string): string {
   return str
@@ -18,40 +37,42 @@ export function escapeHtml(str: string): string {
     .replace(/'/g, "&#39;");
 }
 
-export function renderMathHtml(expr: string, displayMode: boolean): string {
-  try {
-    return katex.renderToString(expr.trim(), {
-      displayMode,
-      throwOnError: false,
-      strict: false,
-      trust: false,
-      maxExpand: 1000,
-    });
-  } catch {
-    return escapeHtml(expr);
-  }
-}
-
-function renderInnerMath(raw: string): React.ReactNode {
+function renderInnerMath(raw: string, renderer: MathRenderFn | null): React.ReactNode {
   const parts = raw.split(/(\$\$[\s\S]+?\$\$|\$[^$\n]+?\$)/g);
   return parts.map((part, idx) => {
     if (part.startsWith("$$") && part.endsWith("$$")) {
+      const expr = part.slice(2, -2);
+      if (!renderer) {
+        return (
+          <span key={idx} className="my-1 block overflow-x-auto font-mono text-[0.95em]">
+            {expr.trim()}
+          </span>
+        );
+      }
       return (
         <span
           key={idx}
           className="my-1 block overflow-x-auto"
           dangerouslySetInnerHTML={{
-            __html: renderMathHtml(part.slice(2, -2), true),
+            __html: renderer(expr, true),
           }}
         />
       );
     }
     if (part.startsWith("$") && part.endsWith("$") && part.length > 2) {
+      const expr = part.slice(1, -1);
+      if (!renderer) {
+        return (
+          <span key={idx} className="font-mono text-[0.95em]">
+            {expr.trim()}
+          </span>
+        );
+      }
       return (
         <span
           key={idx}
           dangerouslySetInnerHTML={{
-            __html: renderMathHtml(part.slice(1, -1), false),
+            __html: renderer(expr, false),
           }}
         />
       );
@@ -61,6 +82,23 @@ function renderInnerMath(raw: string): React.ReactNode {
 }
 
 export function RichText({ text, revealCloze = true, className }: RichTextProps) {
+  const hasMath = text.includes("$");
+  const [, setMathLoaded] = useState<boolean>(() => cachedMathRenderer !== null);
+
+  useEffect(() => {
+    if (!hasMath || cachedMathRenderer) return;
+    let cancelled = false;
+    void loadMathRenderer().then((fn) => {
+      if (!cancelled && fn) {
+        setMathLoaded(true);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [hasMath]);
+
+  const renderer = hasMath ? cachedMathRenderer : null;
   const tokens = text.split(TOKEN_REGEX);
 
   return (
@@ -75,7 +113,7 @@ export function RichText({ text, revealCloze = true, className }: RichTextProps)
             return (
               <span
                 key={idx}
-                className="mx-0.5 inline-flex items-center rounded border border-indigo-400/40 bg-indigo-500/20 px-1.5 py-0.5 font-mono text-[0.9em] text-indigo-200"
+                className="mx-0.5 inline-flex items-center rounded border border-[var(--ps-accent)]/40 bg-[var(--ps-accent-soft)] px-1.5 py-0.5 font-mono text-[0.9em] text-[var(--ps-accent)]"
               >
                 {hint ? `[ ${hint} ]` : "[ ... ]"}
               </span>
@@ -84,31 +122,47 @@ export function RichText({ text, revealCloze = true, className }: RichTextProps)
           return (
             <span
               key={idx}
-              className="mx-0.5 inline-flex items-center rounded border border-emerald-400/40 bg-emerald-500/20 px-1.5 py-0.5 font-medium text-emerald-200"
+              className="mx-0.5 inline-flex items-center rounded border border-[var(--ps-positive)]/40 bg-[var(--ps-positive-soft)] px-1.5 py-0.5 font-medium text-[var(--ps-positive)]"
             >
-              {renderInnerMath(answer)}
+              {renderInnerMath(answer, renderer)}
             </span>
           );
         }
 
         if (token.startsWith("$$") && token.endsWith("$$")) {
+          const expr = token.slice(2, -2);
+          if (!renderer) {
+            return (
+              <span key={idx} className="my-1 block overflow-x-auto font-mono text-[0.95em]">
+                {expr.trim()}
+              </span>
+            );
+          }
           return (
             <span
               key={idx}
               className="my-1 block overflow-x-auto"
               dangerouslySetInnerHTML={{
-                __html: renderMathHtml(token.slice(2, -2), true),
+                __html: renderer(expr, true),
               }}
             />
           );
         }
 
         if (token.startsWith("$") && token.endsWith("$") && token.length > 2) {
+          const expr = token.slice(1, -1);
+          if (!renderer) {
+            return (
+              <span key={idx} className="font-mono text-[0.95em]">
+                {expr.trim()}
+              </span>
+            );
+          }
           return (
             <span
               key={idx}
               dangerouslySetInnerHTML={{
-                __html: renderMathHtml(token.slice(1, -1), false),
+                __html: renderer(expr, false),
               }}
             />
           );

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { escapeHtml, renderMathHtml } from "./RichText";
+import { escapeHtml } from "./RichText";
+import { renderMathHtml } from "./mathRenderer";
 
 describe("RichText HTML and math utilities", () => {
   describe("escapeHtml", () => {

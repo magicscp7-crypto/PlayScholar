@@ -34,6 +34,29 @@ export default defineConfig({
         main: resolve(__dirname, "index.html"),
         overlay: resolve(__dirname, "overlay.html"),
       },
+      output: {
+        manualChunks(id) {
+          const normalized = id.replace(/\\/g, "/");
+          if (
+            normalized.includes("commonjsHelpers") ||
+            normalized.includes("/node_modules/react/") ||
+            normalized.includes("/node_modules/react-dom/") ||
+            normalized.includes("/node_modules/scheduler/")
+          ) {
+            return "vendor-react";
+          }
+          if (normalized.includes("/node_modules/katex/")) {
+            return "vendor-katex";
+          }
+          if (normalized.includes("/node_modules/pdfjs-dist/")) {
+            return "vendor-pdfjs";
+          }
+          if (normalized.includes("/node_modules/jszip/")) {
+            return "vendor-jszip";
+          }
+          return undefined;
+        },
+      },
     },
   },
 });

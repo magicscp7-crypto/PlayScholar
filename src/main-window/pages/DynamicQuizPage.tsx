@@ -24,8 +24,6 @@ import {
 } from "../../shared/dynamic/bufferManager";
 import {
   evaluateDynamicAttempt,
-  getMasteryLevelMeta,
-  getProbeAngleLabel,
   parseDimensionStats,
   type MasteryEvaluationResult,
 } from "../../shared/dynamic/masteryEngine";
@@ -65,13 +63,43 @@ interface DynamicQuizPageProps {
 type SubView = "quiz" | "matrix";
 type MasteryFilter = "all" | MasteryLevel;
 
+const MASTERY_STYLE_MAP: Record<
+  MasteryLevel,
+  { colorClass: string; badgeStyle: string }
+> = {
+  mastered: {
+    colorClass: "text-[var(--ps-positive)]",
+    badgeStyle:
+      "border-[var(--ps-positive)]/35 bg-[var(--ps-positive-soft)] text-[var(--ps-positive)]",
+  },
+  verified: {
+    colorClass: "text-[var(--ps-info)]",
+    badgeStyle:
+      "border-[var(--ps-info)]/35 bg-[var(--ps-info-soft)] text-[var(--ps-info)]",
+  },
+  developing: {
+    colorClass: "text-[var(--ps-accent)]",
+    badgeStyle:
+      "border-[var(--ps-accent)]/35 bg-[var(--ps-accent-soft)] text-[var(--ps-accent)]",
+  },
+  fragile: {
+    colorClass: "text-[var(--ps-warning)]",
+    badgeStyle:
+      "border-[var(--ps-warning)]/35 bg-[var(--ps-warning-soft)] text-[var(--ps-warning)]",
+  },
+  unseen: {
+    colorClass: "text-[var(--ps-text-muted)]",
+    badgeStyle:
+      "border-[var(--ps-hairline-strong)] bg-[var(--ps-raised)] text-[var(--ps-text-muted)]",
+  },
+};
+
 export function DynamicQuizPage({
   decks,
   selectedDeckId,
   onRefreshAll,
 }: DynamicQuizPageProps) {
-  const { i18n } = useTranslation();
-  const isZh = i18n.language === "zh-CN";
+  const { t } = useTranslation();
 
   const [deckId, setDeckId] = useState<string>(selectedDeckId || "all");
   const [subView, setSubView] = useState<SubView>("quiz");
@@ -255,9 +283,10 @@ export function DynamicQuizPage({
       setNoticeMsg(res.skippedReason);
     } else {
       setNoticeMsg(
-        isZh
-          ? `已预生成 ${res.generated} 道全新情景题（缓冲池就绪 ${res.readyCount} 题）`
-          : `Prefetched ${res.generated} fresh questions (${res.readyCount} ready)`,
+        t("dynamicQuizPage.prefetchedNotice", {
+          generated: res.generated,
+          readyCount: res.readyCount,
+        }),
       );
       await refreshState({ autoPrefetch: false, keepCurrent: Boolean(activeQuestion) });
     }
@@ -267,7 +296,7 @@ export function DynamicQuizPage({
     const cleared = await clearBufferedQuestions(activeDeckIds);
     activeQuestionIdRef.current = null;
     resetQuestionUi(null);
-    setNoticeMsg(isZh ? `已清空 ${cleared} 道缓冲题目` : `Cleared ${cleared} buffered questions`);
+    setNoticeMsg(t("dynamicQuizPage.clearedBufferNotice", { count: cleared }));
     await refreshState({ autoPrefetch: false, keepCurrent: false });
   };
 
@@ -285,7 +314,9 @@ export function DynamicQuizPage({
           (activeQuestion.cardType === "mcq" &&
           params.userChoice !== null &&
           activeQuestion.options?.[params.userChoice]
-            ? `误选：${activeQuestion.options[params.userChoice]}`
+            ? t("dynamicQuizPage.wrongChoiceGap", {
+                option: activeQuestion.options[params.userChoice],
+              })
             : activeQuestion.scenarioTag)
         : "";
 
@@ -359,6 +390,7 @@ export function DynamicQuizPage({
       settings.enabledAngles,
       activeDeckIds,
       onRefreshAll,
+      t,
     ],
   );
 
@@ -436,7 +468,10 @@ export function DynamicQuizPage({
       options: activeQuestion.options,
       correctOptionIndex: activeQuestion.correctOptionIndex,
       explanation: activeQuestion.trapAnalysis
-        ? `${activeQuestion.explanation}｜排雷：${activeQuestion.trapAnalysis}`
+        ? t("dynamicQuizPage.explanationWithTrap", {
+            explanation: activeQuestion.explanation,
+            trap: activeQuestion.trapAnalysis,
+          })
         : activeQuestion.explanation,
       speechQuestion: activeQuestion.speechQuestion,
       speechAnswer: activeQuestion.speechAnswer,
@@ -480,7 +515,7 @@ export function DynamicQuizPage({
     activeQuestionIdRef.current = null;
     resetQuestionUi(null);
     await refreshState({ autoPrefetch: false, keepCurrent: false });
-    setNoticeMsg(isZh ? "已重置动态掌握度与作答记录" : "Dynamic mastery reset");
+    setNoticeMsg(t("dynamicQuizPage.resetMasteryNotice"));
   };
 
   // Keyboard shortcuts in Quiz view
@@ -557,14 +592,14 @@ export function DynamicQuizPage({
           <select
             value={deckId}
             onChange={(e) => setDeckId(e.target.value)}
-            className="h-8 rounded-md border px-2.5 text-xs focus:outline-none"
+            className="h-8 rounded-md border px-2.5 text-xs focus-visible:outline-none"
             style={{
               borderColor: "var(--ps-hairline)",
               backgroundColor: "var(--ps-card)",
               color: "var(--ps-text)",
             }}
           >
-            <option value="all">{isZh ? "全部卡组" : "All Decks"}</option>
+            <option value="all">{t("dynamicQuizPage.allDecks")}</option>
             {decks.map((d) => (
               <option key={d.id} value={d.id}>
                 {d.name}
@@ -581,25 +616,27 @@ export function DynamicQuizPage({
               onClick={() => setSubView("quiz")}
               className={`flex items-center gap-1.5 rounded px-2.5 py-1 font-medium transition ${
                 subView === "quiz"
-                  ? "bg-indigo-500/20 text-indigo-300"
-                  : "text-zinc-400 hover:text-zinc-200"
+                  ? "bg-[var(--ps-accent-soft)] text-[var(--ps-accent)]"
+                  : "text-[var(--ps-text-secondary)] hover:text-[var(--ps-text)]"
               }`}
             >
               <Sparkles className="h-3.5 w-3.5" />
-              <span>{isZh ? "实时考察" : "Live Quiz"}</span>
+              <span>{t("dynamicQuizPage.tabLiveQuiz")}</span>
             </button>
             <button
               type="button"
               onClick={() => setSubView("matrix")}
               className={`flex items-center gap-1.5 rounded px-2.5 py-1 font-medium transition ${
                 subView === "matrix"
-                  ? "bg-indigo-500/20 text-indigo-300"
-                  : "text-zinc-400 hover:text-zinc-200"
+                  ? "bg-[var(--ps-accent-soft)] text-[var(--ps-accent)]"
+                  : "text-[var(--ps-text-secondary)] hover:text-[var(--ps-text)]"
               }`}
             >
               <Layers className="h-3.5 w-3.5" />
-              <span>{isZh ? "掌握图谱" : "Mastery Matrix"}</span>
-              <span className="font-mono text-[10px] opacity-75">{summary.totalUnits}</span>
+              <span>{t("dynamicQuizPage.tabMasteryMatrix")}</span>
+              <span className="font-mono text-[10px] tabular-nums opacity-75">
+                {summary.totalUnits}
+              </span>
             </button>
           </div>
         </div>
@@ -611,14 +648,14 @@ export function DynamicQuizPage({
               borderColor: "var(--ps-hairline)",
               color: "var(--ps-text-secondary)",
             }}
-            title={isZh ? "后台预生成缓冲池就绪题数 / 今日已生成" : "Ready buffer / daily generated"}
+            title={t("dynamicQuizPage.bufferTooltip")}
           >
             <span>
-              {isZh ? "缓冲池" : "Buffer"} {buffer.length}/{settings.targetBufferSize}
+              {t("dynamicQuizPage.bufferLabel")} {buffer.length}/{settings.targetBufferSize}
             </span>
             <span className="opacity-40">·</span>
             <span>
-              {isZh ? "今日" : "Today"} {dailyUsed}
+              {t("dynamicQuizPage.todayLabel")} {dailyUsed}
               {settings.dailyGenerationLimit > 0 ? `/${settings.dailyGenerationLimit}` : ""}
             </span>
           </span>
@@ -634,7 +671,7 @@ export function DynamicQuizPage({
             ) : (
               <RefreshCw className="h-3.5 w-3.5" />
             )}
-            <span>{isZh ? "预生成新题" : "Prefetch"}</span>
+            <span>{t("dynamicQuizPage.prefetchBtn")}</span>
           </button>
 
           {buffer.length > 0 && (
@@ -642,7 +679,7 @@ export function DynamicQuizPage({
               type="button"
               onClick={() => void handleClearBuffer()}
               className="ps-btn-secondary flex h-8 items-center gap-1 rounded-md px-2 text-xs"
-              title={isZh ? "清空当前缓冲池以按最新设置重新出题" : "Clear ready buffer"}
+              title={t("dynamicQuizPage.clearBufferTitle")}
             >
               <Trash2 className="h-3.5 w-3.5" />
             </button>
@@ -654,7 +691,7 @@ export function DynamicQuizPage({
       <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
         <div className="flex flex-wrap items-center gap-2">
           <span style={{ color: "var(--ps-text-muted)" }}>
-            {isZh ? "考察方式：" : "Probe angles:"}
+            {t("dynamicQuizPage.probeAnglesLabel")}
           </span>
           {ALL_PROBE_ANGLES.map((angle) => {
             const active = settings.enabledAngles.includes(angle);
@@ -665,11 +702,11 @@ export function DynamicQuizPage({
                 onClick={() => void handleToggleAngle(angle)}
                 className={`rounded-full border px-2.5 py-0.5 text-[11px] font-medium transition ${
                   active
-                    ? "border-indigo-500/40 bg-indigo-500/15 text-indigo-300"
-                    : "border-white/10 text-zinc-500 hover:text-zinc-300"
+                    ? "border-[var(--ps-accent)]/50 bg-[var(--ps-accent-soft)] text-[var(--ps-accent)]"
+                    : "border-[var(--ps-hairline-strong)] text-[var(--ps-text-muted)] hover:text-[var(--ps-text-secondary)]"
                 }`}
               >
-                {getProbeAngleLabel(angle, isZh)}
+                {t(`dynamicQuizPage.probeAngles.${angle}`)}
               </button>
             );
           })}
@@ -677,21 +714,21 @@ export function DynamicQuizPage({
 
         <div className="flex items-center gap-3 text-[11px] tabular-nums" style={{ color: "var(--ps-text-muted)" }}>
           <span>
-            {isZh ? "真正掌握" : "Mastered"}{" "}
-            <strong className="font-mono text-emerald-400">
+            {t("dynamicQuizPage.masteredShort")}{" "}
+            <strong className="font-mono text-[var(--ps-positive)]">
               {summary.masteredUnits}/{summary.totalUnits}
             </strong>
           </span>
           <span>
-            {isZh ? "薄弱" : "Fragile"}{" "}
-            <strong className="font-mono text-amber-400">{summary.fragileUnits}</strong>
+            {t("dynamicQuizPage.fragileShort")}{" "}
+            <strong className="font-mono text-[var(--ps-warning)]">{summary.fragileUnits}</strong>
           </span>
         </div>
       </div>
 
       {errorMsg && (
-        <div className="flex items-start gap-2 rounded-md border border-rose-500/30 bg-rose-500/10 px-3.5 py-2.5 text-xs text-rose-200">
-          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-rose-400" />
+        <div className="flex items-start gap-2 rounded-md border border-[var(--ps-negative)]/35 bg-[var(--ps-negative-soft)] px-3.5 py-2.5 text-xs text-[var(--ps-negative)]">
+          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-[var(--ps-negative)]" />
           <div className="min-w-0 flex-1">{errorMsg}</div>
         </div>
       )}
@@ -719,32 +756,24 @@ export function DynamicQuizPage({
             >
               {generating || reprobing ? (
                 <>
-                  <Loader2 className="h-6 w-6 animate-spin text-indigo-400" />
+                  <Loader2 className="h-6 w-6 animate-spin text-[var(--ps-accent)]" />
                   <p className="mt-3 text-sm font-medium">
-                    {isZh ? "AI 考官正在构建全新情景题..." : "AI examiner is crafting fresh scenarios..."}
+                    {t("dynamicQuizPage.generatingTitle")}
                   </p>
                   <p className="mt-1 text-xs" style={{ color: "var(--ps-text-muted)" }}>
-                    {isZh
-                      ? "每次批量生成 3 题存入缓冲池，后续切题将实现零等待"
-                      : "Generating a batch into the buffer for instant transitions"}
+                    {t("dynamicQuizPage.generatingDesc")}
                   </p>
                 </>
               ) : (
                 <>
-                  <Sparkles className="h-6 w-6 text-indigo-400" />
+                  <Sparkles className="h-6 w-6 text-[var(--ps-accent)]" />
                   <p className="mt-3 text-sm font-medium">
                     {summary.totalUnits === 0
-                      ? isZh
-                        ? "当前牌组暂无可用知识点"
-                        : "No knowledge units in this deck yet"
-                      : isZh
-                        ? "缓冲池为空，点击下方立即生成动态考题"
-                        : "Buffer is empty — generate fresh dynamic questions"}
+                      ? t("dynamicQuizPage.emptyNoUnits")
+                      : t("dynamicQuizPage.emptyBuffer")}
                   </p>
                   <p className="mt-1 max-w-md text-xs" style={{ color: "var(--ps-text-muted)" }}>
-                    {isZh
-                      ? "支持课件审计知识点与静态导入卡组，每题结合历史错因生成绝不重复的新情景。"
-                      : "Works with both audited courseware KPs and imported static decks."}
+                    {t("dynamicQuizPage.emptyDesc")}
                   </p>
                   {summary.totalUnits > 0 && (
                     <button
@@ -753,7 +782,7 @@ export function DynamicQuizPage({
                       className="ps-btn-primary mt-4 flex h-9 items-center gap-1.5 rounded-md px-4 text-xs font-medium"
                     >
                       <Sparkles className="h-3.5 w-3.5" />
-                      <span>{isZh ? "立即出题" : "Generate Questions"}</span>
+                      <span>{t("dynamicQuizPage.generateNow")}</span>
                     </button>
                   )}
                 </>
@@ -766,13 +795,13 @@ export function DynamicQuizPage({
             >
               {/* Question Header Metadata */}
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="rounded-md border border-indigo-500/35 bg-indigo-500/15 px-2 py-0.5 text-[11px] font-medium text-indigo-300">
-                    {getProbeAngleLabel(activeQuestion.probeAngle, isZh)}
+                <div className="flex min-w-0 flex-nowrap items-center gap-2">
+                  <span className="shrink-0 whitespace-nowrap rounded-md border border-[var(--ps-accent)]/40 bg-[var(--ps-accent-soft)] px-2 py-0.5 text-[11px] font-medium text-[var(--ps-accent)]">
+                    {t(`dynamicQuizPage.probeAngles.${activeQuestion.probeAngle}`)}
                   </span>
                   {activeQuestion.scenarioTag && (
                     <span
-                      className="rounded-md border px-2 py-0.5 text-[11px]"
+                      className="truncate rounded-md border px-2 py-0.5 text-[11px]"
                       style={{
                         borderColor: "var(--ps-hairline)",
                         color: "var(--ps-text-secondary)",
@@ -783,20 +812,23 @@ export function DynamicQuizPage({
                   )}
                   {currentUnit && (
                     <span
-                      className={`rounded-md border px-2 py-0.5 text-[11px] ${
-                        getMasteryLevelMeta(currentUnit.masteryLevel, isZh).badgeStyle
+                      className={`shrink-0 whitespace-nowrap rounded-md border px-2 py-0.5 text-[11px] tabular-nums ${
+                        MASTERY_STYLE_MAP[currentUnit.masteryLevel].badgeStyle
                       }`}
                     >
-                      {getMasteryLevelMeta(currentUnit.masteryLevel, isZh).label}{" "}
+                      {t(`dynamicQuizPage.masteryLevels.${currentUnit.masteryLevel}`)}{" "}
                       {Math.round(currentUnit.masteryScore)}%
                     </span>
                   )}
                 </div>
 
                 {/* 3-Dimension Progress Dots */}
-                <div className="flex items-center gap-3 text-[11px]">
+                <div className="flex shrink-0 flex-nowrap items-center gap-3 text-[11px]">
                   {unitDims && (
-                    <div className="flex items-center gap-1.5" title={isZh ? "三维考察通关进度" : "3-angle mastery progress"}>
+                    <div
+                      className="flex flex-nowrap items-center gap-1.5"
+                      title={t("dynamicQuizPage.dimsProgressTitle")}
+                    >
                       {ALL_PROBE_ANGLES.map((a) => {
                         const st = unitDims[a];
                         const passed = st.passes >= 1 && st.streak >= 1;
@@ -804,16 +836,16 @@ export function DynamicQuizPage({
                         return (
                           <span
                             key={a}
-                            className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] ${
+                            className={`inline-flex shrink-0 whitespace-nowrap items-center gap-1 rounded px-1.5 py-0.5 text-[10px] ${
                               passed
-                                ? "bg-emerald-500/15 text-emerald-300"
+                                ? "bg-[var(--ps-positive-soft)] text-[var(--ps-positive)]"
                                 : failed
-                                  ? "bg-amber-500/15 text-amber-300"
-                                  : "bg-white/5 text-zinc-500"
+                                  ? "bg-[var(--ps-warning-soft)] text-[var(--ps-warning)]"
+                                  : "bg-[var(--ps-raised)] text-[var(--ps-text-muted)]"
                             }`}
                           >
                             <span>{passed ? "●" : failed ? "▲" : "○"}</span>
-                            <span>{getProbeAngleLabel(a, isZh).slice(0, 2)}</span>
+                            <span>{t(`dynamicQuizPage.probeAngles.${a}`).slice(0, 2)}</span>
                           </span>
                         );
                       })}
@@ -824,7 +856,7 @@ export function DynamicQuizPage({
                     <button
                       type="button"
                       onClick={() => void handleTogglePeek()}
-                      className="ps-btn-secondary flex h-7 items-center gap-1 rounded px-2 text-[11px]"
+                      className="ps-btn-secondary flex h-7 shrink-0 whitespace-nowrap items-center gap-1 rounded px-2 text-[11px] tabular-nums"
                     >
                       <Eye className="h-3 w-3" />
                       <span>P.{activeQuestion.pageNumber}</span>
@@ -835,11 +867,11 @@ export function DynamicQuizPage({
                     <button
                       type="button"
                       onClick={() => void handleSkipQuestion()}
-                      className="ps-btn-secondary flex h-7 items-center gap-1 rounded px-2 text-[11px]"
-                      title={isZh ? "跳过此题" : "Skip question"}
+                      className="ps-btn-secondary flex h-7 shrink-0 whitespace-nowrap items-center gap-1 rounded px-2 text-[11px]"
+                      title={t("dynamicQuizPage.skipTitle")}
                     >
                       <SkipForward className="h-3 w-3" />
-                      <span>{isZh ? "换一题" : "Skip"}</span>
+                      <span>{t("dynamicQuizPage.skipBtn")}</span>
                     </button>
                   )}
                 </div>
@@ -848,10 +880,10 @@ export function DynamicQuizPage({
               {/* Source KP Subtitle */}
               {currentUnit && (
                 <div className="text-xs" style={{ color: "var(--ps-text-muted)" }}>
-                  {isZh ? "考察知识点：" : "Knowledge Point: "}
+                  {t("dynamicQuizPage.knowledgePointLabel")}
                   <span style={{ color: "var(--ps-text-secondary)" }}>{currentUnit.title}</span>
                   {activeQuestion.sourceTitle && (
-                    <span>
+                    <span className="tabular-nums">
                       {" "}
                       · {activeQuestion.sourceTitle} (P.{activeQuestion.pageNumber})
                     </span>
@@ -861,10 +893,10 @@ export function DynamicQuizPage({
 
               {/* Optional Slide Peek */}
               {showPeek && peekImgUrl && (
-                <div className="overflow-hidden rounded-md border border-white/10 bg-black/30 p-2">
+                <div className="overflow-hidden rounded-md border border-[var(--ps-hairline)] bg-[var(--ps-raised)] p-2">
                   <img
                     src={peekImgUrl}
-                    alt={`Page ${activeQuestion.pageNumber}`}
+                    alt={t("dynamicQuizPage.pageAlt", { page: activeQuestion.pageNumber })}
                     className="mx-auto max-h-72 rounded object-contain"
                   />
                 </div>
@@ -882,13 +914,13 @@ export function DynamicQuizPage({
               {activeQuestion.cardType === "mcq" && !revealed && (
                 <div className="flex items-center gap-2 text-xs">
                   <span style={{ color: "var(--ps-text-muted)" }}>
-                    {isZh ? "作答把握度：" : "Confidence:"}
+                    {t("dynamicQuizPage.confidenceLabel")}
                   </span>
                   {(
                     [
-                      ["confident", isZh ? "笃定" : "Confident"],
-                      ["unsure", isZh ? "模糊" : "Unsure"],
-                      ["guess", isZh ? "蒙的" : "Guess"],
+                      ["confident", t("dynamicQuizPage.confidenceConfident")],
+                      ["unsure", t("dynamicQuizPage.confidenceUnsure")],
+                      ["guess", t("dynamicQuizPage.confidenceGuess")],
                     ] as [AnswerConfidence, string][]
                   ).map(([val, label]) => (
                     <button
@@ -897,8 +929,8 @@ export function DynamicQuizPage({
                       onClick={() => setConfidence(val)}
                       className={`rounded-md border px-2.5 py-1 text-[11px] transition ${
                         confidence === val
-                          ? "border-indigo-500/45 bg-indigo-500/15 text-indigo-300"
-                          : "border-white/10 text-zinc-400 hover:text-zinc-200"
+                          ? "border-[var(--ps-accent)] bg-[var(--ps-accent-soft)] text-[var(--ps-accent)]"
+                          : "border-[var(--ps-hairline-strong)] text-[var(--ps-text-secondary)] hover:text-[var(--ps-text)]"
                       }`}
                     >
                       {label}
@@ -915,14 +947,16 @@ export function DynamicQuizPage({
                     const isSelected = selectedOption === origIdx;
                     const isCorrectOpt = origIdx === activeQuestion.correctOptionIndex;
                     let optClasses =
-                      "border-white/10 hover:border-indigo-400/40 hover:bg-white/[0.03]";
+                      "border-[var(--ps-hairline-strong)] hover:border-[var(--ps-accent)] hover:bg-[var(--ps-raised)]";
                     if (revealed) {
                       if (isCorrectOpt) {
-                        optClasses = "border-emerald-500/50 bg-emerald-500/12 text-emerald-100";
+                        optClasses =
+                          "border-[var(--ps-positive)]/50 bg-[var(--ps-positive-soft)] text-[var(--ps-text)]";
                       } else if (isSelected && !isCorrectOpt) {
-                        optClasses = "border-rose-500/50 bg-rose-500/12 text-rose-100";
+                        optClasses =
+                          "border-[var(--ps-negative)]/50 bg-[var(--ps-negative-soft)] text-[var(--ps-text)]";
                       } else {
-                        optClasses = "border-white/5 opacity-55";
+                        optClasses = "border-[var(--ps-hairline)] opacity-55";
                       }
                     }
 
@@ -934,17 +968,17 @@ export function DynamicQuizPage({
                         onClick={() => handleChooseMcq(dispIdx)}
                         className={`flex w-full items-start gap-3 rounded-md border px-3.5 py-2.5 text-left text-sm transition ${optClasses}`}
                       >
-                        <span className="mt-0.5 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded border border-white/15 font-mono text-[11px]">
+                        <span className="mt-0.5 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded border border-[var(--ps-hairline-strong)] font-mono text-[11px]">
                           {String.fromCharCode(65 + dispIdx)}
                         </span>
                         <span className="min-w-0 flex-1 leading-relaxed">
                           <RichText text={optText} />
                         </span>
                         {revealed && isCorrectOpt && (
-                          <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-400" />
+                          <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-[var(--ps-positive)]" />
                         )}
                         {revealed && isSelected && !isCorrectOpt && (
-                          <XCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-400" />
+                          <XCircle className="mt-0.5 h-4 w-4 shrink-0 text-[var(--ps-negative)]" />
                         )}
                       </button>
                     );
@@ -959,22 +993,38 @@ export function DynamicQuizPage({
                   onClick={() => setRevealed(true)}
                   className="ps-btn-primary h-9 rounded-md px-4 text-xs font-medium"
                 >
-                  {isZh ? "揭晓答案 (Space)" : "Reveal Answer (Space)"}
+                  {t("dynamicQuizPage.revealAnswer")}
                 </button>
               )}
 
               {activeQuestion.cardType === "cloze" && revealed && !lastEval && (
                 <div className="space-y-2">
                   <div className="text-xs" style={{ color: "var(--ps-text-muted)" }}>
-                    {isZh ? "请如实评估你的掌握程度：" : "Rate your recall:"}
+                    {t("dynamicQuizPage.rateRecall")}
                   </div>
                   <div className="grid grid-cols-4 gap-2">
                     {(
                       [
-                        [Rating.Again, isZh ? "不会 / 错" : "Again", "border-rose-500/40 bg-rose-500/12 text-rose-300"],
-                        [Rating.Hard, isZh ? "模糊 / 勉强" : "Hard", "border-amber-500/40 bg-amber-500/12 text-amber-300"],
-                        [Rating.Good, isZh ? "掌握" : "Good", "border-emerald-500/40 bg-emerald-500/12 text-emerald-300"],
-                        [Rating.Easy, isZh ? "秒答" : "Easy", "border-sky-500/40 bg-sky-500/12 text-sky-300"],
+                        [
+                          Rating.Again,
+                          t("dynamicQuizPage.gradeAgain"),
+                          "border-[var(--ps-negative)]/40 bg-[var(--ps-negative-soft)] text-[var(--ps-negative)]",
+                        ],
+                        [
+                          Rating.Hard,
+                          t("dynamicQuizPage.gradeHard"),
+                          "border-[var(--ps-warning)]/40 bg-[var(--ps-warning-soft)] text-[var(--ps-warning)]",
+                        ],
+                        [
+                          Rating.Good,
+                          t("dynamicQuizPage.gradeGood"),
+                          "border-[var(--ps-positive)]/40 bg-[var(--ps-positive-soft)] text-[var(--ps-positive)]",
+                        ],
+                        [
+                          Rating.Easy,
+                          t("dynamicQuizPage.gradeEasy"),
+                          "border-[var(--ps-info)]/40 bg-[var(--ps-info-soft)] text-[var(--ps-info)]",
+                        ],
                       ] as [Grade, string, string][]
                     ).map(([grade, label, cls]) => (
                       <button
@@ -999,16 +1049,16 @@ export function DynamicQuizPage({
                   {activeQuestion.explanation && (
                     <div className="text-xs leading-relaxed" style={{ color: "var(--ps-text-secondary)" }}>
                       <strong className="mr-1.5" style={{ color: "var(--ps-text)" }}>
-                        {isZh ? "解析：" : "Explanation:"}
+                        {t("dynamicQuizPage.explanationLabel")}
                       </strong>
                       <RichText text={activeQuestion.explanation} />
                     </div>
                   )}
 
                   {activeQuestion.trapAnalysis && (
-                    <div className="rounded-md border border-amber-500/25 bg-amber-500/8 px-3 py-2 text-xs text-amber-200">
-                      <strong className="mr-1.5 text-amber-300">
-                        {isZh ? "排雷要点：" : "Trap Analysis:"}
+                    <div className="rounded-md border border-[var(--ps-warning)]/30 bg-[var(--ps-warning-soft)] px-3 py-2 text-xs text-[var(--ps-text)]">
+                      <strong className="mr-1.5 text-[var(--ps-warning)]">
+                        {t("dynamicQuizPage.trapAnalysisLabel")}
                       </strong>
                       <RichText text={activeQuestion.trapAnalysis} />
                     </div>
@@ -1024,29 +1074,29 @@ export function DynamicQuizPage({
                     >
                       <div className="flex flex-wrap items-center gap-2">
                         <span style={{ color: "var(--ps-text-muted)" }}>
-                          {isZh ? "知识点状态：" : "KP Mastery:"}
+                          {t("dynamicQuizPage.kpMasteryLabel")}
                         </span>
-                        <span className={getMasteryLevelMeta(lastEval.prevLevel, isZh).colorClass}>
-                          {getMasteryLevelMeta(lastEval.prevLevel, isZh).label}
+                        <span className={MASTERY_STYLE_MAP[lastEval.prevLevel].colorClass}>
+                          {t(`dynamicQuizPage.masteryLevels.${lastEval.prevLevel}`)}
                         </span>
                         <span>→</span>
                         <span
-                          className={`font-medium ${
-                            getMasteryLevelMeta(lastEval.result.masteryLevel, isZh).colorClass
+                          className={`font-medium tabular-nums ${
+                            MASTERY_STYLE_MAP[lastEval.result.masteryLevel].colorClass
                           }`}
                         >
-                          {getMasteryLevelMeta(lastEval.result.masteryLevel, isZh).label} (
+                          {t(`dynamicQuizPage.masteryLevels.${lastEval.result.masteryLevel}`)} (
                           {lastEval.result.masteryScore}%)
                         </span>
                         <span style={{ color: "var(--ps-text-muted)" }}>
-                          · {isZh ? "下次考察：" : "Next due: "}
-                          <strong className="font-mono">
+                          · {t("dynamicQuizPage.nextDueLabel")}
+                          <strong className="font-mono tabular-nums">
                             {formatIntervalPreview(new Date(lastEval.result.dueAt))}
                           </strong>
                         </span>
                         {lastEval.result.intervalCappedByGate && (
-                          <span className="rounded bg-indigo-500/15 px-1.5 py-0.5 text-[10px] text-indigo-300">
-                            {isZh ? "多维门控：待跨维度验证" : "Gated: needs another angle"}
+                          <span className="rounded bg-[var(--ps-accent-soft)] px-1.5 py-0.5 text-[10px] text-[var(--ps-accent)]">
+                            {t("dynamicQuizPage.gatedBadge")}
                           </span>
                         )}
                       </div>
@@ -1068,7 +1118,7 @@ export function DynamicQuizPage({
                           ) : (
                             <Target className="h-3.5 w-3.5" />
                           )}
-                          <span>{isZh ? "换个角度立刻再考" : "Re-probe Another Angle"}</span>
+                          <span>{t("dynamicQuizPage.reprobeBtn")}</span>
                         </button>
 
                         <button
@@ -1080,12 +1130,8 @@ export function DynamicQuizPage({
                           <BookmarkPlus className="h-3.5 w-3.5" />
                           <span>
                             {savedStaticId === activeQuestion.id
-                              ? isZh
-                                ? "已存为静态卡"
-                                : "Saved"
-                              : isZh
-                                ? "存为静态卡"
-                                : "Save as Card"}
+                              ? t("dynamicQuizPage.savedStatic")
+                              : t("dynamicQuizPage.saveStatic")}
                           </span>
                         </button>
                       </div>
@@ -1095,7 +1141,7 @@ export function DynamicQuizPage({
                         onClick={() => void handleNextQuestion()}
                         className="ps-btn-primary flex h-9 items-center gap-1.5 rounded-md px-4 text-xs font-medium"
                       >
-                        <span>{isZh ? "下一题 (Enter)" : "Next (Enter)"}</span>
+                        <span>{t("dynamicQuizPage.nextBtn")}</span>
                       </button>
                     </div>
                   )}
@@ -1118,32 +1164,34 @@ export function DynamicQuizPage({
           >
             <div className="pr-4">
               <div className="text-[11px]" style={{ color: "var(--ps-text-muted)" }}>
-                {isZh ? "真正掌握" : "Mastered"}
+                {t("dynamicQuizPage.matrixMastered")}
               </div>
-              <div className="mt-1.5 text-2xl font-medium tabular-nums text-emerald-400">
+              <div className="mt-1.5 text-2xl font-medium tabular-nums text-[var(--ps-positive)]">
                 {summary.masteredUnits}
-                <span className="ml-1 text-xs text-zinc-500">/ {summary.totalUnits}</span>
+                <span className="ml-1 text-xs text-[var(--ps-text-muted)]">
+                  / {summary.totalUnits}
+                </span>
               </div>
             </div>
             <div className="px-4" style={{ borderColor: "var(--ps-hairline)" }}>
               <div className="text-[11px]" style={{ color: "var(--ps-text-muted)" }}>
-                {isZh ? "已验证 / 发展中" : "Verified / Developing"}
+                {t("dynamicQuizPage.matrixVerifiedDeveloping")}
               </div>
-              <div className="mt-1.5 text-2xl font-medium tabular-nums text-sky-400">
+              <div className="mt-1.5 text-2xl font-medium tabular-nums text-[var(--ps-info)]">
                 {summary.verifiedUnits + summary.developingUnits}
               </div>
             </div>
             <div className="px-4" style={{ borderColor: "var(--ps-hairline)" }}>
               <div className="text-[11px]" style={{ color: "var(--ps-text-muted)" }}>
-                {isZh ? "薄弱待排雷" : "Fragile"}
+                {t("dynamicQuizPage.matrixFragile")}
               </div>
-              <div className="mt-1.5 text-2xl font-medium tabular-nums text-amber-400">
+              <div className="mt-1.5 text-2xl font-medium tabular-nums text-[var(--ps-warning)]">
                 {summary.fragileUnits}
               </div>
             </div>
             <div className="pl-4" style={{ borderColor: "var(--ps-hairline)" }}>
               <div className="text-[11px]" style={{ color: "var(--ps-text-muted)" }}>
-                {isZh ? "今日动态考察" : "Attempts Today"}
+                {t("dynamicQuizPage.matrixAttemptsToday")}
               </div>
               <div className="mt-1.5 text-2xl font-medium tabular-nums">
                 {summary.attemptsToday}
@@ -1156,12 +1204,12 @@ export function DynamicQuizPage({
             <div className="flex flex-wrap items-center gap-1.5">
               {(
                 [
-                  ["all", isZh ? "全部" : "All"],
-                  ["fragile", isZh ? "薄弱" : "Fragile"],
-                  ["developing", isZh ? "发展中" : "Developing"],
-                  ["verified", isZh ? "已验证" : "Verified"],
-                  ["mastered", isZh ? "真正掌握" : "Mastered"],
-                  ["unseen", isZh ? "未测" : "Unseen"],
+                  ["all", t("dynamicQuizPage.filterAll")],
+                  ["fragile", t("dynamicQuizPage.filterFragile")],
+                  ["developing", t("dynamicQuizPage.filterDeveloping")],
+                  ["verified", t("dynamicQuizPage.filterVerified")],
+                  ["mastered", t("dynamicQuizPage.filterMastered")],
+                  ["unseen", t("dynamicQuizPage.filterUnseen")],
                 ] as [MasteryFilter, string][]
               ).map(([f, label]) => (
                 <button
@@ -1170,8 +1218,8 @@ export function DynamicQuizPage({
                   onClick={() => setMasteryFilter(f)}
                   className={`rounded-md border px-2.5 py-1 text-xs transition ${
                     masteryFilter === f
-                      ? "border-indigo-500/40 bg-indigo-500/15 text-indigo-300"
-                      : "border-white/10 text-zinc-400 hover:text-zinc-200"
+                      ? "border-[var(--ps-accent)] bg-[var(--ps-accent-soft)] text-[var(--ps-accent)]"
+                      : "border-[var(--ps-hairline-strong)] text-[var(--ps-text-secondary)] hover:text-[var(--ps-text)]"
                   }`}
                 >
                   {label}
@@ -1184,8 +1232,8 @@ export function DynamicQuizPage({
                 type="text"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder={isZh ? "搜索知识点..." : "Search KPs..."}
-                className="h-8 w-44 rounded-md border px-2.5 text-xs focus:outline-none"
+                placeholder={t("dynamicQuizPage.searchPlaceholder")}
+                className="h-8 w-44 rounded-md border px-2.5 text-xs focus-visible:outline-none"
                 style={{
                   borderColor: "var(--ps-hairline)",
                   backgroundColor: "var(--ps-card)",
@@ -1200,7 +1248,7 @@ export function DynamicQuizPage({
                   className="ps-btn-secondary flex h-8 items-center gap-1 rounded-md px-2.5 text-xs"
                 >
                   <RotateCcw className="h-3.5 w-3.5" />
-                  <span>{isZh ? "重置掌握度" : "Reset"}</span>
+                  <span>{t("dynamicQuizPage.resetBtn")}</span>
                 </button>
               ) : (
                 <div className="flex items-center gap-1.5">
@@ -1209,14 +1257,14 @@ export function DynamicQuizPage({
                     onClick={() => void handleResetDynamic()}
                     className="h-7 rounded-md bg-rose-600 px-2.5 text-xs text-white"
                   >
-                    {isZh ? "确认重置" : "Confirm"}
+                    {t("dynamicQuizPage.confirmResetBtn")}
                   </button>
                   <button
                     type="button"
                     onClick={() => setConfirmReset(false)}
                     className="ps-btn-secondary h-7 rounded-md px-2 text-xs"
                   >
-                    {isZh ? "取消" : "Cancel"}
+                    {t("dynamicQuizPage.cancelBtn")}
                   </button>
                 </div>
               )}
@@ -1233,13 +1281,13 @@ export function DynamicQuizPage({
           >
             {filteredUnits.length === 0 ? (
               <div className="py-10 text-center text-xs" style={{ color: "var(--ps-text-muted)" }}>
-                {isZh ? "暂无匹配的知识点" : "No matching knowledge points"}
+                {t("dynamicQuizPage.noMatchingUnits")}
               </div>
             ) : (
               filteredUnits.map((unit) => {
                 const key = `${unit.deckId}::${unit.kpId}`;
                 const dims = parseDimensionStats(unit.dimensionStatsJson);
-                const meta = getMasteryLevelMeta(unit.masteryLevel, isZh);
+                const meta = MASTERY_STYLE_MAP[unit.masteryLevel];
                 const isExpanded = expandedKpKey === key;
                 const dueMs = new Date(unit.dueAt).getTime();
                 const isDueNow = Number.isNaN(dueMs) || dueMs <= Date.now();
@@ -1248,14 +1296,15 @@ export function DynamicQuizPage({
                   <div key={key} style={{ borderColor: "var(--ps-hairline)" }}>
                     <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
                       <div className="min-w-0 flex-1">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <span className="truncate text-sm font-medium">{unit.title}</span>
+                        <div className="flex flex-nowrap items-center gap-2">
+                          <span className="min-w-0 truncate text-sm font-medium">{unit.title}</span>
                           <span
-                            className={`rounded border px-1.5 py-0.5 text-[10px] ${meta.badgeStyle}`}
+                            className={`shrink-0 whitespace-nowrap rounded border px-1.5 py-0.5 text-[10px] tabular-nums ${meta.badgeStyle}`}
                           >
-                            {meta.label} {Math.round(unit.masteryScore)}%
+                            {t(`dynamicQuizPage.masteryLevels.${unit.masteryLevel}`)}{" "}
+                            {Math.round(unit.masteryScore)}%
                           </span>
-                          <span className="font-mono text-[10px] text-zinc-500">
+                          <span className="shrink-0 whitespace-nowrap font-mono text-[10px] tabular-nums text-[var(--ps-text-muted)]">
                             {unit.priorityTier} · P.{unit.pageNumber}
                           </span>
                         </div>
@@ -1268,7 +1317,7 @@ export function DynamicQuizPage({
                       </div>
 
                       {/* 3-Dimension status badges */}
-                      <div className="flex items-center gap-1.5">
+                      <div className="flex shrink-0 flex-nowrap items-center gap-1.5">
                         {ALL_PROBE_ANGLES.map((a) => {
                           const st = dims[a];
                           const passed = st.passes >= 1 && st.streak >= 1;
@@ -1276,34 +1325,31 @@ export function DynamicQuizPage({
                           return (
                             <span
                               key={a}
-                              className={`rounded px-1.5 py-0.5 text-[10px] ${
+                              className={`shrink-0 whitespace-nowrap rounded px-1.5 py-0.5 text-[10px] ${
                                 passed
-                                  ? "bg-emerald-500/15 text-emerald-300"
+                                  ? "bg-[var(--ps-positive-soft)] text-[var(--ps-positive)]"
                                   : failed
-                                    ? "bg-amber-500/15 text-amber-300"
-                                    : "bg-white/5 text-zinc-500"
+                                    ? "bg-[var(--ps-warning-soft)] text-[var(--ps-warning)]"
+                                    : "bg-[var(--ps-raised)] text-[var(--ps-text-muted)]"
                               }`}
                             >
-                              {getProbeAngleLabel(a, isZh).slice(0, 2)} {passed ? "✓" : failed ? "!" : "·"}
+                              {t(`dynamicQuizPage.probeAngles.${a}`).slice(0, 2)}{" "}
+                              {passed ? "✓" : failed ? "!" : "·"}
                             </span>
                           );
                         })}
                       </div>
 
                       {/* Next due & Actions */}
-                      <div className="flex items-center gap-2">
+                      <div className="flex shrink-0 flex-nowrap items-center gap-2">
                         <span
-                          className="w-16 text-right font-mono text-[11px] tabular-nums"
+                          className="w-16 shrink-0 whitespace-nowrap text-right font-mono text-[11px] tabular-nums"
                           style={{ color: isDueNow ? "var(--ps-accent)" : "var(--ps-text-muted)" }}
                         >
                           {unit.reps === 0
-                            ? isZh
-                              ? "待首测"
-                              : "New"
+                            ? t("dynamicQuizPage.statusNew")
                             : isDueNow
-                              ? isZh
-                                ? "已到期"
-                                : "Due"
+                              ? t("dynamicQuizPage.statusDue")
                               : formatIntervalPreview(new Date(unit.dueAt))}
                         </span>
 
@@ -1311,16 +1357,16 @@ export function DynamicQuizPage({
                           type="button"
                           disabled={reprobing}
                           onClick={() => void handleReprobeCurrentKp(unit)}
-                          className="ps-btn-secondary flex h-7 items-center gap-1 rounded px-2 text-[11px]"
+                          className="ps-btn-secondary flex h-7 shrink-0 whitespace-nowrap items-center gap-1 rounded px-2 text-[11px]"
                         >
                           <Target className="h-3 w-3" />
-                          <span>{isZh ? "定向考" : "Drill"}</span>
+                          <span>{t("dynamicQuizPage.drillBtn")}</span>
                         </button>
 
                         <button
                           type="button"
                           onClick={() => void handleExpandHistory(unit)}
-                          className="ps-btn-secondary flex h-7 items-center gap-1 rounded px-2 text-[11px]"
+                          className="ps-btn-secondary flex h-7 shrink-0 whitespace-nowrap items-center gap-1 rounded px-2 text-[11px] tabular-nums"
                         >
                           <History className="h-3 w-3" />
                           <span>{unit.reps}</span>
@@ -1338,16 +1384,16 @@ export function DynamicQuizPage({
                         }}
                       >
                         <div className="font-medium" style={{ color: "var(--ps-text-secondary)" }}>
-                          {isZh ? "历史不重复变式作答轨迹" : "Past Non-Repeating Attempts"}
+                          {t("dynamicQuizPage.historyTitle")}
                         </div>
                         {loadingHistory ? (
-                          <div className="flex items-center gap-1.5 text-zinc-400">
+                          <div className="flex items-center gap-1.5 text-[var(--ps-text-secondary)]">
                             <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                            <span>{isZh ? "加载中..." : "Loading..."}</span>
+                            <span>{t("dynamicQuizPage.loading")}</span>
                           </div>
                         ) : kpHistory.length === 0 ? (
-                          <div className="text-zinc-500">
-                            {isZh ? "尚未对该知识点进行过动态考察" : "No dynamic attempts yet"}
+                          <div className="text-[var(--ps-text-muted)]">
+                            {t("dynamicQuizPage.noAttemptsYet")}
                           </div>
                         ) : (
                           <div className="space-y-2">
@@ -1361,21 +1407,27 @@ export function DynamicQuizPage({
                                 }}
                               >
                                 <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
-                                  <div className="flex items-center gap-2">
+                                  <div className="flex flex-nowrap items-center gap-2">
                                     <span
                                       className={
-                                        log.isCorrect ? "text-emerald-400" : "text-rose-400"
+                                        log.isCorrect
+                                          ? "text-[var(--ps-positive)]"
+                                          : "text-[var(--ps-negative)]"
                                       }
                                     >
                                       {log.isCorrect ? "✓" : "✗"}
                                     </span>
-                                    <span className="font-medium">
-                                      {getProbeAngleLabel(log.probeAngle, isZh)}
+                                    <span className="shrink-0 whitespace-nowrap font-medium">
+                                      {t(`dynamicQuizPage.probeAngles.${log.probeAngle}`)}
                                     </span>
-                                    <span className="text-zinc-400">{log.scenarioTag}</span>
-                                    <span className="text-zinc-500">({log.confidence})</span>
+                                    <span className="truncate text-[var(--ps-text-secondary)]">
+                                      {log.scenarioTag}
+                                    </span>
+                                    <span className="shrink-0 whitespace-nowrap text-[var(--ps-text-muted)]">
+                                      ({log.confidence})
+                                    </span>
                                   </div>
-                                  <span className="font-mono text-[10px] text-zinc-500">
+                                  <span className="shrink-0 whitespace-nowrap font-mono text-[10px] tabular-nums text-[var(--ps-text-muted)]">
                                     {new Date(log.answeredAt).toLocaleString()}
                                   </span>
                                 </div>
@@ -1383,8 +1435,8 @@ export function DynamicQuizPage({
                                   <RichText text={log.question} />
                                 </div>
                                 {log.diagnosedGap && (
-                                  <div className="mt-1 text-[11px] text-amber-300">
-                                    {isZh ? "记录误区：" : "Gap: "}
+                                  <div className="mt-1 text-[11px] text-[var(--ps-warning)]">
+                                    {t("dynamicQuizPage.gapLabel")}
                                     {log.diagnosedGap}
                                   </div>
                                 )}

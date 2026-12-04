@@ -1,13 +1,18 @@
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
+  Check,
   CheckCircle2,
-  Cpu,
+  Cloud,
+  Download,
   Headphones,
+  Link2,
   PlugZap,
   Plus,
+  RotateCcw,
   Save,
   Trash2,
+  Type,
   Upload,
   Volume2,
   XCircle,
@@ -28,6 +33,7 @@ import {
   type SpeechLangMode,
   type TtsEngineKind,
   type VoiceSettings,
+  type VoiceStudyStyle,
 } from "../../shared/audio/ttsEngine";
 import {
   DEFAULT_AI_SETTINGS,
@@ -38,16 +44,46 @@ import {
   type SavedAiProfile,
 } from "../../shared/ipc/documents";
 import {
+  DEFAULT_AUDIO_DUCKING_CONFIG,
+  getAudioDuckingConfig,
+  saveAudioDuckingConfig,
+  type AudioDuckingConfig,
+} from "../../shared/ipc/audioDucking";
+import {
+  DEFAULT_FEEDBACK_SETTINGS,
+  getFeedbackSettings,
+  saveFeedbackSettings,
+  type FeedbackSettings,
+} from "../../shared/ipc/feedback";
+import {
   getAutostartEnabled,
   getMcpBinaryPath,
   setAutostartEnabled,
 } from "../../shared/ipc/overlay";
-import { exportFullBackupBase64, importFullBackupBase64 } from "../../shared/ipc/db";
+import {
+  exportFullBackupBase64,
+  importFullBackupBase64,
+  listDecks,
+  listReviewLogsForOptimizer,
+} from "../../shared/ipc/db";
+import {
+  DEFAULT_SYNC_SETTINGS,
+  ankiConnectPing,
+  ankiConnectPullDeck,
+  ankiConnectPushDeck,
+  getSyncSettings,
+  saveSyncSettings,
+  testWebDavConnection,
+  webDavPullBackup,
+  webDavPushBackup,
+  type SyncSettings,
+} from "../../shared/ipc/sync";
+import type { DeckRecord } from "../../shared/types";
 import { triggerBase64Download } from "../../shared/exporters/deckExporter";
 import { loadFsrsPrefs, saveFsrsPrefs, type FsrsUserPreferences } from "../../shared/fsrs/scheduler";
+import { optimizeFsrsWeights, type FsrsOptimizationResult } from "../../shared/fsrs/optimizer";
 import {
   STUDY_LANG_OPTIONS,
-  getStudyLangMeta,
   loadStudyLanguagePrefs,
   saveStudyLanguagePrefs,
   subscribeStudyLanguagePrefsChanged,
@@ -67,11 +103,64 @@ import {
   type DynamicReasoningEffort,
   type ProbeAngle,
 } from "../../shared/ipc/dynamic";
-import { getProbeAngleLabel } from "../../shared/dynamic/masteryEngine";
+import {
+  PALETTE_ACCENTS,
+  PALETTE_BASES,
+  loadThemeSettings,
+  resolveEffectiveTheme,
+  saveThemeSettings,
+  subscribeThemeChanged,
+  type PaletteAccent,
+  type PaletteBase,
+  type ThemeMode,
+  type ThemeSettings,
+} from "../../shared/preferences/theme";
+import {
+  DEFAULT_FONT_SETTINGS,
+  SYSTEM_MONO_FONT_PRESETS,
+  SYSTEM_UI_FONT_PRESETS,
+  deleteCustomFont,
+  deleteFontPack,
+  downloadFontPack,
+  importFontBytes,
+  listFontPacks,
+  loadFontSettings,
+  saveFontSettings,
+  subscribeFontDownloadProgress,
+  subscribeFontSettingsChanged,
+  type CustomFontFile,
+  type FontChoice,
+  type FontDownloadProgress,
+  type FontPackCatalog,
+  type FontPackInfo,
+  type FontSettings,
+} from "../../shared/preferences/fonts";
+
+function arrayBufferToBase64(buf: ArrayBuffer): string {
+  const bytes = new Uint8Array(buf);
+  const chunkSize = 0x8000;
+  let binary = "";
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+  }
+  return btoa(binary);
+}
+
+function encodeFontChoiceValue(choice: FontChoice): string {
+  if (choice.kind === "pack" && choice.packId) {
+    return `pack:${choice.packId}`;
+  }
+  if (choice.kind === "custom" && choice.file) {
+    return `custom:${choice.file}`;
+  }
+  if (choice.kind === "system" && choice.family.trim()) {
+    return `sys:${choice.family.trim()}`;
+  }
+  return "";
+}
 
 interface ProviderPreset {
   id: string;
-  label: string;
   textBaseUrl: string;
   textModel: string;
   visionSameAsText: boolean;
@@ -82,7 +171,6 @@ interface ProviderPreset {
 const PROVIDER_PRESETS: ProviderPreset[] = [
   {
     id: "deepseek",
-    label: "DeepSeek + 通义视觉",
     textBaseUrl: "https://api.deepseek.com/v1",
     textModel: "deepseek-chat",
     visionSameAsText: false,
@@ -91,7 +179,6 @@ const PROVIDER_PRESETS: ProviderPreset[] = [
   },
   {
     id: "qwen",
-    label: "通义千问 DashScope",
     textBaseUrl: "https://dashscope.aliyuncs.com/compatible-mode/v1",
     textModel: "qwen-plus",
     visionSameAsText: false,
@@ -100,7 +187,6 @@ const PROVIDER_PRESETS: ProviderPreset[] = [
   },
   {
     id: "gemini",
-    label: "Google Gemini (OpenAI 兼容)",
     textBaseUrl: "https://generativelanguage.googleapis.com/v1beta/openai",
     textModel: "gemini-2.5-flash",
     visionSameAsText: true,
@@ -109,7 +195,6 @@ const PROVIDER_PRESETS: ProviderPreset[] = [
   },
   {
     id: "siliconflow",
-    label: "硅基流动 SiliconFlow",
     textBaseUrl: "https://api.siliconflow.cn/v1",
     textModel: "deepseek-ai/DeepSeek-V3",
     visionSameAsText: false,
@@ -118,7 +203,6 @@ const PROVIDER_PRESETS: ProviderPreset[] = [
   },
   {
     id: "openrouter",
-    label: "OpenRouter",
     textBaseUrl: "https://openrouter.ai/api/v1",
     textModel: "google/gemini-2.5-flash",
     visionSameAsText: true,
@@ -127,7 +211,6 @@ const PROVIDER_PRESETS: ProviderPreset[] = [
   },
   {
     id: "ollama",
-    label: "本地 Ollama",
     textBaseUrl: "http://127.0.0.1:11434/v1",
     textModel: "qwen2.5:7b",
     visionSameAsText: false,
@@ -136,7 +219,6 @@ const PROVIDER_PRESETS: ProviderPreset[] = [
   },
   {
     id: "manual_bridge",
-    label: "手动桥接（桌面端 / 网页端 AI）",
     textBaseUrl: "manual://bridge",
     textModel: "manual-bridge",
     visionSameAsText: true,
@@ -144,6 +226,46 @@ const PROVIDER_PRESETS: ProviderPreset[] = [
     visionModel: "manual-bridge",
   },
 ];
+
+const PALETTE_SWATCH_COLORS: Record<
+  "light" | "dark",
+  {
+    bases: Record<PaletteBase, { page: string; card: string }>;
+    accents: Record<PaletteAccent, string>;
+  }
+> = {
+  light: {
+    bases: {
+      warm: { page: "#faf7f2", card: "#efeae0" },
+      slate: { page: "#f7f8fa", card: "#e8ecf2" },
+      moss: { page: "#f5f6f3", card: "#e4ebe6" },
+    },
+    accents: {
+      ochre: "#b4690e",
+      cobalt: "#2563eb",
+      moss: "#1f7a53",
+    },
+  },
+  dark: {
+    bases: {
+      warm: { page: "#15130f", card: "#25211c" },
+      slate: { page: "#0f131a", card: "#1e2532" },
+      moss: { page: "#0f1412", card: "#1e2723" },
+    },
+    accents: {
+      ochre: "#e0a243",
+      cobalt: "#5b9cf6",
+      moss: "#4dc28d",
+    },
+  },
+};
+
+function getDiagonalTagKey(base: PaletteBase, accent: PaletteAccent): string | null {
+  if (base === "warm" && accent === "ochre") return "settingsPage.themeMatrix.diagonals.a";
+  if (base === "slate" && accent === "cobalt") return "settingsPage.themeMatrix.diagonals.b";
+  if (base === "moss" && accent === "moss") return "settingsPage.themeMatrix.diagonals.c";
+  return null;
+}
 
 interface SettingsPageProps {
   scrollToSection?: string | null;
@@ -154,8 +276,7 @@ export function SettingsPage({
   scrollToSection,
   onScrolledToSection,
 }: SettingsPageProps = {}) {
-  const { i18n } = useTranslation();
-  const isZh = i18n.language === "zh-CN";
+  const { t } = useTranslation();
 
   useEffect(() => {
     if (!scrollToSection) return;
@@ -171,6 +292,12 @@ export function SettingsPage({
 
   const [settings, setSettings] = useState<AiSettings>(DEFAULT_AI_SETTINGS);
   const [voiceSettings, setVoiceSettings] = useState<VoiceSettings>(() => loadVoiceSettings());
+  const [audioDucking, setAudioDucking] = useState<AudioDuckingConfig>(
+    DEFAULT_AUDIO_DUCKING_CONFIG,
+  );
+  const [feedbackSettings, setFeedbackSettings] = useState<FeedbackSettings>(
+    DEFAULT_FEEDBACK_SETTINGS,
+  );
   const [langPrefs, setLangPrefs] = useState<StudyLanguagePrefs>(() => loadStudyLanguagePrefs());
   const [testingVoice, setTestingVoice] = useState(false);
   const [lastVoiceEngine, setLastVoiceEngine] = useState<string | null>(null);
@@ -181,9 +308,23 @@ export function SettingsPage({
 
   useEffect(() => {
     void getAutostartEnabled().then(setAutostartEnabledState).catch(() => {});
+    void getAudioDuckingConfig().then(setAudioDucking).catch(() => {});
+    void getFeedbackSettings().then(setFeedbackSettings).catch(() => {});
+    void getSyncSettings().then(setSyncSettings).catch(() => {});
+    void listDecks()
+      .then((decks) => {
+        setLocalDecks(decks);
+        if (decks.length > 0) {
+          setAnkiPushSourceDeckId((prev) => prev || decks[0].id);
+        }
+      })
+      .catch(() => {});
   }, []);
   const [mcpCopied, setMcpCopied] = useState(false);
   const [fsrsPrefs, setFsrsPrefs] = useState<FsrsUserPreferences>(() => loadFsrsPrefs());
+  const [fsrsOptBusy, setFsrsOptBusy] = useState(false);
+  const [fsrsOptResult, setFsrsOptResult] = useState<FsrsOptimizationResult | null>(null);
+  const [fsrsOptNotice, setFsrsOptNotice] = useState<{ ok: boolean; text: string } | null>(null);
   const [dynSettings, setDynSettings] = useState<DynamicQuizSettings>(() =>
     loadDynamicQuizSettings(),
   );
@@ -192,6 +333,16 @@ export function SettingsPage({
   const [profileNotice, setProfileNotice] = useState<string | null>(null);
   const [backupNotice, setBackupNotice] = useState<string | null>(null);
   const [backupBusy, setBackupBusy] = useState(false);
+  const [syncSettings, setSyncSettings] = useState<SyncSettings>(DEFAULT_SYNC_SETTINGS);
+  const [syncSavedNotice, setSyncSavedNotice] = useState(false);
+  const [webdavBusy, setWebdavBusy] = useState<"test" | "push" | "pull" | null>(null);
+  const [webdavStatus, setWebdavStatus] = useState<{ ok: boolean; text: string } | null>(null);
+  const [ankiBusy, setAnkiBusy] = useState<"ping" | "pull" | "push" | null>(null);
+  const [ankiStatus, setAnkiStatus] = useState<{ ok: boolean; text: string } | null>(null);
+  const [ankiDecks, setAnkiDecks] = useState<string[]>([]);
+  const [ankiTargetDeckName, setAnkiTargetDeckName] = useState("");
+  const [localDecks, setLocalDecks] = useState<DeckRecord[]>([]);
+  const [ankiPushSourceDeckId, setAnkiPushSourceDeckId] = useState("");
   const [testingText, setTestingText] = useState(false);
   const [textResult, setTextResult] = useState<{ ok: boolean; latencyMs: number; message: string } | null>(null);
   const [testingVision, setTestingVision] = useState(false);
@@ -203,6 +354,13 @@ export function SettingsPage({
   const [newVoiceRefLang, setNewVoiceRefLang] = useState<"ja" | "zh" | "en">("ja");
   const [newVoiceRemoteId, setNewVoiceRemoteId] = useState("");
   const [importingVoice, setImportingVoice] = useState(false);
+  const [fontSettings, setFontSettings] = useState<FontSettings>(() => loadFontSettings());
+  const [fontCatalog, setFontCatalog] = useState<FontPackCatalog>({ packs: [], customFiles: [] });
+  const [downloadingPackId, setDownloadingPackId] = useState<string | null>(null);
+  const [downloadProgress, setDownloadProgress] = useState<Record<string, FontDownloadProgress>>({});
+  const [importingFont, setImportingFont] = useState(false);
+  const [fontNotice, setFontNotice] = useState<{ ok: boolean; text: string } | null>(null);
+  const [themeSettings, setThemeSettings] = useState<ThemeSettings>(() => loadThemeSettings());
 
   useEffect(() => {
     void getAiSettings().then(setSettings);
@@ -221,16 +379,349 @@ export function SettingsPage({
       if (cancelled) fn();
       else unlistenLangPrefs = fn;
     });
+    let unlistenFontPrefs: (() => void) | undefined;
+    void subscribeFontSettingsChanged((val) => {
+      if (!cancelled) setFontSettings(val);
+    }).then((fn) => {
+      if (cancelled) fn();
+      else unlistenFontPrefs = fn;
+    });
+    let unlistenFontProgress: (() => void) | undefined;
+    void subscribeFontDownloadProgress((prog) => {
+      if (!cancelled) {
+        setDownloadProgress((prev) => ({ ...prev, [prog.id]: prog }));
+      }
+    }).then((fn) => {
+      if (cancelled) fn();
+      else unlistenFontProgress = fn;
+    });
+    let unlistenTheme: (() => void) | undefined;
+    void subscribeThemeChanged((val) => {
+      if (!cancelled) setThemeSettings(val);
+    }).then((fn) => {
+      if (cancelled) fn();
+      else unlistenTheme = fn;
+    });
+    void listFontPacks()
+      .then((cat) => {
+        if (!cancelled) setFontCatalog(cat);
+      })
+      .catch(() => {});
     return () => {
       cancelled = true;
       synth?.removeEventListener?.("voiceschanged", loadVoices);
       unlistenLangPrefs?.();
+      unlistenFontPrefs?.();
+      unlistenFontProgress?.();
+      unlistenTheme?.();
     };
   }, []);
 
   const updateVoiceSettings = (next: VoiceSettings) => {
     setVoiceSettings(next);
     saveVoiceSettings(next);
+  };
+
+  const updateAudioDucking = (next: AudioDuckingConfig) => {
+    setAudioDucking(next);
+    void saveAudioDuckingConfig(next)
+      .then(setAudioDucking)
+      .catch(() => {});
+  };
+
+  const updateFeedbackSettings = (next: FeedbackSettings) => {
+    setFeedbackSettings(next);
+    void saveFeedbackSettings(next)
+      .then(setFeedbackSettings)
+      .catch(() => {});
+  };
+
+  const refreshFontCatalog = async () => {
+    const cat = await listFontPacks();
+    setFontCatalog(cat);
+  };
+
+  const updateFontSettings = async (next: FontSettings, statusText?: string) => {
+    const saved = await saveFontSettings(next);
+    setFontSettings(saved);
+    if (statusText) {
+      setFontNotice({ ok: true, text: statusText });
+    }
+  };
+
+  const updateThemeSettings = async (next: ThemeSettings) => {
+    const saved = await saveThemeSettings(next);
+    setThemeSettings(saved);
+  };
+
+  const renderPaletteMatrix = ({
+    selectedBase,
+    selectedAccent,
+    previewMode,
+    onSelect,
+    title,
+  }: {
+    selectedBase: PaletteBase;
+    selectedAccent: PaletteAccent;
+    previewMode: "light" | "dark";
+    onSelect: (base: PaletteBase, accent: PaletteAccent) => void;
+    title?: string;
+  }) => {
+    const swatches = PALETTE_SWATCH_COLORS[previewMode];
+    return (
+      <div className="space-y-2">
+        {title && (
+          <div className="text-[11px] font-medium text-[var(--ps-text-secondary)]">{title}</div>
+        )}
+        <div className="grid grid-cols-[minmax(108px,1.2fr)_repeat(3,minmax(0,1fr))] items-center gap-1.5 text-[11px]">
+          <div className="px-1 text-[10px] font-medium text-[var(--ps-text-muted)]">
+            {t("settingsPage.themeMatrix.matrixCorner")}
+          </div>
+          {PALETTE_ACCENTS.map((accent) => (
+            <div
+              key={accent}
+              className="flex items-center justify-center gap-1.5 px-1 text-center font-medium text-[var(--ps-text-secondary)]"
+            >
+              <span
+                className="h-2.5 w-2.5 shrink-0 rounded-full border border-black/15"
+                style={{ backgroundColor: swatches.accents[accent] }}
+              />
+              <span className="truncate">{t(`settingsPage.themeMatrix.accents.${accent}`)}</span>
+            </div>
+          ))}
+
+          {PALETTE_BASES.map((base) => (
+            <div key={base} className="contents">
+              <div className="pr-1 text-[11px] font-medium text-[var(--ps-text-secondary)]">
+                {t(`settingsPage.themeMatrix.bases.${base}`)}
+              </div>
+              {PALETTE_ACCENTS.map((accent) => {
+                const active = selectedBase === base && selectedAccent === accent;
+                const diagKey = getDiagonalTagKey(base, accent);
+                const canvasColor = swatches.bases[base].page;
+                const cardColor = swatches.bases[base].card;
+                const accentColor = swatches.accents[accent];
+                return (
+                  <button
+                    key={`${base}-${accent}`}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => onSelect(base, accent)}
+                    className="flex items-center justify-between gap-2 rounded-lg border px-2.5 py-2 text-left transition focus-visible:outline-none"
+                    style={{
+                      borderColor: active ? "var(--ps-accent)" : "var(--ps-hairline)",
+                      backgroundColor: active ? "var(--ps-accent-soft)" : "var(--ps-raised)",
+                      boxShadow: active ? "0 0 0 1px var(--ps-accent)" : undefined,
+                    }}
+                  >
+                    <span className="flex items-center gap-1">
+                      <span
+                        className="inline-flex h-5 w-7 items-center justify-center rounded border p-0.5"
+                        style={{
+                          backgroundColor: canvasColor,
+                          borderColor: "var(--ps-hairline-strong)",
+                        }}
+                      >
+                        <span
+                          className="h-full w-1/2 rounded-l-[2px]"
+                          style={{ backgroundColor: cardColor }}
+                        />
+                        <span
+                          className="h-full w-1/2 rounded-r-[2px]"
+                          style={{ backgroundColor: accentColor }}
+                        />
+                      </span>
+                    </span>
+                    <span className="flex min-w-0 items-center gap-1">
+                      {diagKey && (
+                        <span
+                          className="truncate text-[10px] font-medium"
+                          style={{
+                            color: active ? "var(--ps-accent)" : "var(--ps-text-muted)",
+                          }}
+                        >
+                          {t(diagKey)}
+                        </span>
+                      )}
+                      {active && (
+                        <Check
+                          className="h-3.5 w-3.5 shrink-0"
+                          style={{ color: "var(--ps-accent)" }}
+                        />
+                      )}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          ))}
+        </div>
+      </div>
+    );
+  };
+
+  const decodeFontChoiceValue = (val: string): FontChoice => {
+    if (!val) return { kind: "system", family: "" };
+    if (val.startsWith("pack:")) {
+      const id = val.slice("pack:".length);
+      const pack = fontCatalog.packs.find((p) => p.id === id);
+      if (pack) return { kind: "pack", family: pack.family, packId: pack.id };
+    }
+    if (val.startsWith("custom:")) {
+      const file = val.slice("custom:".length);
+      const custom = fontCatalog.customFiles.find((c) => c.file === file);
+      if (custom) return { kind: "custom", family: custom.family, file: custom.file };
+    }
+    if (val.startsWith("sys:")) {
+      return { kind: "system", family: val.slice("sys:".length) };
+    }
+    return { kind: "system", family: "" };
+  };
+
+  const handleDownloadPack = async (pack: FontPackInfo) => {
+    setDownloadingPackId(pack.id);
+    setFontNotice(null);
+    setDownloadProgress((prev) => ({
+      ...prev,
+      [pack.id]: { id: pack.id, received: 0, total: pack.sizeBytes },
+    }));
+    try {
+      await downloadFontPack(pack.id);
+      await refreshFontCatalog();
+      setFontNotice({
+        ok: true,
+        text: t("fonts.statusDownloaded", { name: pack.name }),
+      });
+    } catch (err) {
+      setFontNotice({
+        ok: false,
+        text: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setDownloadingPackId(null);
+    }
+  };
+
+  const handleApplyPack = async (pack: FontPackInfo) => {
+    if (pack.role === "mono") {
+      await updateFontSettings(
+        {
+          ...fontSettings,
+          monoFont: { kind: "pack", family: pack.family, packId: pack.id },
+        },
+        t("fonts.statusApplied", { name: pack.name }),
+      );
+      return;
+    }
+    if (pack.role === "cjk") {
+      const nextUi =
+        fontSettings.uiFont.kind === "system"
+          ? { kind: "system" as const, family: "" }
+          : fontSettings.uiFont;
+      await updateFontSettings(
+        {
+          ...fontSettings,
+          uiFont: nextUi,
+          cjkFallback: pack.family,
+        },
+        t("fonts.statusApplied", { name: pack.name }),
+      );
+      return;
+    }
+    await updateFontSettings(
+      {
+        ...fontSettings,
+        uiFont: { kind: "pack", family: pack.family, packId: pack.id },
+      },
+      t("fonts.statusApplied", { name: pack.name }),
+    );
+  };
+
+  const handleDeletePack = async (pack: FontPackInfo) => {
+    try {
+      await deleteFontPack(pack.id);
+      await refreshFontCatalog();
+      let next = { ...fontSettings };
+      let changed = false;
+      if (next.uiFont.kind === "pack" && next.uiFont.packId === pack.id) {
+        next.uiFont = { kind: "system", family: "" };
+        changed = true;
+      }
+      if (next.monoFont.kind === "pack" && next.monoFont.packId === pack.id) {
+        next.monoFont = { kind: "system", family: "" };
+        changed = true;
+      }
+      if (next.cjkFallback === pack.family) {
+        next.cjkFallback = "";
+        changed = true;
+      }
+      if (changed) {
+        await updateFontSettings(next, t("fonts.statusDeleted"));
+      } else {
+        setFontNotice({ ok: true, text: t("fonts.statusDeleted") });
+      }
+    } catch (err) {
+      setFontNotice({
+        ok: false,
+        text: err instanceof Error ? err.message : String(err),
+      });
+    }
+  };
+
+  const handleImportCustomFont = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    setImportingFont(true);
+    setFontNotice(null);
+    try {
+      const buf = await file.arrayBuffer();
+      const b64 = arrayBufferToBase64(buf);
+      const res = await importFontBytes(file.name, b64);
+      await refreshFontCatalog();
+      setFontNotice({
+        ok: true,
+        text: t("fonts.statusImported", { name: res.family }),
+      });
+    } catch (err) {
+      setFontNotice({
+        ok: false,
+        text: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setImportingFont(false);
+    }
+  };
+
+  const handleDeleteCustomFont = async (custom: CustomFontFile) => {
+    try {
+      await deleteCustomFont(custom.file);
+      await refreshFontCatalog();
+      let next = { ...fontSettings };
+      let changed = false;
+      if (next.uiFont.kind === "custom" && next.uiFont.file === custom.file) {
+        next.uiFont = { kind: "system", family: "" };
+        changed = true;
+      }
+      if (next.monoFont.kind === "custom" && next.monoFont.file === custom.file) {
+        next.monoFont = { kind: "system", family: "" };
+        changed = true;
+      }
+      if (next.cjkFallback === custom.family) {
+        next.cjkFallback = "";
+        changed = true;
+      }
+      if (changed) {
+        await updateFontSettings(next, t("fonts.statusDeleted"));
+      } else {
+        setFontNotice({ ok: true, text: t("fonts.statusDeleted") });
+      }
+    } catch (err) {
+      setFontNotice({
+        ok: false,
+        text: err instanceof Error ? err.message : String(err),
+      });
+    }
   };
 
   const handleImportVoiceAudio = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -334,7 +825,7 @@ export function SettingsPage({
     };
     const saved = await saveAiSettings(next);
     setSettings(saved);
-    setProfileNotice(isZh ? `已切换至方案「${profile.name}」` : `Switched to "${profile.name}"`);
+    setProfileNotice(t("settingsPage.profiles.switchedNotice", { name: profile.name }));
     window.setTimeout(() => setProfileNotice(null), 2200);
   };
 
@@ -342,7 +833,9 @@ export function SettingsPage({
     const name =
       newProfileName.trim() ||
       settings.textModel.trim() ||
-      (isZh ? `自定义方案 ${(settings.savedProfiles?.length ?? 0) + 1}` : `Profile ${(settings.savedProfiles?.length ?? 0) + 1}`);
+      t("settingsPage.profiles.defaultProfileName", {
+        count: (settings.savedProfiles?.length ?? 0) + 1,
+      });
     const newProfile: SavedAiProfile = {
       id: `aiprof_${Date.now().toString(36)}`,
       name,
@@ -364,7 +857,7 @@ export function SettingsPage({
     const saved = await saveAiSettings(next);
     setSettings(saved);
     setNewProfileName("");
-    setProfileNotice(isZh ? `已保存新方案「${name}」` : `Saved profile "${name}"`);
+    setProfileNotice(t("settingsPage.profiles.savedProfileNotice", { name }));
     window.setTimeout(() => setProfileNotice(null), 2400);
   };
 
@@ -463,30 +956,25 @@ export function SettingsPage({
     <div className="space-y-6">
       <header className="flex items-center justify-between">
         <div>
-          <div className="flex items-center gap-2">
-            <Cpu className="h-5 w-5 text-indigo-400" />
-            <h1 className="text-xl font-semibold text-white">
-              {isZh ? "BYOK AI 模型与解析配置中心" : "BYOK AI Provider & Pipeline Settings"}
-            </h1>
-          </div>
-          <p className="mt-0.5 text-xs text-zinc-400">
-            {isZh
-              ? "纯本地存储 API Key，支持普通文字页走低成本文本模型、公式/扫描页自动走多模态视觉模型。"
-              : "API keys are stored locally in SQLite. Plain text slides route to the text model; formula/scanned slides route to the vision model."}
+          <h1 className="text-[20px] font-semibold tracking-tight text-[var(--ps-text)]">
+            {t("settingsPage.title")}
+          </h1>
+          <p className="mt-0.5 text-xs text-[var(--ps-text-secondary)]">
+            {t("settingsPage.subtitle")}
           </p>
         </div>
         <button
           onClick={() => void handleSave()}
-          className="flex items-center gap-1.5 rounded-lg bg-indigo-500 px-3.5 py-2 text-xs font-medium text-white hover:bg-indigo-400"
+          className="ps-btn-primary flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-medium"
         >
           <Save className="h-3.5 w-3.5" />
-          <span>{isZh ? "保存配置" : "Save Settings"}</span>
+          <span>{t("settingsPage.saveSettings")}</span>
         </button>
       </header>
 
       {savedNotice && (
         <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-200">
-          {isZh ? "AI 模型配置已保存到本地数据库！" : "AI settings saved locally!"}
+          {t("settingsPage.savedNotice")}
         </div>
       )}
 
@@ -495,7 +983,7 @@ export function SettingsPage({
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="space-y-0.5">
             <div className="flex items-center gap-2 text-sm font-medium text-zinc-100">
-              <span>{isZh ? "开机自启动（静默驻留系统托盘）" : "Launch at Windows Startup"}</span>
+              <span>{t("settingsPage.autostart.title")}</span>
               <span
                 className={`rounded border px-1.5 py-0.5 text-[10px] font-medium ${
                   autostartEnabled
@@ -503,13 +991,11 @@ export function SettingsPage({
                     : "border-zinc-700 bg-zinc-800/80 text-zinc-400"
                 }`}
               >
-                {autostartEnabled ? (isZh ? "已开启" : "ON") : isZh ? "未开启" : "OFF"}
+                {autostartEnabled ? t("settingsPage.autostart.on") : t("settingsPage.autostart.off")}
               </span>
             </div>
             <p className="text-xs text-zinc-400">
-              {isZh
-                ? "开机自动启动当前 PlayScholar.exe 并隐藏主窗口到右下角系统托盘，玩游戏时自动检测进程并唤醒悬浮窗。"
-                : "Starts PlayScholar automatically on login, minimized to the system tray."}
+              {t("settingsPage.autostart.desc")}
             </p>
           </div>
           <button
@@ -527,16 +1013,12 @@ export function SettingsPage({
             className={`rounded-lg border px-3 py-1.5 text-xs font-medium transition ${
               autostartEnabled
                 ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25"
-                : "border-zinc-700 bg-zinc-900 text-zinc-200 hover:border-indigo-500/60 hover:text-white"
+                : "border-[var(--ps-hairline-strong)] bg-[var(--ps-raised)] text-[var(--ps-text)] hover:border-[var(--ps-accent)]"
             }`}
           >
             {autostartEnabled
-              ? isZh
-                ? "关闭开机自启"
-                : "Disable Autostart"
-              : isZh
-                ? "开启开机自启"
-                : "Enable Autostart"}
+              ? t("settingsPage.autostart.disable")
+              : t("settingsPage.autostart.enable")}
           </button>
         </div>
       </section>
@@ -546,35 +1028,41 @@ export function SettingsPage({
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="space-y-1">
             <div className="flex items-center gap-2 text-sm font-medium text-zinc-100">
-              <span>{isZh ? "学习语言模式（单语 / 双语偏好）" : "Study Language Mode (Mono / Bilingual)"}</span>
+              <span>{t("settingsPage.studyLang.title")}</span>
               <span
-                className={`rounded border px-1.5 py-0.5 text-[10px] font-medium ${
+                className="rounded border px-1.5 py-0.5 text-[10px] font-medium"
+                style={
                   langPrefs.mode === "bilingual"
-                    ? "border-indigo-400/40 bg-indigo-500/15 text-indigo-200"
-                    : "border-zinc-700 bg-zinc-800/80 text-zinc-300"
-                }`}
+                    ? {
+                        borderColor: "var(--ps-accent)",
+                        backgroundColor: "var(--ps-accent-soft)",
+                        color: "var(--ps-accent)",
+                      }
+                    : {
+                        borderColor: "var(--ps-hairline-strong)",
+                        backgroundColor: "var(--ps-raised)",
+                        color: "var(--ps-text-secondary)",
+                      }
+                }
               >
                 {langPrefs.mode === "bilingual"
-                  ? isZh
-                    ? `双语 · ${getStudyLangMeta(langPrefs.targetLang).shortZh}/${getStudyLangMeta(langPrefs.supportLang).shortZh}`
-                    : `Bilingual · ${getStudyLangMeta(langPrefs.targetLang).shortEn}/${getStudyLangMeta(langPrefs.supportLang).shortEn}`
-                  : isZh
-                    ? "单语模式"
-                    : "Monolingual"}
+                  ? t("settingsPage.studyLang.bilingualBadge", {
+                      target: t(`settingsPage.langShort.${langPrefs.targetLang}`),
+                      support: t(`settingsPage.langShort.${langPrefs.supportLang}`),
+                    })
+                  : t("settingsPage.studyLang.monolingualBadge")}
               </span>
             </div>
             <p className="text-xs text-zinc-400">
-              {isZh
-                ? "单语复习时悬浮窗自动隐藏译文开关，保持界面精简；双语学习（支持英/日/韩/德/法/西/中任意组合）时可配置「先隐译文」、考场沉浸隐藏及与「先隐选项」同开时的展开顺序，并同步生效于 AI 制卡。"
-                : "Monolingual mode hides the translation toggle for a cleaner HUD. Bilingual mode supports any target/support language pair with hide-first reveal, exam immersion, dual-toggle ordering, and AI card-gen alignment."}
+              {t("settingsPage.studyLang.desc")}
             </p>
           </div>
 
           <div className="flex rounded-lg border border-zinc-800 bg-zinc-950 p-0.5 text-xs">
             {(
               [
-                ["monolingual", isZh ? "单语复习" : "Monolingual"],
-                ["bilingual", isZh ? "双语学习" : "Bilingual"],
+                ["monolingual", t("settingsPage.studyLang.modeMonolingual")],
+                ["bilingual", t("settingsPage.studyLang.modeBilingual")],
               ] as [ReviewLanguageMode, string][]
             ).map(([m, label]) => (
               <button
@@ -585,11 +1073,18 @@ export function SettingsPage({
                   setLangPrefs(next);
                   void saveStudyLanguagePrefs(next).then(setLangPrefs);
                 }}
-                className={`rounded-md px-3 py-1.5 font-medium transition ${
+                className="rounded-md px-3 py-1.5 font-medium transition"
+                style={
                   langPrefs.mode === m
-                    ? "bg-indigo-500/25 text-indigo-100 ring-1 ring-indigo-400/40"
-                    : "text-zinc-400 hover:text-zinc-200"
-                }`}
+                    ? {
+                        backgroundColor: "var(--ps-accent-soft)",
+                        color: "var(--ps-accent)",
+                        boxShadow: "inset 0 0 0 1px var(--ps-accent)",
+                      }
+                    : {
+                        color: "var(--ps-text-secondary)",
+                      }
+                }
               >
                 {label}
               </button>
@@ -601,7 +1096,7 @@ export function SettingsPage({
           <div className="grid grid-cols-1 gap-3 border-t border-zinc-800/80 pt-3 text-xs md:grid-cols-2 lg:grid-cols-4">
             <div>
               <label className="mb-1 block text-[11px] text-zinc-400">
-                {isZh ? "目标语（题目/考场主语言）" : "Target / Exam Language"}
+                {t("settingsPage.studyLang.targetLabel")}
               </label>
               <select
                 value={langPrefs.targetLang}
@@ -610,11 +1105,11 @@ export function SettingsPage({
                   setLangPrefs(next);
                   void saveStudyLanguagePrefs(next).then(setLangPrefs);
                 }}
-                className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 text-zinc-100"
+                className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 text-zinc-100 focus-visible:outline-none"
               >
                 {STUDY_LANG_OPTIONS.map((opt) => (
                   <option key={opt.code} value={opt.code}>
-                    {isZh ? opt.nameZh : opt.nameEn}
+                    {t(`settingsPage.langNames.${opt.code}`)}
                   </option>
                 ))}
               </select>
@@ -622,7 +1117,7 @@ export function SettingsPage({
 
             <div>
               <label className="mb-1 block text-[11px] text-zinc-400">
-                {isZh ? "母语 / 辅助译文语言" : "Support / Translation Language"}
+                {t("settingsPage.studyLang.supportLabel")}
               </label>
               <select
                 value={langPrefs.supportLang}
@@ -631,13 +1126,13 @@ export function SettingsPage({
                   setLangPrefs(next);
                   void saveStudyLanguagePrefs(next).then(setLangPrefs);
                 }}
-                className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 text-zinc-100"
+                className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 text-zinc-100 focus-visible:outline-none"
               >
                 {STUDY_LANG_OPTIONS.filter(
                   (opt) => opt.code === "other" || opt.code !== langPrefs.targetLang,
                 ).map((opt) => (
                   <option key={opt.code} value={opt.code}>
-                    {isZh ? opt.nameZh : opt.nameEn}
+                    {t(`settingsPage.langNames.${opt.code}`)}
                   </option>
                 ))}
               </select>
@@ -645,7 +1140,7 @@ export function SettingsPage({
 
             <div>
               <label className="mb-1 block text-[11px] text-zinc-400">
-                {isZh ? "辅助译文显示策略" : "Support Translation Visibility"}
+                {t("settingsPage.studyLang.visibilityLabel")}
               </label>
               <select
                 value={langPrefs.supportVisibility}
@@ -657,27 +1152,27 @@ export function SettingsPage({
                   setLangPrefs(next);
                   void saveStudyLanguagePrefs(next).then(setLangPrefs);
                 }}
-                className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 text-zinc-100"
+                className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 text-zinc-100 focus-visible:outline-none"
               >
                 <option value="hide_first">
-                  {isZh
-                    ? `先隐${getStudyLangMeta(langPrefs.supportLang).shortZh}（点击/确认后再显）`
-                    : `Hide ${getStudyLangMeta(langPrefs.supportLang).shortEn} First`}
+                  {t("settingsPage.studyLang.visHideFirst", {
+                    lang: t(`settingsPage.langShort.${langPrefs.supportLang}`),
+                  })}
                 </option>
                 <option value="always_show">
-                  {isZh ? "始终显示双语（悬浮窗可随时切先隐）" : "Always Show Both"}
+                  {t("settingsPage.studyLang.visAlwaysShow")}
                 </option>
                 <option value="force_hide">
-                  {isZh
-                    ? `考场沉浸（全程隐藏${getStudyLangMeta(langPrefs.supportLang).shortZh}含解析）`
-                    : `Immersion (Force Hide ${getStudyLangMeta(langPrefs.supportLang).shortEn})`}
+                  {t("settingsPage.studyLang.visForceHide", {
+                    lang: t(`settingsPage.langShort.${langPrefs.supportLang}`),
+                  })}
                 </option>
               </select>
             </div>
 
             <div>
               <label className="mb-1 block text-[11px] text-zinc-400">
-                {isZh ? "与「先隐选项」同开时的展开顺序" : "Order with Hide Options"}
+                {t("settingsPage.studyLang.orderLabel")}
               </label>
               <select
                 value={langPrefs.dualRevealOrder}
@@ -689,18 +1184,697 @@ export function SettingsPage({
                   setLangPrefs(next);
                   void saveStudyLanguagePrefs(next).then(setLangPrefs);
                 }}
-                className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 text-zinc-100"
+                className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 text-zinc-100 focus-visible:outline-none"
               >
                 <option value="support_then_options">
-                  {isZh ? "先显译文 → 再显选项（保住主动回忆）" : "Translation → Options"}
+                  {t("settingsPage.studyLang.orderSupportThenOptions")}
                 </option>
                 <option value="options_then_support">
-                  {isZh ? "先显目标语选项 → 再显译文（沉浸优先）" : "Target Options → Translation"}
+                  {t("settingsPage.studyLang.orderOptionsThenSupport")}
                 </option>
               </select>
             </div>
           </div>
         )}
+      </section>
+
+      {/* Appearance: 3x3 Theme & Palette Matrix + Fonts */}
+      <section
+        id="appearance-fonts-settings"
+        className="space-y-4 rounded-xl border p-4"
+        style={{
+          borderColor: "var(--ps-hairline)",
+          backgroundColor: "var(--ps-card)",
+        }}
+      >
+        {/* 3x3 Theme & Palette Matrix */}
+        <div
+          className="space-y-3 pb-4"
+          style={{ borderBottom: "1px solid var(--ps-hairline)" }}
+        >
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div className="space-y-0.5">
+              <div className="text-sm font-semibold" style={{ color: "var(--ps-text)" }}>
+                {t("settingsPage.themeMatrix.title")}
+              </div>
+              <p className="text-xs" style={{ color: "var(--ps-text-secondary)" }}>
+                {t("settingsPage.themeMatrix.desc")}
+              </p>
+            </div>
+
+            {/* 3-Way Appearance Mode Selector */}
+            <div
+              className="inline-flex rounded-lg border p-0.5 text-xs"
+              role="group"
+              aria-label={t("settingsPage.themeMatrix.modeLabel")}
+              style={{
+                borderColor: "var(--ps-hairline)",
+                backgroundColor: "var(--ps-raised)",
+              }}
+            >
+              {(
+                [
+                  ["light", t("settingsPage.themeMatrix.modeLight")],
+                  ["dark", t("settingsPage.themeMatrix.modeDark")],
+                  ["system", t("settingsPage.themeMatrix.modeSystem")],
+                ] as [ThemeMode, string][]
+              ).map(([modeVal, label]) => {
+                const active = themeSettings.mode === modeVal;
+                return (
+                  <button
+                    key={modeVal}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() =>
+                      void updateThemeSettings({
+                        ...themeSettings,
+                        mode: modeVal,
+                      })
+                    }
+                    className="rounded-md px-3 py-1 font-medium transition focus-visible:outline-none"
+                    style={
+                      active
+                        ? {
+                            backgroundColor: "var(--ps-card)",
+                            color: "var(--ps-accent)",
+                            boxShadow: "0 1px 2px rgba(0, 0, 0, 0.14)",
+                          }
+                        : {
+                            backgroundColor: "transparent",
+                            color: "var(--ps-text-secondary)",
+                          }
+                    }
+                  >
+                    {label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-[var(--ps-text-secondary)]">
+            <input
+              type="checkbox"
+              checked={themeSettings.splitLightDark}
+              onChange={(e) =>
+                void updateThemeSettings({
+                  ...themeSettings,
+                  splitLightDark: e.target.checked,
+                })
+              }
+            />
+            <span>{t("settingsPage.themeMatrix.splitToggle")}</span>
+          </label>
+
+          {themeSettings.splitLightDark ? (
+            <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
+              {renderPaletteMatrix({
+                title: t("settingsPage.themeMatrix.lightPaletteTitle"),
+                selectedBase: themeSettings.base,
+                selectedAccent: themeSettings.accent,
+                previewMode: "light",
+                onSelect: (base, accent) =>
+                  void updateThemeSettings({
+                    ...themeSettings,
+                    base,
+                    accent,
+                  }),
+              })}
+              {renderPaletteMatrix({
+                title: t("settingsPage.themeMatrix.darkPaletteTitle"),
+                selectedBase: themeSettings.darkBase,
+                selectedAccent: themeSettings.darkAccent,
+                previewMode: "dark",
+                onSelect: (darkBase, darkAccent) =>
+                  void updateThemeSettings({
+                    ...themeSettings,
+                    darkBase,
+                    darkAccent,
+                  }),
+              })}
+            </div>
+          ) : (
+            renderPaletteMatrix({
+              selectedBase: themeSettings.base,
+              selectedAccent: themeSettings.accent,
+              previewMode: resolveEffectiveTheme(themeSettings).resolvedMode,
+              onSelect: (base, accent) =>
+                void updateThemeSettings({
+                  ...themeSettings,
+                  base,
+                  accent,
+                }),
+            })
+          )}
+        </div>
+
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="space-y-0.5">
+            <div className="flex items-center gap-2 text-sm font-semibold" style={{ color: "var(--ps-text)" }}>
+              <Type className="h-4 w-4" style={{ color: "var(--ps-accent)" }} />
+              <span>{t("fonts.sectionTitle")}</span>
+            </div>
+            <p className="text-xs" style={{ color: "var(--ps-text-secondary)" }}>
+              {t("fonts.sectionDesc")}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => void updateFontSettings(DEFAULT_FONT_SETTINGS, t("fonts.statusReset"))}
+            className="ps-btn-secondary inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium"
+          >
+            <RotateCcw className="h-3.5 w-3.5" />
+            <span>{t("fonts.resetDefaults")}</span>
+          </button>
+        </div>
+
+        {fontNotice && (
+          <div
+            className="rounded-lg border px-3 py-2 text-xs"
+            style={{
+              borderColor: fontNotice.ok ? "var(--ps-positive)" : "var(--ps-negative)",
+              backgroundColor: "var(--ps-raised)",
+              color: fontNotice.ok ? "var(--ps-positive)" : "var(--ps-negative)",
+            }}
+          >
+            {fontNotice.text}
+          </div>
+        )}
+
+        {/* Font Selectors */}
+        <div className="grid grid-cols-1 gap-4 text-xs md:grid-cols-3">
+          {/* UI Font */}
+          <div className="space-y-1.5">
+            <label className="block text-[11px] font-medium" style={{ color: "var(--ps-text-secondary)" }}>
+              {t("fonts.uiFontLabel")}
+            </label>
+            <select
+              value={(() => {
+                const encoded = encodeFontChoiceValue(fontSettings.uiFont);
+                const knownSystem = SYSTEM_UI_FONT_PRESETS.some(
+                  (f) => f === fontSettings.uiFont.family,
+                );
+                if (
+                  fontSettings.uiFont.kind === "system" &&
+                  fontSettings.uiFont.family &&
+                  !knownSystem
+                ) {
+                  return "__custom_text__";
+                }
+                return encoded;
+              })()}
+              onChange={(e) => {
+                if (e.target.value === "__custom_text__") return;
+                void updateFontSettings({
+                  ...fontSettings,
+                  uiFont: decodeFontChoiceValue(e.target.value),
+                });
+              }}
+              className="h-8 w-full rounded-lg border px-2.5 text-xs focus-visible:outline-none"
+              style={{
+                borderColor: "var(--ps-hairline-strong)",
+                backgroundColor: "var(--ps-raised)",
+                color: "var(--ps-text)",
+              }}
+            >
+              <option value="">{t("fonts.systemDefault")}</option>
+              <optgroup label={t("fonts.groupSystem")}>
+                {SYSTEM_UI_FONT_PRESETS.map((fam) => (
+                  <option key={fam} value={`sys:${fam}`}>
+                    {fam}
+                  </option>
+                ))}
+                {fontSettings.uiFont.kind === "system" &&
+                  fontSettings.uiFont.family &&
+                  !SYSTEM_UI_FONT_PRESETS.some((f) => f === fontSettings.uiFont.family) && (
+                    <option value="__custom_text__">{fontSettings.uiFont.family}</option>
+                  )}
+              </optgroup>
+              {fontCatalog.packs.some((p) => p.installed && p.role !== "mono") && (
+                <optgroup label={t("fonts.groupPacks")}>
+                  {fontCatalog.packs
+                    .filter((p) => p.installed && p.role !== "mono")
+                    .map((p) => (
+                      <option key={p.id} value={`pack:${p.id}`}>
+                        {p.name}
+                      </option>
+                    ))}
+                </optgroup>
+              )}
+              {fontCatalog.customFiles.length > 0 && (
+                <optgroup label={t("fonts.groupCustom")}>
+                  {fontCatalog.customFiles.map((c) => (
+                    <option key={c.file} value={`custom:${c.file}`}>
+                      {c.family}
+                    </option>
+                  ))}
+                </optgroup>
+              )}
+            </select>
+            <input
+              type="text"
+              value={fontSettings.uiFont.kind === "system" ? fontSettings.uiFont.family : ""}
+              onChange={(e) => {
+                void updateFontSettings({
+                  ...fontSettings,
+                  uiFont: { kind: "system", family: e.target.value },
+                });
+              }}
+              placeholder={t("fonts.customSystemPlaceholder")}
+              className="h-8 w-full rounded-lg border px-2.5 text-xs focus-visible:outline-none"
+              style={{
+                borderColor: "var(--ps-hairline-strong)",
+                backgroundColor: "var(--ps-raised)",
+                color: "var(--ps-text)",
+              }}
+            />
+          </div>
+
+          {/* Monospace Font */}
+          <div className="space-y-1.5">
+            <label className="block text-[11px] font-medium" style={{ color: "var(--ps-text-secondary)" }}>
+              {t("fonts.monoFontLabel")}
+            </label>
+            <select
+              value={(() => {
+                const encoded = encodeFontChoiceValue(fontSettings.monoFont);
+                const knownSystem = SYSTEM_MONO_FONT_PRESETS.some(
+                  (f) => f === fontSettings.monoFont.family,
+                );
+                if (
+                  fontSettings.monoFont.kind === "system" &&
+                  fontSettings.monoFont.family &&
+                  !knownSystem
+                ) {
+                  return "__custom_text__";
+                }
+                return encoded;
+              })()}
+              onChange={(e) => {
+                if (e.target.value === "__custom_text__") return;
+                void updateFontSettings({
+                  ...fontSettings,
+                  monoFont: decodeFontChoiceValue(e.target.value),
+                });
+              }}
+              className="h-8 w-full rounded-lg border px-2.5 text-xs focus-visible:outline-none"
+              style={{
+                borderColor: "var(--ps-hairline-strong)",
+                backgroundColor: "var(--ps-raised)",
+                color: "var(--ps-text)",
+              }}
+            >
+              <option value="">{t("fonts.systemDefault")}</option>
+              <optgroup label={t("fonts.groupSystem")}>
+                {SYSTEM_MONO_FONT_PRESETS.map((fam) => (
+                  <option key={fam} value={`sys:${fam}`}>
+                    {fam}
+                  </option>
+                ))}
+                {fontSettings.monoFont.kind === "system" &&
+                  fontSettings.monoFont.family &&
+                  !SYSTEM_MONO_FONT_PRESETS.some((f) => f === fontSettings.monoFont.family) && (
+                    <option value="__custom_text__">{fontSettings.monoFont.family}</option>
+                  )}
+              </optgroup>
+              {fontCatalog.packs.some((p) => p.installed && p.role === "mono") && (
+                <optgroup label={t("fonts.groupPacks")}>
+                  {fontCatalog.packs
+                    .filter((p) => p.installed && p.role === "mono")
+                    .map((p) => (
+                      <option key={p.id} value={`pack:${p.id}`}>
+                        {p.name}
+                      </option>
+                    ))}
+                </optgroup>
+              )}
+              {fontCatalog.customFiles.length > 0 && (
+                <optgroup label={t("fonts.groupCustom")}>
+                  {fontCatalog.customFiles.map((c) => (
+                    <option key={c.file} value={`custom:${c.file}`}>
+                      {c.family}
+                    </option>
+                  ))}
+                </optgroup>
+              )}
+            </select>
+            <input
+              type="text"
+              value={fontSettings.monoFont.kind === "system" ? fontSettings.monoFont.family : ""}
+              onChange={(e) => {
+                void updateFontSettings({
+                  ...fontSettings,
+                  monoFont: { kind: "system", family: e.target.value },
+                });
+              }}
+              placeholder={t("fonts.customMonoPlaceholder")}
+              className="h-8 w-full rounded-lg border px-2.5 font-mono text-xs focus-visible:outline-none"
+              style={{
+                borderColor: "var(--ps-hairline-strong)",
+                backgroundColor: "var(--ps-raised)",
+                color: "var(--ps-text)",
+              }}
+            />
+          </div>
+
+          {/* CJK Fallback */}
+          <div className="space-y-1.5">
+            <label className="block text-[11px] font-medium" style={{ color: "var(--ps-text-secondary)" }}>
+              {t("fonts.cjkFallbackLabel")}
+            </label>
+            <select
+              value={fontSettings.cjkFallback ?? ""}
+              onChange={(e) => {
+                void updateFontSettings({
+                  ...fontSettings,
+                  cjkFallback: e.target.value,
+                });
+              }}
+              className="h-8 w-full rounded-lg border px-2.5 text-xs focus-visible:outline-none"
+              style={{
+                borderColor: "var(--ps-hairline-strong)",
+                backgroundColor: "var(--ps-raised)",
+                color: "var(--ps-text)",
+              }}
+            >
+              <option value="">{t("fonts.noneOption")}</option>
+              <optgroup label={t("fonts.groupSystem")}>
+                <option value="Microsoft YaHei UI">Microsoft YaHei UI</option>
+                <option value="PingFang SC">PingFang SC</option>
+                <option value="DengXian">DengXian</option>
+                <option value="SimSun">SimSun</option>
+              </optgroup>
+              {fontCatalog.packs.some((p) => p.installed && p.role === "cjk") && (
+                <optgroup label={t("fonts.groupPacks")}>
+                  {fontCatalog.packs
+                    .filter((p) => p.installed && p.role === "cjk")
+                    .map((p) => (
+                      <option key={p.id} value={p.family}>
+                        {p.name}
+                      </option>
+                    ))}
+                </optgroup>
+              )}
+              {fontCatalog.customFiles.length > 0 && (
+                <optgroup label={t("fonts.groupCustom")}>
+                  {fontCatalog.customFiles.map((c) => (
+                    <option key={c.file} value={c.family}>
+                      {c.family}
+                    </option>
+                  ))}
+                </optgroup>
+              )}
+            </select>
+          </div>
+        </div>
+
+        {/* Live Typography Preview */}
+        <div
+          className="space-y-2 rounded-lg border p-3"
+          style={{
+            borderColor: "var(--ps-hairline)",
+            backgroundColor: "var(--ps-raised)",
+          }}
+        >
+          <div className="text-[11px] font-medium" style={{ color: "var(--ps-text-muted)" }}>
+            {t("fonts.previewTitle")}
+          </div>
+          <p className="font-sans text-sm leading-relaxed" style={{ color: "var(--ps-text)" }}>
+            {t("fonts.previewSampleText")}
+          </p>
+          <div className="flex flex-wrap items-center gap-4 text-xs" style={{ color: "var(--ps-text-secondary)" }}>
+            <span>
+              {t("fonts.previewDigitsLabel")}{" "}
+              <strong className="tnum font-semibold" style={{ color: "var(--ps-text)" }}>
+                0123456789
+              </strong>
+            </span>
+            <span>
+              {t("fonts.previewCodeLabel")}{" "}
+              <code
+                className="rounded border px-1.5 py-0.5 text-[11px]"
+                style={{
+                  borderColor: "var(--ps-hairline-strong)",
+                  backgroundColor: "var(--ps-card)",
+                  color: "var(--ps-accent)",
+                }}
+              >
+                const due = 42;
+              </code>
+            </span>
+          </div>
+        </div>
+
+        {/* Official Font Packs Catalog */}
+        <div className="space-y-2 pt-1">
+          <div>
+            <div className="text-xs font-semibold" style={{ color: "var(--ps-text)" }}>
+              {t("fonts.packsTitle")}
+            </div>
+            <p className="text-[11px]" style={{ color: "var(--ps-text-muted)" }}>
+              {t("fonts.packsSubtitle")}
+            </p>
+          </div>
+
+          <div className="grid grid-cols-1 gap-2 md:grid-cols-2">
+            {fontCatalog.packs.map((pack) => {
+              const isDownloading = downloadingPackId === pack.id;
+              const prog = downloadProgress[pack.id];
+              const pct =
+                prog && prog.total > 0
+                  ? Math.min(100, Math.round((prog.received / prog.total) * 100))
+                  : 0;
+              const isActive =
+                (fontSettings.uiFont.kind === "pack" && fontSettings.uiFont.packId === pack.id) ||
+                (fontSettings.monoFont.kind === "pack" && fontSettings.monoFont.packId === pack.id) ||
+                fontSettings.cjkFallback === pack.family;
+              const roleLabel =
+                pack.role === "mono"
+                  ? t("fonts.roleMono")
+                  : pack.role === "cjk"
+                    ? t("fonts.roleCjk")
+                    : t("fonts.roleSans");
+              const sizeMb = (pack.sizeBytes / (1024 * 1024)).toFixed(1);
+
+              return (
+                <div
+                  key={pack.id}
+                  className="flex flex-col justify-between gap-2 rounded-lg border p-3"
+                  style={{
+                    borderColor: isActive ? "var(--ps-accent)" : "var(--ps-hairline)",
+                    backgroundColor: isActive ? "var(--ps-accent-soft)" : "var(--ps-raised)",
+                  }}
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0 space-y-1">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="text-xs font-medium" style={{ color: "var(--ps-text)" }}>
+                          {pack.name}
+                        </span>
+                        <span
+                          className="rounded border px-1.5 py-0.5 text-[10px]"
+                          style={{
+                            borderColor: "var(--ps-hairline-strong)",
+                            color: "var(--ps-text-secondary)",
+                          }}
+                        >
+                          {roleLabel}
+                        </span>
+                        <span
+                          className="rounded border px-1.5 py-0.5 font-mono text-[10px]"
+                          style={{
+                            borderColor: "var(--ps-hairline-strong)",
+                            color: "var(--ps-text-muted)",
+                          }}
+                        >
+                          {pack.license}
+                        </span>
+                      </div>
+                      <div className="tnum text-[11px]" style={{ color: "var(--ps-text-muted)" }}>
+                        {t("fonts.sizeMb", { mb: sizeMb })}
+                      </div>
+                    </div>
+
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      {pack.installed ? (
+                        <>
+                          <span
+                            className="inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] font-medium"
+                            style={{
+                              borderColor: "var(--ps-positive)",
+                              color: "var(--ps-positive)",
+                            }}
+                          >
+                            <Check className="h-3 w-3" />
+                            <span>{isActive ? t("fonts.activeBadge") : t("fonts.installedBadge")}</span>
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => void handleApplyPack(pack)}
+                            className="ps-btn-primary rounded-md px-2.5 py-1 text-[11px] font-medium"
+                          >
+                            {t("fonts.apply")}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleDeletePack(pack)}
+                            aria-label={t("fonts.delete")}
+                            title={t("fonts.delete")}
+                            className="ps-btn-secondary rounded-md p-1"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={downloadingPackId !== null}
+                          onClick={() => void handleDownloadPack(pack)}
+                          className="ps-btn-secondary inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-[11px] font-medium disabled:opacity-50"
+                        >
+                          <Download className="h-3 w-3" />
+                          <span className="tnum">
+                            {isDownloading
+                              ? t("fonts.downloading", { pct })
+                              : t("fonts.download")}
+                          </span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {isDownloading && (
+                    <div
+                      className="h-1.5 w-full overflow-hidden rounded-full"
+                      style={{ backgroundColor: "var(--ps-card)" }}
+                    >
+                      <div
+                        className="h-full transition-all duration-150"
+                        style={{
+                          width: `${pct}%`,
+                          backgroundColor: "var(--ps-accent)",
+                        }}
+                      />
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* Custom Local Font Import */}
+        <div
+          className="space-y-2.5 pt-3"
+          style={{ borderTop: "1px solid var(--ps-hairline)" }}
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <div className="text-xs font-semibold" style={{ color: "var(--ps-text)" }}>
+                {t("fonts.customFontsTitle")}
+              </div>
+              <p className="text-[11px]" style={{ color: "var(--ps-text-muted)" }}>
+                {t("fonts.customFontsHint")}
+              </p>
+            </div>
+
+            <label className="ps-btn-secondary inline-flex cursor-pointer items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium">
+              <Upload className="h-3.5 w-3.5" />
+              <span>{importingFont ? t("fonts.importing") : t("fonts.importButton")}</span>
+              <input
+                type="file"
+                accept=".ttf,.otf,.woff2"
+                disabled={importingFont}
+                className="hidden"
+                onChange={(e) => void handleImportCustomFont(e)}
+              />
+            </label>
+          </div>
+
+          {fontCatalog.customFiles.length === 0 ? (
+            <div className="text-[11px]" style={{ color: "var(--ps-text-muted)" }}>
+              {t("fonts.noCustomFonts")}
+            </div>
+          ) : (
+            <div className="flex flex-wrap gap-2">
+              {fontCatalog.customFiles.map((custom) => {
+                const sizeMb = (custom.sizeBytes / (1024 * 1024)).toFixed(2);
+                return (
+                  <div
+                    key={custom.file}
+                    className="flex flex-wrap items-center gap-2 rounded-lg border px-2.5 py-1.5 text-xs"
+                    style={{
+                      borderColor: "var(--ps-hairline-strong)",
+                      backgroundColor: "var(--ps-raised)",
+                    }}
+                  >
+                    <span className="font-medium" style={{ color: "var(--ps-text)" }}>
+                      {custom.family}
+                    </span>
+                    <span className="tnum font-mono text-[10px]" style={{ color: "var(--ps-text-muted)" }}>
+                      {custom.file} · {t("fonts.sizeMb", { mb: sizeMb })}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void updateFontSettings(
+                          {
+                            ...fontSettings,
+                            uiFont: { kind: "custom", family: custom.family, file: custom.file },
+                          },
+                          t("fonts.statusApplied", { name: custom.family }),
+                        )
+                      }
+                      className="ps-btn-secondary rounded px-2 py-0.5 text-[10px]"
+                    >
+                      {t("fonts.applyAsUi")}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void updateFontSettings(
+                          {
+                            ...fontSettings,
+                            monoFont: { kind: "custom", family: custom.family, file: custom.file },
+                          },
+                          t("fonts.statusApplied", { name: custom.family }),
+                        )
+                      }
+                      className="ps-btn-secondary rounded px-2 py-0.5 text-[10px]"
+                    >
+                      {t("fonts.applyAsMono")}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void updateFontSettings(
+                          {
+                            ...fontSettings,
+                            cjkFallback: custom.family,
+                          },
+                          t("fonts.statusApplied", { name: custom.family }),
+                        )
+                      }
+                      className="ps-btn-secondary rounded px-2 py-0.5 text-[10px]"
+                    >
+                      {t("fonts.applyAsCjk")}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleDeleteCustomFont(custom)}
+                      aria-label={t("fonts.delete")}
+                      title={t("fonts.delete")}
+                      className="rounded p-1 hover:opacity-80"
+                      style={{ color: "var(--ps-text-muted)" }}
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
       </section>
 
       {/* Saved Custom AI Profiles + Non-Destructive Template Fill */}
@@ -714,12 +1888,10 @@ export function SettingsPage({
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <div className="text-xs font-semibold" style={{ color: "var(--ps-text)" }}>
-              {isZh ? "我的模型配置方案" : "Saved AI Profiles"}
+              {t("settingsPage.profiles.title")}
             </div>
             <p className="mt-0.5 text-[11px]" style={{ color: "var(--ps-text-muted)" }}>
-              {isZh
-                ? "可自由保存多套自定义接口、Key、模型与推理强度；点击切换不会互相覆盖。"
-                : "Save multiple custom endpoints, keys, models, and reasoning effort levels without overwriting each other."}
+              {t("settingsPage.profiles.desc")}
             </p>
           </div>
 
@@ -730,7 +1902,7 @@ export function SettingsPage({
                 const preset = PROVIDER_PRESETS.find((p) => p.id === e.target.value);
                 if (preset) applyPreset(preset);
               }}
-              className="h-7 rounded-md border px-2 text-[11px] focus:outline-none"
+              className="h-7 rounded-md border px-2 text-[11px] focus-visible:outline-none"
               style={{
                 borderColor: "var(--ps-hairline-strong)",
                 backgroundColor: "var(--ps-raised)",
@@ -738,11 +1910,11 @@ export function SettingsPage({
               }}
             >
               <option value="">
-                {isZh ? "从厂商模板填入 URL/模型…" : "Fill URL/model from template…"}
+                {t("settingsPage.profiles.templatePlaceholder")}
               </option>
               {PROVIDER_PRESETS.map((preset) => (
                 <option key={preset.id} value={preset.id}>
-                  {preset.label}
+                  {t(`settingsPage.providerPresets.${preset.id}`)}
                 </option>
               ))}
             </select>
@@ -752,7 +1924,7 @@ export function SettingsPage({
               onClick={handleNewBlankCustom}
               className="ps-btn-secondary h-7 rounded-md px-2.5 text-[11px]"
             >
-              {isZh ? "新建空白自定义" : "New custom"}
+              {t("settingsPage.profiles.newCustom")}
             </button>
           </div>
         </div>
@@ -791,7 +1963,7 @@ export function SettingsPage({
                   <button
                     type="button"
                     onClick={() => void handleDeleteSavedProfile(prof.id)}
-                    aria-label={isZh ? "删除方案" : "Delete profile"}
+                    aria-label={t("settingsPage.profiles.deleteProfile")}
                     className="px-1.5 py-1 hover:opacity-80"
                     style={{ color: "var(--ps-text-muted)" }}
                   >
@@ -809,12 +1981,8 @@ export function SettingsPage({
             type="text"
             value={newProfileName}
             onChange={(e) => setNewProfileName(e.target.value)}
-            placeholder={
-              isZh
-                ? "输入新方案名称（如：Gemini 刷题 / DeepSeek 深度思考）"
-                : "New profile name (e.g. Gemini Flash / DeepSeek)"
-            }
-            className="h-7 min-w-[220px] flex-1 rounded-md border px-2.5 text-xs focus:outline-none"
+            placeholder={t("settingsPage.profiles.newNamePlaceholder")}
+            className="h-7 min-w-[220px] flex-1 rounded-md border px-2.5 text-xs focus-visible:outline-none"
             style={{
               borderColor: "var(--ps-hairline-strong)",
               backgroundColor: "var(--ps-raised)",
@@ -827,7 +1995,7 @@ export function SettingsPage({
             className="ps-btn-secondary flex h-7 items-center gap-1 rounded-md px-2.5 text-[11px] font-medium"
           >
             <Plus className="h-3 w-3" />
-            <span>{isZh ? "另存为新方案" : "Save as new profile"}</span>
+            <span>{t("settingsPage.profiles.saveAsNew")}</span>
           </button>
           {profileNotice && (
             <span className="text-[11px]" style={{ color: "var(--ps-positive)" }}>
@@ -839,14 +2007,19 @@ export function SettingsPage({
 
       {(settings.providerPreset === "manual_bridge" ||
         settings.textBaseUrl.startsWith("manual://")) && (
-        <div className="rounded-xl border border-indigo-500/30 bg-indigo-500/10 px-4 py-3 text-xs text-zinc-200">
-          <div className="font-medium text-indigo-300">
-            {isZh ? "已启用「手动桥接模式」（零 API Key · 兼容桌面端与网页端 AI）" : "Manual Bridge Mode Active"}
+        <div
+          className="rounded-xl border px-4 py-3 text-xs"
+          style={{
+            borderColor: "var(--ps-accent)",
+            backgroundColor: "var(--ps-accent-soft)",
+            color: "var(--ps-text)",
+          }}
+        >
+          <div className="font-medium" style={{ color: "var(--ps-accent)" }}>
+            {t("settingsPage.manualBridge.title")}
           </div>
-          <p className="mt-1 text-[11px] text-zinc-300">
-            {isZh
-              ? "点击核对表的「① 全量逐页盘点」「② 反向审计」「③ S-D 分级」「④ 深度制卡」时，PlayScholar 会弹出提示词窗口，点击「复制提示词」即可粘贴到 Claude Desktop / Codex / Antigravity / ChatGPT / DeepSeek 网页端，再把返回的 JSON 贴回弹窗即可。"
-              : "Running Audit / Card Gen will copy the prompt to your clipboard so you can paste into any Desktop or Web AI and paste the JSON response back."}
+          <p className="mt-1 text-[11px]" style={{ color: "var(--ps-text-secondary)" }}>
+            {t("settingsPage.manualBridge.desc")}
           </p>
         </div>
       )}
@@ -856,48 +2029,54 @@ export function SettingsPage({
         <div className="space-y-3 rounded-xl border border-zinc-800/80 bg-zinc-900/40 p-4">
           <div className="flex items-center justify-between">
             <h2 className="text-sm font-medium text-white">
-              {isZh ? "文本模型（普通页盘点 + 双轨制卡）" : "Text Model (Inventory & Card Gen)"}
+              {t("settingsPage.models.textTitle")}
             </h2>
             <button
               disabled={testingText}
               onClick={() => void handleTestText()}
-              className="flex items-center gap-1 rounded-md border border-zinc-700 bg-zinc-950 px-2.5 py-1 text-[11px] text-zinc-200 hover:border-indigo-500 disabled:opacity-50"
+              className="flex items-center gap-1 rounded-md border border-[var(--ps-hairline-strong)] bg-[var(--ps-raised)] px-2.5 py-1 text-[11px] text-[var(--ps-text)] hover:border-[var(--ps-accent)] disabled:opacity-50"
             >
-              <PlugZap className="h-3 w-3 text-indigo-400" />
-              <span>{testingText ? "Testing..." : isZh ? "测试连通性" : "Test"}</span>
+              <PlugZap className="h-3 w-3 text-[var(--ps-accent)]" />
+              <span>{testingText ? t("settingsPage.models.testing") : t("settingsPage.models.test")}</span>
             </button>
           </div>
 
           <div className="space-y-2.5">
             <div>
-              <label className="mb-1 block text-[11px] text-zinc-400">Base URL (OpenAI 兼容)</label>
+              <label className="mb-1 block text-[11px] text-zinc-400">
+                {t("settingsPage.models.baseUrlLabel")}
+              </label>
               <input
                 value={settings.textBaseUrl}
                 onChange={(e) => setSettings({ ...settings, textBaseUrl: e.target.value })}
-                className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 font-mono text-xs text-zinc-100"
+                className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 font-mono text-xs text-zinc-100 focus-visible:outline-none"
               />
             </div>
             <div>
-              <label className="mb-1 block text-[11px] text-zinc-400">API Key</label>
+              <label className="mb-1 block text-[11px] text-zinc-400">
+                {t("settingsPage.models.apiKeyLabel")}
+              </label>
               <input
                 type="password"
                 value={settings.textApiKey}
                 onChange={(e) => setSettings({ ...settings, textApiKey: e.target.value })}
                 placeholder="sk-..."
-                className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 font-mono text-xs text-zinc-100"
-              />
-            </div>
-            <div>
-              <label className="mb-1 block text-[11px] text-zinc-400">Model ID</label>
-              <input
-                value={settings.textModel}
-                onChange={(e) => setSettings({ ...settings, textModel: e.target.value })}
-                className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 font-mono text-xs text-zinc-100"
+                className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 font-mono text-xs text-zinc-100 focus-visible:outline-none"
               />
             </div>
             <div>
               <label className="mb-1 block text-[11px] text-zinc-400">
-                {isZh ? "推理强度 (Reasoning Effort)" : "Reasoning Effort"}
+                {t("settingsPage.models.modelIdLabel")}
+              </label>
+              <input
+                value={settings.textModel}
+                onChange={(e) => setSettings({ ...settings, textModel: e.target.value })}
+                className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 font-mono text-xs text-zinc-100 focus-visible:outline-none"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-[11px] text-zinc-400">
+                {t("settingsPage.models.reasoningLabel")}
               </label>
               <select
                 value={settings.textReasoningEffort || "default"}
@@ -907,15 +2086,13 @@ export function SettingsPage({
                     textReasoningEffort: e.target.value as ReasoningEffort,
                   })
                 }
-                className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 text-xs text-zinc-100"
+                className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 text-xs text-zinc-100 focus-visible:outline-none"
               >
-                <option value="default">
-                  {isZh ? "默认（不传参，使用模型原生默认）" : "Default (omit parameter)"}
-                </option>
-                <option value="none">{isZh ? "关闭思考 (none)" : "None (disable thinking)"}</option>
-                <option value="low">{isZh ? "低 (low)" : "Low"}</option>
-                <option value="medium">{isZh ? "中 (medium)" : "Medium"}</option>
-                <option value="high">{isZh ? "高 (high)" : "High"}</option>
+                <option value="default">{t("settingsPage.models.reasoningDefault")}</option>
+                <option value="none">{t("settingsPage.models.reasoningNone")}</option>
+                <option value="low">{t("settingsPage.models.reasoningLow")}</option>
+                <option value="medium">{t("settingsPage.models.reasoningMedium")}</option>
+                <option value="high">{t("settingsPage.models.reasoningHigh")}</option>
               </select>
             </div>
           </div>
@@ -944,15 +2121,15 @@ export function SettingsPage({
         <div className="space-y-3 rounded-xl border border-zinc-800/80 bg-zinc-900/40 p-4">
           <div className="flex items-center justify-between">
             <h2 className="text-sm font-medium text-white">
-              {isZh ? "视觉模型（公式/图表/扫描页重扫）" : "Vision Model (Formulas / Scans)"}
+              {t("settingsPage.models.visionTitle")}
             </h2>
             <button
               disabled={testingVision}
               onClick={() => void handleTestVision()}
-              className="flex items-center gap-1 rounded-md border border-zinc-700 bg-zinc-950 px-2.5 py-1 text-[11px] text-zinc-200 hover:border-indigo-500 disabled:opacity-50"
+              className="flex items-center gap-1 rounded-md border border-[var(--ps-hairline-strong)] bg-[var(--ps-raised)] px-2.5 py-1 text-[11px] text-[var(--ps-text)] hover:border-[var(--ps-accent)] disabled:opacity-50"
             >
-              <PlugZap className="h-3 w-3 text-indigo-400" />
-              <span>{testingVision ? "Testing..." : isZh ? "测试连通性" : "Test"}</span>
+              <PlugZap className="h-3 w-3 text-[var(--ps-accent)]" />
+              <span>{testingVision ? t("settingsPage.models.testing") : t("settingsPage.models.test")}</span>
             </button>
           </div>
 
@@ -961,41 +2138,42 @@ export function SettingsPage({
               type="checkbox"
               checked={settings.visionSameAsText}
               onChange={(e) => setSettings({ ...settings, visionSameAsText: e.target.checked })}
-              className="accent-indigo-500"
             />
-            <span>
-              {isZh
-                ? "视觉模型直接复用左侧多模态模型（如 Gemini / GPT-4o）"
-                : "Reuse Text Model endpoint & key (for multimodal models like Gemini)"}
-            </span>
+            <span>{t("settingsPage.models.reuseText")}</span>
           </label>
 
           {!settings.visionSameAsText && (
             <div className="space-y-2.5">
               <div>
-                <label className="mb-1 block text-[11px] text-zinc-400">Vision Base URL</label>
+                <label className="mb-1 block text-[11px] text-zinc-400">
+                  {t("settingsPage.models.visionBaseUrlLabel")}
+                </label>
                 <input
                   value={settings.visionBaseUrl}
                   onChange={(e) => setSettings({ ...settings, visionBaseUrl: e.target.value })}
-                  className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 font-mono text-xs text-zinc-100"
+                  className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 font-mono text-xs text-zinc-100 focus-visible:outline-none"
                 />
               </div>
               <div>
-                <label className="mb-1 block text-[11px] text-zinc-400">Vision API Key</label>
+                <label className="mb-1 block text-[11px] text-zinc-400">
+                  {t("settingsPage.models.visionApiKeyLabel")}
+                </label>
                 <input
                   type="password"
                   value={settings.visionApiKey}
                   onChange={(e) => setSettings({ ...settings, visionApiKey: e.target.value })}
                   placeholder="sk-..."
-                  className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 font-mono text-xs text-zinc-100"
+                  className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 font-mono text-xs text-zinc-100 focus-visible:outline-none"
                 />
               </div>
               <div>
-                <label className="mb-1 block text-[11px] text-zinc-400">Vision Model ID</label>
+                <label className="mb-1 block text-[11px] text-zinc-400">
+                  {t("settingsPage.models.visionModelIdLabel")}
+                </label>
                 <input
                   value={settings.visionModel}
                   onChange={(e) => setSettings({ ...settings, visionModel: e.target.value })}
-                  className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 font-mono text-xs text-zinc-100"
+                  className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 font-mono text-xs text-zinc-100 focus-visible:outline-none"
                 />
               </div>
             </div>
@@ -1027,14 +2205,10 @@ export function SettingsPage({
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <div className="text-xs font-medium text-zinc-200">
-              {isZh
-                ? "本地 MCP Server（让 Claude Desktop / Antigravity / Cursor 直接读写题库）"
-                : "Local MCP Server (Connect Claude Desktop / Antigravity / Cursor)"}
+              {t("settingsPage.mcp.title")}
             </div>
             <p className="mt-0.5 text-[11px] text-zinc-400">
-              {isZh
-                ? "编译后运行 playscholar-mcp.exe（位于 src-tauri/target/release/ 或 debug/），支持 list_decks、list_documents、get_document_pages、save_page_audit、import_cards 等 7 个工具，直接读写本地 playscholar.db。"
-                : "Run playscholar-mcp.exe over stdio to let MCP-compatible Desktop AI tools read slides and write audited KPs & cards directly into playscholar.db."}
+              {t("settingsPage.mcp.desc")}
             </p>
           </div>
           <button
@@ -1056,15 +2230,9 @@ export function SettingsPage({
               setMcpCopied(true);
               window.setTimeout(() => setMcpCopied(false), 2200);
             }}
-            className="rounded-md border border-zinc-700 bg-zinc-950 px-2.5 py-1 text-[11px] text-zinc-200 hover:border-indigo-500"
+            className="rounded-md border border-[var(--ps-hairline-strong)] bg-[var(--ps-raised)] px-2.5 py-1 text-[11px] text-[var(--ps-text)] hover:border-[var(--ps-accent)]"
           >
-            {mcpCopied
-              ? isZh
-                ? "已复制 MCP JSON"
-                : "Copied MCP JSON"
-              : isZh
-                ? "复制 MCP 配置 JSON"
-                : "Copy MCP Config JSON"}
+            {mcpCopied ? t("settingsPage.mcp.copied") : t("settingsPage.mcp.copy")}
           </button>
         </div>
         <pre className="overflow-x-auto rounded-lg border border-zinc-800 bg-zinc-950 p-2.5 font-mono text-[10.5px] text-zinc-300">
@@ -1087,38 +2255,34 @@ export function SettingsPage({
       <div className="space-y-3 rounded-xl border border-zinc-800/80 bg-zinc-900/40 p-4">
         <div>
           <div className="text-xs font-medium text-zinc-200">
-            {isZh
-              ? "可选外部高精度解析服务（Docling / MinerU / 自定义 HTTP）"
-              : "Optional External High-Precision Parser (Docling / MinerU)"}
+            {t("settingsPage.externalParser.title")}
           </div>
           <p className="mt-0.5 text-[11px] text-zinc-400">
-            {isZh
-              ? "留空即使用内置零 Python 引擎（pdf.js + 本机 Office/LibreOffice 转 PDF + 多模态视觉重扫）。遇到重度中文公式/扫描教材时，可填写本地或云端 Docling/MinerU 接口 URL。"
-              : "Leave blank to use the built-in zero-Python parser. Set a local Docling/MinerU HTTP endpoint for heavy formula/scanned textbooks."}
+            {t("settingsPage.externalParser.desc")}
           </p>
         </div>
         <div className="grid grid-cols-2 gap-3">
           <div>
             <label className="mb-1 block text-[11px] text-zinc-400">
-              {isZh ? "解析服务 URL（留空禁用）" : "Parser Endpoint URL (Optional)"}
+              {t("settingsPage.externalParser.urlLabel")}
             </label>
             <input
               value={settings.externalParserUrl}
               onChange={(e) => setSettings({ ...settings, externalParserUrl: e.target.value })}
               placeholder="http://127.0.0.1:5001/v1/convert/file"
-              className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 font-mono text-xs text-zinc-100"
+              className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 font-mono text-xs text-zinc-100 focus-visible:outline-none"
             />
           </div>
           <div>
             <label className="mb-1 block text-[11px] text-zinc-400">
-              {isZh ? "认证 Token（可选）" : "Bearer Token (Optional)"}
+              {t("settingsPage.externalParser.tokenLabel")}
             </label>
             <input
               type="password"
               value={settings.externalParserApiKey}
               onChange={(e) => setSettings({ ...settings, externalParserApiKey: e.target.value })}
-              placeholder="Optional"
-              className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 font-mono text-xs text-zinc-100"
+              placeholder={t("settingsPage.externalParser.tokenPlaceholder")}
+              className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 font-mono text-xs text-zinc-100 focus-visible:outline-none"
             />
           </div>
         </div>
@@ -1129,12 +2293,10 @@ export function SettingsPage({
         <div className="flex items-center justify-between text-xs">
           <div>
             <div className="font-medium text-zinc-200">
-              {isZh ? "强制防遗漏分片大小（页/批）" : "Zero-Omission Chunk Size (pages/batch)"}
+              {t("settingsPage.chunking.title")}
             </div>
             <div className="text-zinc-500">
-              {isZh
-                ? "单次发送给 AI 的最大页数（推荐 10–20 页），防止长课件触发 AI 偷懒略读。"
-                : "Max pages sent per AI request (10–20 recommended) to prevent silent skipping."}
+              {t("settingsPage.chunking.desc")}
             </div>
           </div>
           <div className="flex items-center gap-2">
@@ -1145,9 +2307,9 @@ export function SettingsPage({
               step={1}
               value={settings.chunkSize}
               onChange={(e) => setSettings({ ...settings, chunkSize: Number(e.target.value) })}
-              className="w-36 accent-indigo-500"
+              className="w-36"
             />
-            <span className="w-14 text-right font-mono text-sm text-indigo-300">
+            <span className="w-14 text-right font-mono text-sm text-[var(--ps-accent)]">
               {settings.chunkSize} p
             </span>
           </div>
@@ -1158,22 +2320,27 @@ export function SettingsPage({
       <section className="space-y-4 rounded-xl border border-zinc-800/80 bg-zinc-900/40 p-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
-            <Headphones className="h-4 w-4 text-emerald-400" />
+            <Headphones className="h-4 w-4 text-[var(--ps-positive)]" />
             <div>
               <h2 className="text-sm font-medium text-white">
-                {isZh ? "语音磨耳朵与自定义音色库" : "Voice Readout & Custom Voice Cloning"}
+                {t("settingsPage.voice.title")}
               </h2>
               <p className="text-[11px] text-zinc-400">
-                {isZh
-                  ? "已自动过滤星号/反引号/Markdown 符号；支持神经人声及导入自定义参考音频进行跨语种克隆朗读。"
-                  : "Strips Markdown symbols automatically; supports neural voices and custom seiyuu reference audio cloning."}
+                {t("settingsPage.voice.desc")}
               </p>
             </div>
           </div>
           <div className="flex items-center gap-2">
             {lastVoiceEngine && (
               <span className="rounded bg-zinc-800 px-2 py-0.5 font-mono text-[10px] text-zinc-300">
-                实际生效: {lastVoiceEngine === "custom" ? "自定义克隆音色" : lastVoiceEngine === "edge" ? "Edge 神经人声" : "系统语音"}
+                {t("settingsPage.voice.effectivePrefix", {
+                  engine:
+                    lastVoiceEngine === "custom"
+                      ? t("settingsPage.voice.engineCustom")
+                      : lastVoiceEngine === "edge"
+                        ? t("settingsPage.voice.engineEdge")
+                        : t("settingsPage.voice.engineSystem"),
+                })}
               </span>
             )}
             <button
@@ -1182,44 +2349,96 @@ export function SettingsPage({
               className="ps-btn-secondary flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs disabled:opacity-50"
             >
               <Volume2 className="h-3.5 w-3.5" />
-              <span>{testingVoice ? (isZh ? "播报中..." : "Speaking...") : isZh ? "试听当前音色" : "Test Voice"}</span>
+              <span>{testingVoice ? t("settingsPage.voice.speaking") : t("settingsPage.voice.testVoice")}</span>
             </button>
           </div>
         </div>
 
         {lastVoiceError && (
           <div className="rounded-lg border border-amber-500/35 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">
-            主引擎调用失败，已临时回退到系统语音：{lastVoiceError}
+            {t("settingsPage.voice.fallbackError", { error: lastVoiceError })}
           </div>
         )}
+
+        {/* 2-Way Voice Study Style Switcher: Quiz Voice vs Listening & Shadowing */}
+        <div className="space-y-2">
+          <div
+            className="text-[11px] font-medium"
+            style={{ color: "var(--ps-text-secondary)" }}
+          >
+            {t("settingsPage.shadowing.modeSwitcherLabel")}
+          </div>
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+            {(
+              [
+                {
+                  style: "quiz" as VoiceStudyStyle,
+                  title: t("settingsPage.shadowing.modeQuizTitle"),
+                  desc: t("settingsPage.shadowing.modeQuizDesc"),
+                },
+                {
+                  style: "shadowing" as VoiceStudyStyle,
+                  title: t("settingsPage.shadowing.modeShadowingTitle"),
+                  desc: t("settingsPage.shadowing.modeShadowingDesc"),
+                },
+              ] as const
+            ).map((item) => {
+              const active = voiceSettings.voiceStyle === item.style;
+              return (
+                <button
+                  key={item.style}
+                  type="button"
+                  onClick={() =>
+                    updateVoiceSettings({
+                      ...voiceSettings,
+                      voiceStyle: item.style,
+                    })
+                  }
+                  className="rounded-xl border p-3 text-left transition focus-visible:outline-none"
+                  style={{
+                    borderColor: active ? "var(--ps-accent)" : "var(--ps-hairline)",
+                    backgroundColor: active ? "var(--ps-accent-soft)" : "var(--ps-raised)",
+                  }}
+                >
+                  <div
+                    className="text-xs font-semibold"
+                    style={{ color: active ? "var(--ps-accent)" : "var(--ps-text)" }}
+                  >
+                    {item.title}
+                  </div>
+                  <div
+                    className="mt-1 text-[11px] leading-relaxed"
+                    style={{ color: "var(--ps-text-muted)" }}
+                  >
+                    {item.desc}
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        </div>
 
         <div className="grid grid-cols-1 gap-3 text-xs md:grid-cols-4">
           <div>
             <label className="mb-1 block text-[11px] text-zinc-400">
-              {isZh ? "语音引擎" : "TTS Engine"}
+              {t("settingsPage.voice.engineLabel")}
             </label>
             <select
               value={voiceSettings.engine}
               onChange={(e) =>
                 updateVoiceSettings({ ...voiceSettings, engine: e.target.value as TtsEngineKind })
               }
-              className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 text-zinc-100"
+              className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 text-zinc-100 focus-visible:outline-none"
             >
-              <option value="edge">
-                {isZh ? "Edge 神经人声（免 Key · 中英/日配）" : "Edge Neural TTS (Free)"}
-              </option>
-              <option value="custom">
-                {isZh ? "自定义声优克隆 / 高拟真 TTS（GPT-SoVITS / Fish Audio）" : "Custom Voice Cloning / Neural API"}
-              </option>
-              <option value="system">
-                {isZh ? "系统 / Edge 内置人声 (WebView2 Natural)" : "System / WebView2 Voices"}
-              </option>
+              <option value="edge">{t("settingsPage.voice.optionEdge")}</option>
+              <option value="custom">{t("settingsPage.voice.optionCustom")}</option>
+              <option value="system">{t("settingsPage.voice.optionSystem")}</option>
             </select>
           </div>
 
           <div>
             <label className="mb-1 block text-[11px] text-zinc-400">
-              {isZh ? "朗读内容" : "Readout Language"}
+              {t("settingsPage.voice.readoutLabel")}
             </label>
             <select
               value={voiceSettings.speechLangMode}
@@ -1229,25 +2448,25 @@ export function SettingsPage({
                   speechLangMode: e.target.value as SpeechLangMode,
                 })
               }
-              className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 text-zinc-100"
+              className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 text-zinc-100 focus-visible:outline-none"
             >
-              <option value="both">{isZh ? "中英全读" : "Bilingual (EN + ZH)"}</option>
-              <option value="en">{isZh ? "仅读英文" : "English Only"}</option>
-              <option value="zh">{isZh ? "仅读中文" : "Chinese Only"}</option>
+              <option value="both">{t("settingsPage.voice.readoutBoth")}</option>
+              <option value="en">{t("settingsPage.voice.readoutEn")}</option>
+              <option value="zh">{t("settingsPage.voice.readoutZh")}</option>
             </select>
           </div>
 
           {voiceSettings.engine === "edge" && (
             <div>
               <label className="mb-1 block text-[11px] text-zinc-400">
-                {isZh ? "Edge 神经音色" : "Edge Neural Voice"}
+                {t("settingsPage.voice.edgeVoiceLabel")}
               </label>
               <select
                 value={voiceSettings.edgeVoice}
                 onChange={(e) =>
                   updateVoiceSettings({ ...voiceSettings, edgeVoice: e.target.value })
                 }
-                className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 text-zinc-100"
+                className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 text-zinc-100 focus-visible:outline-none"
               >
                 {EDGE_VOICE_OPTIONS.map((v) => (
                   <option key={v.value} value={v.value}>
@@ -1261,16 +2480,16 @@ export function SettingsPage({
           {voiceSettings.engine === "system" && (
             <div>
               <label className="mb-1 block text-[11px] text-zinc-400">
-                {isZh ? "本机可用人声（推荐带 Natural / Online 字样）" : "System Voice"}
+                {t("settingsPage.voice.systemVoiceLabel")}
               </label>
               <select
                 value={voiceSettings.systemVoiceName}
                 onChange={(e) =>
                   updateVoiceSettings({ ...voiceSettings, systemVoiceName: e.target.value })
                 }
-                className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 text-zinc-100"
+                className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 text-zinc-100 focus-visible:outline-none"
               >
-                <option value="">{isZh ? "自动优选最自然人声" : "Auto-pick best natural voice"}</option>
+                <option value="">{t("settingsPage.voice.systemVoiceAuto")}</option>
                 {systemVoices.map((v) => (
                   <option key={v.name} value={v.name}>
                     {v.name} ({v.lang})
@@ -1282,8 +2501,8 @@ export function SettingsPage({
 
           <div>
             <div className="mb-1 flex justify-between text-[11px] text-zinc-400">
-              <span>{isZh ? "语速调节" : "Speech Rate"}</span>
-              <span className="font-mono">
+              <span>{t("settingsPage.voice.rateLabel")}</span>
+              <span className="font-mono tabular-nums">
                 {voiceSettings.ratePercent >= 0 ? "+" : ""}
                 {voiceSettings.ratePercent}%
               </span>
@@ -1297,74 +2516,300 @@ export function SettingsPage({
               onChange={(e) =>
                 updateVoiceSettings({ ...voiceSettings, ratePercent: Number(e.target.value) })
               }
-              className="w-full accent-emerald-500"
+              className="w-full focus-visible:outline-none"
+              style={{ accentColor: "var(--ps-accent)" }}
             />
           </div>
 
-          <label className="flex cursor-pointer items-center justify-between gap-2 rounded-lg border border-zinc-800 bg-zinc-950/60 px-3 py-2 text-[11px] text-zinc-300 sm:col-span-2">
-            <div>
-              <div className="font-medium text-zinc-200">
-                {isZh ? "开启「纯听自动轮播」（解放双手磨耳朵）" : "Enable Hands-Free Auto-Advance"}
-              </div>
-              <div className="text-[10.5px] text-zinc-500">
-                {isZh
-                  ? "默认关闭（读完题安静等待你手动翻面/切题）。开启后将自动执行：读题 → 默答倒计时 → 播报解析 → 自动切下一题。"
-                  : "Off by default (waits for manual flip/next). When enabled: reads question → think pause → reads answer → auto-advances."}
-              </div>
-            </div>
-            <input
-              type="checkbox"
-              checked={Boolean(voiceSettings.autoAdvance)}
-              onChange={(e) =>
-                updateVoiceSettings({ ...voiceSettings, autoAdvance: e.target.checked })
-              }
-              className="h-4 w-4 accent-emerald-500"
-            />
-          </label>
-
-          {voiceSettings.autoAdvance && (
+          {voiceSettings.voiceStyle === "quiz" && (
             <>
+              <label className="flex cursor-pointer items-center justify-between gap-2 rounded-lg border border-zinc-800 bg-zinc-950/60 px-3 py-2 text-[11px] text-zinc-300 sm:col-span-2">
+                <div>
+                  <div className="font-medium text-zinc-200">
+                    {t("settingsPage.voice.autoAdvanceTitle")}
+                  </div>
+                  <div className="text-[10.5px] text-zinc-500">
+                    {t("settingsPage.voice.autoAdvanceDesc")}
+                  </div>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={Boolean(voiceSettings.autoAdvance)}
+                  onChange={(e) =>
+                    updateVoiceSettings({ ...voiceSettings, autoAdvance: e.target.checked })
+                  }
+                  className="h-4 w-4 focus-visible:outline-none"
+                  style={{ accentColor: "var(--ps-accent)" }}
+                />
+              </label>
+
+              {voiceSettings.autoAdvance && (
+                <>
+                  <div>
+                    <div className="mb-1 flex justify-between text-[11px] text-zinc-400">
+                      <span>{t("settingsPage.voice.thinkPauseLabel")}</span>
+                      <span className="font-mono tabular-nums">
+                        {voiceSettings.thinkPauseSec}s
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={2}
+                      max={10}
+                      step={1}
+                      value={Math.max(2, voiceSettings.thinkPauseSec)}
+                      onChange={(e) =>
+                        updateVoiceSettings({
+                          ...voiceSettings,
+                          thinkPauseSec: Number(e.target.value),
+                        })
+                      }
+                      className="w-full focus-visible:outline-none"
+                      style={{ accentColor: "var(--ps-accent)" }}
+                    />
+                  </div>
+
+                  <label className="flex cursor-pointer items-center justify-between gap-2 rounded-lg border border-zinc-800 bg-zinc-950/60 px-3 py-2 text-[11px] text-zinc-300 sm:col-span-2">
+                    <div>
+                      <div className="font-medium text-zinc-200">
+                        {t("settingsPage.voice.autoGradeTitle")}
+                      </div>
+                      <div className="text-[10.5px] text-zinc-500">
+                        {t("settingsPage.voice.autoGradeDesc")}
+                      </div>
+                    </div>
+                    <input
+                      type="checkbox"
+                      checked={voiceSettings.autoGradeGood}
+                      onChange={(e) =>
+                        updateVoiceSettings({ ...voiceSettings, autoGradeGood: e.target.checked })
+                      }
+                      className="h-4 w-4 focus-visible:outline-none"
+                      style={{ accentColor: "var(--ps-accent)" }}
+                    />
+                  </label>
+                </>
+              )}
+            </>
+          )}
+        </div>
+
+        {/* Listening, Fluency & Shadowing Subsection */}
+        {voiceSettings.voiceStyle === "shadowing" && (
+          <div
+            className="space-y-3 rounded-xl border p-3.5 text-xs"
+            style={{
+              borderColor: "var(--ps-hairline)",
+              backgroundColor: "var(--ps-raised)",
+            }}
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div
+                className="text-xs font-semibold"
+                style={{ color: "var(--ps-text)" }}
+              >
+                {t("settingsPage.shadowing.sectionTitle")}
+              </div>
+              <span
+                className="rounded-full border px-2 py-0.5 text-[10px] font-medium"
+                style={{
+                  borderColor: "var(--ps-accent)",
+                  backgroundColor: "var(--ps-accent-soft)",
+                  color: "var(--ps-accent)",
+                }}
+              >
+                {t("settingsPage.shadowing.sectionBadge")}
+              </span>
+            </div>
+
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
               <div>
-                <div className="mb-1 flex justify-between text-[11px] text-zinc-400">
-                  <span>{isZh ? "磨耳朵默答停顿秒数" : "Think Pause Duration"}</span>
-                  <span className="font-mono">{voiceSettings.thinkPauseSec}s</span>
+                <div
+                  className="mb-1 flex justify-between text-[11px]"
+                  style={{ color: "var(--ps-text-secondary)" }}
+                >
+                  <span>{t("settingsPage.shadowing.normalRepeatsLabel")}</span>
+                  <span className="font-mono tabular-nums">
+                    {t("settingsPage.shadowing.repeatUnit", {
+                      count: voiceSettings.shadowingNormalRepeats,
+                    })}
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={1}
+                  max={3}
+                  step={1}
+                  value={voiceSettings.shadowingNormalRepeats}
+                  onChange={(e) =>
+                    updateVoiceSettings({
+                      ...voiceSettings,
+                      shadowingNormalRepeats: Number(e.target.value),
+                    })
+                  }
+                  className="w-full focus-visible:outline-none"
+                  style={{ accentColor: "var(--ps-accent)" }}
+                />
+              </div>
+
+              <div>
+                <div
+                  className="mb-1 flex justify-between text-[11px]"
+                  style={{ color: "var(--ps-text-secondary)" }}
+                >
+                  <span>{t("settingsPage.shadowing.slowRepeatsLabel")}</span>
+                  <span className="font-mono tabular-nums">
+                    {t("settingsPage.shadowing.repeatUnit", {
+                      count: voiceSettings.shadowingSlowRepeats,
+                    })}
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={0}
+                  max={3}
+                  step={1}
+                  value={voiceSettings.shadowingSlowRepeats}
+                  onChange={(e) =>
+                    updateVoiceSettings({
+                      ...voiceSettings,
+                      shadowingSlowRepeats: Number(e.target.value),
+                    })
+                  }
+                  className="w-full focus-visible:outline-none"
+                  style={{ accentColor: "var(--ps-accent)" }}
+                />
+              </div>
+
+              <div>
+                <div
+                  className="mb-1 flex justify-between text-[11px]"
+                  style={{ color: "var(--ps-text-secondary)" }}
+                >
+                  <span>{t("settingsPage.shadowing.slowRateLabel")}</span>
+                  <span className="font-mono tabular-nums">
+                    {voiceSettings.shadowingSlowRatePercent}%
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={-35}
+                  max={-5}
+                  step={5}
+                  value={voiceSettings.shadowingSlowRatePercent}
+                  onChange={(e) =>
+                    updateVoiceSettings({
+                      ...voiceSettings,
+                      shadowingSlowRatePercent: Number(e.target.value),
+                    })
+                  }
+                  className="w-full focus-visible:outline-none"
+                  style={{ accentColor: "var(--ps-accent)" }}
+                />
+              </div>
+
+              <div>
+                <div
+                  className="mb-1 flex justify-between text-[11px]"
+                  style={{ color: "var(--ps-text-secondary)" }}
+                >
+                  <span>{t("settingsPage.shadowing.pauseSecLabel")}</span>
+                  <span className="font-mono tabular-nums">
+                    {voiceSettings.shadowingPauseSec}s
+                  </span>
                 </div>
                 <input
                   type="range"
                   min={2}
                   max={10}
                   step={1}
-                  value={Math.max(2, voiceSettings.thinkPauseSec)}
+                  value={voiceSettings.shadowingPauseSec}
                   onChange={(e) =>
-                    updateVoiceSettings({ ...voiceSettings, thinkPauseSec: Number(e.target.value) })
+                    updateVoiceSettings({
+                      ...voiceSettings,
+                      shadowingPauseSec: Number(e.target.value),
+                    })
                   }
-                  className="w-full accent-emerald-500"
+                  className="w-full focus-visible:outline-none"
+                  style={{ accentColor: "var(--ps-accent)" }}
                 />
               </div>
+            </div>
 
-              <label className="flex cursor-pointer items-center justify-between gap-2 rounded-lg border border-zinc-800 bg-zinc-950/60 px-3 py-2 text-[11px] text-zinc-300 sm:col-span-2">
+            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+              <label
+                className="flex cursor-pointer items-center justify-between gap-2 rounded-lg border px-3 py-2 text-[11px]"
+                style={{
+                  borderColor: "var(--ps-hairline)",
+                  backgroundColor: "var(--ps-card)",
+                  color: "var(--ps-text-secondary)",
+                }}
+              >
                 <div>
-                  <div className="font-medium text-zinc-200">
-                    {isZh ? "播完解析后自动记 Good 并推进 FSRS" : "Auto-grade Good after voice answer"}
+                  <div className="font-medium" style={{ color: "var(--ps-text)" }}>
+                    {t("settingsPage.shadowing.speakTranslationTitle")}
                   </div>
-                  <div className="text-[10.5px] text-zinc-500">
-                    {isZh
-                      ? "建议保持关闭（纯听模式仅轮播下一题、绝不标记已掌握）；勾选后才会自动按 Good 推进复习间隔。"
-                      : "Keep off for passive listening without altering FSRS; enable to auto-commit Good."}
+                  <div className="text-[10.5px]" style={{ color: "var(--ps-text-muted)" }}>
+                    {t("settingsPage.shadowing.speakTranslationDesc")}
                   </div>
                 </div>
                 <input
                   type="checkbox"
-                  checked={voiceSettings.autoGradeGood}
+                  checked={voiceSettings.shadowingSpeakTranslation}
                   onChange={(e) =>
-                    updateVoiceSettings({ ...voiceSettings, autoGradeGood: e.target.checked })
+                    updateVoiceSettings({
+                      ...voiceSettings,
+                      shadowingSpeakTranslation: e.target.checked,
+                    })
                   }
-                  className="h-4 w-4 accent-emerald-500"
+                  className="h-4 w-4 shrink-0 focus-visible:outline-none"
+                  style={{ accentColor: "var(--ps-accent)" }}
                 />
               </label>
-            </>
-          )}
-        </div>
+
+              <label
+                className="flex cursor-pointer items-center justify-between gap-2 rounded-lg border px-3 py-2 text-[11px]"
+                style={{
+                  borderColor: "var(--ps-hairline)",
+                  backgroundColor: "var(--ps-card)",
+                  color: "var(--ps-text-secondary)",
+                }}
+              >
+                <div>
+                  <div className="font-medium" style={{ color: "var(--ps-text)" }}>
+                    {t("settingsPage.shadowing.loopSingleCardTitle")}
+                  </div>
+                  <div className="text-[10.5px]" style={{ color: "var(--ps-text-muted)" }}>
+                    {t("settingsPage.shadowing.loopSingleCardDesc")}
+                  </div>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={voiceSettings.shadowingLoopSingleCard}
+                  onChange={(e) =>
+                    updateVoiceSettings({
+                      ...voiceSettings,
+                      shadowingLoopSingleCard: e.target.checked,
+                    })
+                  }
+                  className="h-4 w-4 shrink-0 focus-visible:outline-none"
+                  style={{ accentColor: "var(--ps-accent)" }}
+                />
+              </label>
+            </div>
+
+            <div
+              className="rounded-lg border px-3 py-2 text-[11px]"
+              style={{
+                borderColor: "var(--ps-accent)",
+                backgroundColor: "var(--ps-accent-soft)",
+                color: "var(--ps-text-secondary)",
+              }}
+            >
+              {t("settingsPage.shadowing.neverAutoAdvanceNote")}
+            </div>
+          </div>
+        )}
 
         {/* Custom Voice Cloning & Seiyuu Library Panel */}
         {voiceSettings.engine === "custom" && (
@@ -1372,7 +2817,7 @@ export function SettingsPage({
             {/* One-Click Cloning Backend Presets */}
             <div className="space-y-2">
               <div className="text-[11px] font-medium text-zinc-300">
-                {isZh ? "一键选择克隆/高拟真后端：" : "Voice Backend Presets:"}
+                {t("settingsPage.voice.presetsLabel")}
               </div>
               <div className="flex flex-wrap gap-1.5">
                 {CUSTOM_TTS_PRESETS.map((preset) => {
@@ -1412,7 +2857,9 @@ export function SettingsPage({
             {/* Connection Parameters */}
             <div className="grid grid-cols-1 gap-2.5 md:grid-cols-4">
               <div>
-                <label className="mb-1 block text-[11px] text-zinc-400">协议类型</label>
+                <label className="mb-1 block text-[11px] text-zinc-400">
+                  {t("settingsPage.voice.protocolLabel")}
+                </label>
                 <select
                   value={voiceSettings.customProtocol}
                   onChange={(e) =>
@@ -1421,29 +2868,31 @@ export function SettingsPage({
                       customProtocol: e.target.value as CustomTtsProtocol,
                     })
                   }
-                  className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 text-zinc-100"
+                  className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 text-zinc-100 focus-visible:outline-none"
                 >
-                  <option value="gpt_sovits">GPT-SoVITS 本地克隆 (/tts)</option>
-                  <option value="fish_audio">Fish Audio 声优克隆 (/v1/tts)</option>
-                  <option value="openai">OpenAI / 硅基流动 (/audio/speech)</option>
+                  <option value="gpt_sovits">{t("settingsPage.voice.protocolGptSovits")}</option>
+                  <option value="fish_audio">{t("settingsPage.voice.protocolFishAudio")}</option>
+                  <option value="openai">{t("settingsPage.voice.protocolOpenai")}</option>
                 </select>
               </div>
               <div>
-                <label className="mb-1 block text-[11px] text-zinc-400">服务地址 (Base URL)</label>
+                <label className="mb-1 block text-[11px] text-zinc-400">
+                  {t("settingsPage.voice.baseUrlLabel")}
+                </label>
                 <input
                   value={voiceSettings.customBaseUrl}
                   onChange={(e) =>
                     updateVoiceSettings({ ...voiceSettings, customBaseUrl: e.target.value })
                   }
                   placeholder="http://127.0.0.1:9880"
-                  className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 font-mono text-zinc-100"
+                  className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 font-mono text-zinc-100 focus-visible:outline-none"
                 />
               </div>
               <div>
                 <label className="mb-1 block text-[11px] text-zinc-400">
                   {voiceSettings.customProtocol === "gpt_sovits"
-                    ? "API Key（本地留空）"
-                    : "API Key"}
+                    ? t("settingsPage.voice.apiKeyLocalOptional")
+                    : t("settingsPage.models.apiKeyLabel")}
                 </label>
                 <input
                   type="password"
@@ -1451,15 +2900,19 @@ export function SettingsPage({
                   onChange={(e) =>
                     updateVoiceSettings({ ...voiceSettings, customApiKey: e.target.value })
                   }
-                  placeholder={voiceSettings.customProtocol === "gpt_sovits" ? "本地无需填写" : "sk-..."}
-                  className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 font-mono text-zinc-100"
+                  placeholder={
+                    voiceSettings.customProtocol === "gpt_sovits"
+                      ? t("settingsPage.voice.apiKeyLocalPlaceholder")
+                      : "sk-..."
+                  }
+                  className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 font-mono text-zinc-100 focus-visible:outline-none"
                 />
               </div>
               <div>
                 <label className="mb-1 block text-[11px] text-zinc-400">
                   {voiceSettings.customProtocol === "fish_audio"
-                    ? "模型（默认 s1）"
-                    : "模型名 / Model"}
+                    ? t("settingsPage.voice.modelFishLabel")
+                    : t("settingsPage.voice.modelLabel")}
                 </label>
                 <input
                   value={voiceSettings.customModel}
@@ -1467,7 +2920,7 @@ export function SettingsPage({
                     updateVoiceSettings({ ...voiceSettings, customModel: e.target.value })
                   }
                   placeholder="s1 / tts-1"
-                  className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 font-mono text-zinc-100"
+                  className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 font-mono text-zinc-100 focus-visible:outline-none"
                 />
               </div>
             </div>
@@ -1477,12 +2930,10 @@ export function SettingsPage({
               <div className="flex items-center justify-between">
                 <div>
                   <div className="text-xs font-medium text-zinc-200">
-                    {isZh ? "我的自定义音色库（点击切换声优）" : "My Custom Voice Library"}
+                    {t("settingsPage.voice.libraryTitle")}
                   </div>
                   <div className="text-[11px] text-zinc-400">
-                    {isZh
-                      ? "导入一段 5~10 秒干净参考音频（.wav/.mp3）与对应原台词，或添加云端音色 ID。"
-                      : "Import a 5–10s clean reference clip (.wav/.mp3) with transcript, or add a cloud Reference ID."}
+                    {t("settingsPage.voice.libraryDesc")}
                   </div>
                 </div>
               </div>
@@ -1522,8 +2973,8 @@ export function SettingsPage({
                         <button
                           type="button"
                           onClick={() => void handleDeleteVoiceProfile(vp)}
-                          className="text-zinc-500 hover:text-rose-400"
-                          title="删除音色"
+                          className="text-zinc-500 hover:text-[var(--ps-negative)]"
+                          title={t("settingsPage.voice.deleteVoiceTitle")}
                         >
                           <Trash2 className="h-3.5 w-3.5" />
                         </button>
@@ -1538,29 +2989,33 @@ export function SettingsPage({
                 <input
                   value={newVoiceName}
                   onChange={(e) => setNewVoiceName(e.target.value)}
-                  placeholder="音色名称（如：自定义角色音色）"
-                  className="rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 text-xs text-zinc-100 md:col-span-3"
+                  placeholder={t("settingsPage.voice.voiceNamePlaceholder")}
+                  className="rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 text-xs text-zinc-100 focus-visible:outline-none md:col-span-3"
                 />
                 {voiceSettings.customProtocol === "gpt_sovits" ? (
                   <>
                     <input
                       value={newVoiceRefText}
                       onChange={(e) => setNewVoiceRefText(e.target.value)}
-                      placeholder="参考音频里的原台词（如日语原句，提高还原度）"
-                      className="rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 text-xs text-zinc-100 md:col-span-4"
+                      placeholder={t("settingsPage.voice.refTextPlaceholder")}
+                      className="rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 text-xs text-zinc-100 focus-visible:outline-none md:col-span-4"
                     />
                     <select
                       value={newVoiceRefLang}
                       onChange={(e) => setNewVoiceRefLang(e.target.value as "ja" | "zh" | "en")}
-                      className="rounded-lg border border-zinc-800 bg-zinc-950 px-2 py-1.5 text-xs text-zinc-100 md:col-span-2"
+                      className="rounded-lg border border-zinc-800 bg-zinc-950 px-2 py-1.5 text-xs text-zinc-100 focus-visible:outline-none md:col-span-2"
                     >
-                      <option value="ja">参考语种: 日语 (ja)</option>
-                      <option value="zh">参考语种: 中文 (zh)</option>
-                      <option value="en">参考语种: 英文 (en)</option>
+                      <option value="ja">{t("settingsPage.voice.refLangJa")}</option>
+                      <option value="zh">{t("settingsPage.voice.refLangZh")}</option>
+                      <option value="en">{t("settingsPage.voice.refLangEn")}</option>
                     </select>
                     <label className="ps-btn-primary flex cursor-pointer items-center justify-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium md:col-span-3">
                       <Upload className="h-3.5 w-3.5" />
-                      <span>{importingVoice ? "导入中..." : "导入声优音频 (.wav/.mp3)"}</span>
+                      <span>
+                        {importingVoice
+                          ? t("settingsPage.voice.importingAudio")
+                          : t("settingsPage.voice.importAudio")}
+                      </span>
                       <input
                         type="file"
                         accept=".wav,.mp3,.flac,.ogg,.m4a"
@@ -1577,10 +3032,10 @@ export function SettingsPage({
                       onChange={(e) => setNewVoiceRemoteId(e.target.value)}
                       placeholder={
                         voiceSettings.customProtocol === "fish_audio"
-                          ? "Fish Audio Reference ID（如 7f92f8afb8ec43bf...）"
-                          : "音色 ID / URI（如 FunAudioLLM/CosyVoice2-0.5B:alex）"
+                          ? t("settingsPage.voice.fishPlaceholder")
+                          : t("settingsPage.voice.openaiVoicePlaceholder")
                       }
-                      className="rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 font-mono text-xs text-zinc-100 md:col-span-6"
+                      className="rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 font-mono text-xs text-zinc-100 focus-visible:outline-none md:col-span-6"
                     />
                     <button
                       type="button"
@@ -1589,7 +3044,7 @@ export function SettingsPage({
                       className="ps-btn-primary flex items-center justify-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium disabled:opacity-40 md:col-span-3"
                     >
                       <Plus className="h-3.5 w-3.5" />
-                      <span>添加到音色库</span>
+                      <span>{t("settingsPage.voice.addToLibrary")}</span>
                     </button>
                   </>
                 )}
@@ -1597,6 +3052,209 @@ export function SettingsPage({
             </div>
           </div>
         )}
+
+        {/* WASAPI Game Audio Auto-Ducking */}
+        <div
+          className="space-y-3 rounded-xl border p-3.5 text-xs"
+          style={{
+            borderColor: "var(--ps-hairline)",
+            backgroundColor: "var(--ps-raised)",
+          }}
+        >
+          <div className="flex flex-wrap items-start justify-between gap-2">
+            <div className="space-y-0.5">
+              <div className="flex items-center gap-2">
+                <span className="font-medium text-[var(--ps-text)]">
+                  {t("settingsPage.audioDucking.title")}
+                </span>
+                <span
+                  className="rounded px-1.5 py-0.5 font-mono text-[10px]"
+                  style={{
+                    backgroundColor: audioDucking.enabled
+                      ? "var(--ps-accent-soft)"
+                      : "var(--ps-card)",
+                    color: audioDucking.enabled
+                      ? "var(--ps-accent)"
+                      : "var(--ps-text-muted)",
+                  }}
+                >
+                  {audioDucking.enabled
+                    ? t("settingsPage.audioDucking.badgeOn")
+                    : t("settingsPage.audioDucking.badgeOff")}
+                </span>
+              </div>
+              <p className="text-[11px] text-[var(--ps-text-secondary)]">
+                {t("settingsPage.audioDucking.desc")}
+              </p>
+            </div>
+
+            <label className="flex cursor-pointer items-center gap-2 text-[11px] text-[var(--ps-text)]">
+              <span>{t("settingsPage.audioDucking.enableLabel")}</span>
+              <input
+                type="checkbox"
+                checked={audioDucking.enabled}
+                onChange={(e) =>
+                  updateAudioDucking({ ...audioDucking, enabled: e.target.checked })
+                }
+                className="h-4 w-4"
+              />
+            </label>
+          </div>
+
+          {audioDucking.enabled && (
+            <div className="grid grid-cols-1 gap-3 pt-1 md:grid-cols-3">
+              <div>
+                <div className="mb-1 flex justify-between text-[11px] text-[var(--ps-text-secondary)]">
+                  <span>{t("settingsPage.audioDucking.thresholdLabel")}</span>
+                  <span className="font-mono text-[var(--ps-accent)]">
+                    {Math.round(audioDucking.threshold * 100)}%
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={2}
+                  max={80}
+                  step={1}
+                  value={Math.round(audioDucking.threshold * 100)}
+                  onChange={(e) =>
+                    updateAudioDucking({
+                      ...audioDucking,
+                      threshold: Number(e.target.value) / 100,
+                    })
+                  }
+                  className="w-full"
+                />
+              </div>
+
+              <div>
+                <div className="mb-1 flex justify-between text-[11px] text-[var(--ps-text-secondary)]">
+                  <span>{t("settingsPage.audioDucking.duckedVolumeLabel")}</span>
+                  <span className="font-mono text-[var(--ps-accent)]">
+                    {Math.round(audioDucking.duckedVolume * 100)}%
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={0}
+                  max={80}
+                  step={5}
+                  value={Math.round(audioDucking.duckedVolume * 100)}
+                  onChange={(e) =>
+                    updateAudioDucking({
+                      ...audioDucking,
+                      duckedVolume: Number(e.target.value) / 100,
+                    })
+                  }
+                  className="w-full"
+                />
+              </div>
+
+              <div>
+                <div className="mb-1 flex justify-between text-[11px] text-[var(--ps-text-secondary)]">
+                  <span>{t("settingsPage.audioDucking.restoreDelayLabel")}</span>
+                  <span className="font-mono text-[var(--ps-accent)]">
+                    {(audioDucking.restoreDelayMs / 1000).toFixed(1)}s
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={500}
+                  max={5000}
+                  step={100}
+                  value={audioDucking.restoreDelayMs}
+                  onChange={(e) =>
+                    updateAudioDucking({
+                      ...audioDucking,
+                      restoreDelayMs: Number(e.target.value),
+                    })
+                  }
+                  className="w-full"
+                />
+              </div>
+            </div>
+          )}
+
+          <p className="text-[10.5px] text-[var(--ps-text-muted)]">
+            {t("settingsPage.audioDucking.zeroInjectionNote")}
+          </p>
+        </div>
+
+        {/* Game-Exit Study Session Report (Independent Opt-In) */}
+        <div className="space-y-3 rounded-lg border border-[var(--ps-hairline)] bg-[var(--ps-raised)] p-3.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="space-y-0.5">
+              <div className="flex items-center gap-2">
+                <span className="text-xs font-medium text-[var(--ps-text)]">
+                  {t("settingsPage.sessionReport.title")}
+                </span>
+                <span
+                  className="rounded px-1.5 py-0.5 font-mono text-[10px]"
+                  style={{
+                    backgroundColor: feedbackSettings.sessionReportEnabled
+                      ? "var(--ps-accent-soft)"
+                      : "var(--ps-card)",
+                    color: feedbackSettings.sessionReportEnabled
+                      ? "var(--ps-accent)"
+                      : "var(--ps-text-muted)",
+                  }}
+                >
+                  {feedbackSettings.sessionReportEnabled
+                    ? t("settingsPage.sessionReport.badgeOn")
+                    : t("settingsPage.sessionReport.badgeOff")}
+                </span>
+              </div>
+              <p className="text-[11px] text-[var(--ps-text-secondary)]">
+                {t("settingsPage.sessionReport.desc")}
+              </p>
+            </div>
+
+            <label className="flex cursor-pointer items-center gap-2 text-[11px] text-[var(--ps-text)]">
+              <span>{t("settingsPage.sessionReport.enableLabel")}</span>
+              <input
+                type="checkbox"
+                checked={feedbackSettings.sessionReportEnabled}
+                onChange={(e) =>
+                  updateFeedbackSettings({
+                    ...feedbackSettings,
+                    sessionReportEnabled: e.target.checked,
+                  })
+                }
+                className="h-4 w-4"
+              />
+            </label>
+          </div>
+
+          {feedbackSettings.sessionReportEnabled && (
+            <div className="max-w-xs pt-1">
+              <div className="mb-1 flex justify-between text-[11px] text-[var(--ps-text-secondary)]">
+                <span>{t("settingsPage.sessionReport.minCardsLabel")}</span>
+                <span className="font-mono tabular-nums text-[var(--ps-accent)]">
+                  {t("settingsPage.sessionReport.minCardsUnit", {
+                    count: Math.min(20, Math.max(1, feedbackSettings.minCardsForReport)),
+                  })}
+                </span>
+              </div>
+              <input
+                type="range"
+                min={1}
+                max={20}
+                step={1}
+                value={Math.min(20, Math.max(1, feedbackSettings.minCardsForReport))}
+                onChange={(e) =>
+                  updateFeedbackSettings({
+                    ...feedbackSettings,
+                    minCardsForReport: Number(e.target.value),
+                  })
+                }
+                className="w-full"
+              />
+            </div>
+          )}
+
+          <p className="text-[10.5px] text-[var(--ps-text-muted)]">
+            {t("settingsPage.sessionReport.readOnlyNote")}
+          </p>
+        </div>
       </section>
 
       {/* FSRS Parameters & Full Offline Backup / Restore */}
@@ -1604,12 +3262,10 @@ export function SettingsPage({
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <h2 className="text-sm font-semibold text-zinc-100">
-              {isZh ? "FSRS 记忆调度参数 & 整库离线备份恢复" : "FSRS Parameters & Full Offline Backup"}
+              {t("settingsPage.fsrsBackup.title")}
             </h2>
             <p className="mt-0.5 text-[11px] text-zinc-400">
-              {isZh
-                ? "自定义目标记忆留存率，并支持将 playscholar.db 与全部缓存课件页图打包为 .playscholar.zip 离线备份。"
-                : "Customize target retention and export/restore a complete .playscholar.zip snapshot (SQLite + cached slide images)."}
+              {t("settingsPage.fsrsBackup.desc")}
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
@@ -1623,9 +3279,7 @@ export function SettingsPage({
                   const b64 = await exportFullBackupBase64();
                   const stamp = new Date().toISOString().slice(0, 10);
                   triggerBase64Download(`PlayScholar_Backup_${stamp}.playscholar.zip`, b64);
-                  setBackupNotice(
-                    isZh ? "已导出完整离线备份包（含数据库与原页截图）！" : "Full offline backup exported!",
-                  );
+                  setBackupNotice(t("settingsPage.fsrsBackup.exportSuccess"));
                 } catch (err) {
                   setBackupNotice(String(err));
                 } finally {
@@ -1634,10 +3288,10 @@ export function SettingsPage({
               }}
               className="ps-btn-primary rounded-lg px-3 py-1.5 text-xs font-medium disabled:opacity-50"
             >
-              {isZh ? "导出整库备份 (.zip)" : "Export Backup (.zip)"}
+              {t("settingsPage.fsrsBackup.exportBtn")}
             </button>
             <label className="ps-btn-secondary cursor-pointer rounded-lg px-3 py-1.5 text-xs font-medium">
-              {isZh ? "恢复离线备份" : "Restore Backup"}
+              {t("settingsPage.fsrsBackup.restoreBtn")}
               <input
                 type="file"
                 accept=".zip"
@@ -1657,11 +3311,7 @@ export function SettingsPage({
                       reader.readAsDataURL(file);
                     });
                     const count = await importFullBackupBase64(b64);
-                    setBackupNotice(
-                      isZh
-                        ? `备份恢复成功（已还原 ${count} 个文件，题库与进度已实时刷新）！`
-                        : `Backup restored (${count} files restored)!`,
-                    );
+                    setBackupNotice(t("settingsPage.fsrsBackup.restoreSuccess", { count }));
                   } catch (err) {
                     setBackupNotice(String(err));
                   } finally {
@@ -1682,8 +3332,8 @@ export function SettingsPage({
         <div className="grid grid-cols-1 gap-4 text-xs sm:grid-cols-2">
           <div>
             <div className="mb-1 flex justify-between text-[11px] text-zinc-400">
-              <span>{isZh ? "常规目标留存率（推荐 90%）" : "Standard Target Retention"}</span>
-              <span className="font-mono">{Math.round(fsrsPrefs.targetRetention * 100)}%</span>
+              <span>{t("settingsPage.fsrsBackup.standardRetention")}</span>
+              <span className="tnum font-mono">{Math.round(fsrsPrefs.targetRetention * 100)}%</span>
             </div>
             <input
               type="range"
@@ -1696,13 +3346,13 @@ export function SettingsPage({
                 setFsrsPrefs(next);
                 saveFsrsPrefs(next);
               }}
-              className="w-full accent-indigo-500"
+              className="w-full"
             />
           </div>
           <div>
             <div className="mb-1 flex justify-between text-[11px] text-zinc-400">
-              <span>{isZh ? "考前冲刺留存率（推荐 94%）" : "Crunch Mode Retention"}</span>
-              <span className="font-mono">{Math.round(fsrsPrefs.crunchRetention * 100)}%</span>
+              <span>{t("settingsPage.fsrsBackup.crunchRetention")}</span>
+              <span className="tnum font-mono">{Math.round(fsrsPrefs.crunchRetention * 100)}%</span>
             </div>
             <input
               type="range"
@@ -1715,8 +3365,868 @@ export function SettingsPage({
                 setFsrsPrefs(next);
                 saveFsrsPrefs(next);
               }}
-              className="w-full accent-amber-500"
+              className="w-full"
             />
+          </div>
+        </div>
+
+        {/* Offline FSRS Personalized Weight Optimizer */}
+        <div
+          className="space-y-3 rounded-lg border p-4"
+          style={{
+            borderColor: "var(--ps-hairline)",
+            backgroundColor: "var(--ps-raised)",
+          }}
+        >
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div className="space-y-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <h3
+                  className="text-xs font-semibold"
+                  style={{ color: "var(--ps-text-primary)" }}
+                >
+                  {t("settingsPage.fsrsOptimizer.title")}
+                </h3>
+                <span
+                  className="rounded-full border px-2 py-0.5 text-[10px] font-medium tabular-nums"
+                  style={{
+                    borderColor: fsrsPrefs.customWeights
+                      ? "var(--ps-accent)"
+                      : "var(--ps-hairline-strong)",
+                    backgroundColor: fsrsPrefs.customWeights
+                      ? "var(--ps-accent-soft)"
+                      : "var(--ps-card)",
+                    color: fsrsPrefs.customWeights
+                      ? "var(--ps-accent)"
+                      : "var(--ps-text-secondary)",
+                  }}
+                >
+                  {fsrsPrefs.customWeights && fsrsPrefs.weightsMeta
+                    ? t("settingsPage.fsrsOptimizer.statusCustom", {
+                        count: fsrsPrefs.weightsMeta.sampleCount,
+                        before: fsrsPrefs.weightsMeta.baselineLogLoss.toFixed(4),
+                        after: fsrsPrefs.weightsMeta.optimizedLogLoss.toFixed(4),
+                      })
+                    : t("settingsPage.fsrsOptimizer.statusDefault")}
+                </span>
+              </div>
+              <p className="text-[11px]" style={{ color: "var(--ps-text-muted)" }}>
+                {t("settingsPage.fsrsOptimizer.desc")}
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={fsrsOptBusy}
+                onClick={async () => {
+                  setFsrsOptBusy(true);
+                  setFsrsOptNotice(null);
+                  try {
+                    const logs = await listReviewLogsForOptimizer();
+                    await new Promise<void>((resolve) => window.setTimeout(resolve, 0));
+                    const res = optimizeFsrsWeights(logs);
+                    setFsrsOptResult(res);
+                  } catch (err) {
+                    setFsrsOptResult(null);
+                    setFsrsOptNotice({
+                      ok: false,
+                      text: t("settingsPage.fsrsOptimizer.errorPrefix", {
+                        error: err instanceof Error ? err.message : String(err),
+                      }),
+                    });
+                  } finally {
+                    setFsrsOptBusy(false);
+                  }
+                }}
+                className="ps-btn-primary rounded-lg px-3 py-1.5 text-xs font-medium disabled:opacity-50"
+              >
+                {fsrsOptBusy
+                  ? t("settingsPage.fsrsOptimizer.runningBtn")
+                  : t("settingsPage.fsrsOptimizer.runBtn")}
+              </button>
+              {fsrsPrefs.customWeights && (
+                <button
+                  type="button"
+                  disabled={fsrsOptBusy}
+                  onClick={() => {
+                    const next: FsrsUserPreferences = {
+                      ...fsrsPrefs,
+                      customWeights: null,
+                      weightsMeta: null,
+                    };
+                    setFsrsPrefs(next);
+                    saveFsrsPrefs(next);
+                    setFsrsOptResult(null);
+                    setFsrsOptNotice({
+                      ok: true,
+                      text: t("settingsPage.fsrsOptimizer.resetNotice"),
+                    });
+                  }}
+                  className="ps-btn-secondary inline-flex items-center gap-1 rounded-lg px-3 py-1.5 text-xs font-medium disabled:opacity-50"
+                >
+                  <RotateCcw className="h-3.5 w-3.5" />
+                  {t("settingsPage.fsrsOptimizer.resetBtn")}
+                </button>
+              )}
+            </div>
+          </div>
+
+          {fsrsOptNotice && (
+            <div
+              className="rounded-lg border px-3 py-2 text-xs"
+              style={{
+                borderColor: fsrsOptNotice.ok ? "var(--ps-accent)" : "var(--ps-hairline-strong)",
+                backgroundColor: fsrsOptNotice.ok ? "var(--ps-accent-soft)" : "var(--ps-card)",
+                color: fsrsOptNotice.ok ? "var(--ps-accent)" : "var(--ps-text-secondary)",
+              }}
+            >
+              {fsrsOptNotice.text}
+            </div>
+          )}
+
+          {fsrsOptResult && fsrsOptResult.insufficientData && (
+            <div
+              className="rounded-lg border px-3 py-2 text-xs tabular-nums"
+              style={{
+                borderColor: "var(--ps-hairline-strong)",
+                backgroundColor: "var(--ps-card)",
+                color: "var(--ps-text-secondary)",
+              }}
+            >
+              {t("settingsPage.fsrsOptimizer.insufficientData", {
+                count: fsrsOptResult.sampleCount,
+                min: fsrsOptResult.minRequiredSamples,
+              })}
+            </div>
+          )}
+
+          {fsrsOptResult && !fsrsOptResult.insufficientData && !fsrsOptResult.improved && (
+            <div
+              className="rounded-lg border px-3 py-2 text-xs tabular-nums"
+              style={{
+                borderColor: "var(--ps-hairline-strong)",
+                backgroundColor: "var(--ps-card)",
+                color: "var(--ps-text-secondary)",
+              }}
+            >
+              {t("settingsPage.fsrsOptimizer.alreadyOptimal", {
+                count: fsrsOptResult.sampleCount,
+                loss: fsrsOptResult.baselineLogLoss.toFixed(4),
+              })}
+            </div>
+          )}
+
+          {fsrsOptResult && !fsrsOptResult.insufficientData && fsrsOptResult.improved && (
+            <div
+              className="space-y-3 rounded-lg border p-3"
+              style={{
+                borderColor: "var(--ps-accent)",
+                backgroundColor: "var(--ps-card)",
+              }}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span
+                  className="text-xs font-medium tabular-nums"
+                  style={{ color: "var(--ps-text-primary)" }}
+                >
+                  {t("settingsPage.fsrsOptimizer.previewTitle", {
+                    count: fsrsOptResult.sampleCount,
+                    ms: fsrsOptResult.elapsedMs,
+                  })}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const next: FsrsUserPreferences = {
+                      ...fsrsPrefs,
+                      customWeights: fsrsOptResult.weights,
+                      weightsMeta: {
+                        sampleCount: fsrsOptResult.sampleCount,
+                        baselineLogLoss: fsrsOptResult.baselineLogLoss,
+                        optimizedLogLoss: fsrsOptResult.optimizedLogLoss,
+                        optimizedAt: new Date().toISOString(),
+                      },
+                    };
+                    setFsrsPrefs(next);
+                    saveFsrsPrefs(next);
+                    setFsrsOptResult(null);
+                    setFsrsOptNotice({
+                      ok: true,
+                      text: t("settingsPage.fsrsOptimizer.appliedNotice"),
+                    });
+                  }}
+                  className="ps-btn-primary inline-flex items-center gap-1 rounded-lg px-3 py-1.5 text-xs font-medium"
+                >
+                  <Check className="h-3.5 w-3.5" />
+                  {t("settingsPage.fsrsOptimizer.applyBtn")}
+                </button>
+              </div>
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                <div
+                  className="rounded-md border px-3 py-2"
+                  style={{
+                    borderColor: "var(--ps-hairline)",
+                    backgroundColor: "var(--ps-raised)",
+                  }}
+                >
+                  <div className="text-[10.5px]" style={{ color: "var(--ps-text-muted)" }}>
+                    {t("settingsPage.fsrsOptimizer.logLossLabel")}
+                  </div>
+                  <div
+                    className="mt-0.5 font-mono text-xs font-semibold tabular-nums"
+                    style={{ color: "var(--ps-text-primary)" }}
+                  >
+                    {fsrsOptResult.baselineLogLoss.toFixed(4)} →{" "}
+                    <span style={{ color: "var(--ps-accent)" }}>
+                      {fsrsOptResult.optimizedLogLoss.toFixed(4)}
+                    </span>
+                  </div>
+                </div>
+                <div
+                  className="rounded-md border px-3 py-2"
+                  style={{
+                    borderColor: "var(--ps-hairline)",
+                    backgroundColor: "var(--ps-raised)",
+                  }}
+                >
+                  <div className="text-[10.5px]" style={{ color: "var(--ps-text-muted)" }}>
+                    {t("settingsPage.fsrsOptimizer.rmseLabel")}
+                  </div>
+                  <div
+                    className="mt-0.5 font-mono text-xs font-semibold tabular-nums"
+                    style={{ color: "var(--ps-text-primary)" }}
+                  >
+                    {fsrsOptResult.baselineRmse.toFixed(4)} →{" "}
+                    <span style={{ color: "var(--ps-accent)" }}>
+                      {fsrsOptResult.optimizedRmse.toFixed(4)}
+                    </span>
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
+      </section>
+
+      {/* Cloud Sync & Ecosystem Bridge (WebDAV / AnkiConnect) */}
+      <section
+        id="cloud-sync-settings"
+        className="space-y-4 rounded-xl border p-5"
+        style={{
+          borderColor:
+            scrollToSection === "cloud-sync-settings"
+              ? "var(--ps-accent)"
+              : "var(--ps-hairline)",
+          backgroundColor: "var(--ps-card)",
+        }}
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3
+              className="flex items-center gap-2 text-sm font-semibold"
+              style={{ color: "var(--ps-text)" }}
+            >
+              <Cloud className="h-4 w-4" style={{ color: "var(--ps-accent)" }} />
+              {t("settingsPage.sync.title")}
+            </h3>
+            <p className="mt-0.5 text-xs" style={{ color: "var(--ps-text-muted)" }}>
+              {t("settingsPage.sync.desc")}
+            </p>
+          </div>
+          <div className="flex items-center gap-2">
+            {syncSavedNotice && (
+              <span className="text-xs font-medium" style={{ color: "var(--ps-positive)" }}>
+                {t("settingsPage.sync.savedNotice")}
+              </span>
+            )}
+            <button
+              type="button"
+              onClick={async () => {
+                const saved = await saveSyncSettings(syncSettings);
+                setSyncSettings(saved);
+                setSyncSavedNotice(true);
+                window.setTimeout(() => setSyncSavedNotice(false), 2200);
+              }}
+              className="ps-btn-primary inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium focus-visible:outline-none"
+            >
+              <Save className="h-3.5 w-3.5" />
+              {t("settingsPage.sync.saveBtn")}
+            </button>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+          {/* WebDAV Cloud Sync sub-card */}
+          <div
+            className="space-y-3 rounded-lg border p-4"
+            style={{
+              borderColor: "var(--ps-hairline)",
+              backgroundColor: "var(--ps-raised)",
+            }}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <span className="text-xs font-semibold" style={{ color: "var(--ps-text)" }}>
+                  {t("settingsPage.sync.webdavTitle")}
+                </span>
+                <span
+                  className="rounded px-1.5 py-0.5 text-[10px] font-medium"
+                  style={
+                    syncSettings.webdav.enabled
+                      ? {
+                          backgroundColor: "var(--ps-accent-soft)",
+                          color: "var(--ps-accent)",
+                        }
+                      : {
+                          backgroundColor: "var(--ps-card)",
+                          color: "var(--ps-text-muted)",
+                        }
+                  }
+                >
+                  {syncSettings.webdav.enabled
+                    ? t("settingsPage.sync.webdavBadgeOn")
+                    : t("settingsPage.sync.webdavBadgeOff")}
+                </span>
+              </div>
+              <label className="inline-flex cursor-pointer items-center gap-1.5 text-[11px]" style={{ color: "var(--ps-text-secondary)" }}>
+                <input
+                  type="checkbox"
+                  checked={syncSettings.webdav.enabled}
+                  onChange={(e) =>
+                    setSyncSettings((prev) => ({
+                      ...prev,
+                      webdav: { ...prev.webdav, enabled: e.target.checked },
+                    }))
+                  }
+                  style={{ accentColor: "var(--ps-accent)" }}
+                />
+                {t("settingsPage.sync.webdavEnableLabel")}
+              </label>
+            </div>
+
+            <div className="space-y-2 text-xs">
+              <div>
+                <label className="mb-1 block text-[11px]" style={{ color: "var(--ps-text-secondary)" }}>
+                  {t("settingsPage.sync.webdavEndpointLabel")}
+                </label>
+                <input
+                  type="text"
+                  value={syncSettings.webdav.endpointUrl}
+                  placeholder={t("settingsPage.sync.webdavEndpointPlaceholder")}
+                  onChange={(e) =>
+                    setSyncSettings((prev) => ({
+                      ...prev,
+                      webdav: { ...prev.webdav, endpointUrl: e.target.value },
+                    }))
+                  }
+                  className="h-8 w-full rounded-md border px-2.5 font-mono text-xs focus-visible:outline-none"
+                  style={{
+                    borderColor: "var(--ps-hairline-strong)",
+                    backgroundColor: "var(--ps-card)",
+                    color: "var(--ps-text)",
+                  }}
+                />
+              </div>
+
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                <div>
+                  <label className="mb-1 block text-[11px]" style={{ color: "var(--ps-text-secondary)" }}>
+                    {t("settingsPage.sync.webdavUsernameLabel")}
+                  </label>
+                  <input
+                    type="text"
+                    value={syncSettings.webdav.username}
+                    onChange={(e) =>
+                      setSyncSettings((prev) => ({
+                        ...prev,
+                        webdav: { ...prev.webdav, username: e.target.value },
+                      }))
+                    }
+                    className="h-8 w-full rounded-md border px-2.5 text-xs focus-visible:outline-none"
+                    style={{
+                      borderColor: "var(--ps-hairline-strong)",
+                      backgroundColor: "var(--ps-card)",
+                      color: "var(--ps-text)",
+                    }}
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-[11px]" style={{ color: "var(--ps-text-secondary)" }}>
+                    {t("settingsPage.sync.webdavPasswordLabel")}
+                  </label>
+                  <input
+                    type="password"
+                    value={syncSettings.webdav.password}
+                    onChange={(e) =>
+                      setSyncSettings((prev) => ({
+                        ...prev,
+                        webdav: { ...prev.webdav, password: e.target.value },
+                      }))
+                    }
+                    className="h-8 w-full rounded-md border px-2.5 font-mono text-xs focus-visible:outline-none"
+                    style={{
+                      borderColor: "var(--ps-hairline-strong)",
+                      backgroundColor: "var(--ps-card)",
+                      color: "var(--ps-text)",
+                    }}
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="mb-1 block text-[11px]" style={{ color: "var(--ps-text-secondary)" }}>
+                  {t("settingsPage.sync.webdavFilenameLabel")}
+                </label>
+                <input
+                  type="text"
+                  value={syncSettings.webdav.remoteFilename}
+                  onChange={(e) =>
+                    setSyncSettings((prev) => ({
+                      ...prev,
+                      webdav: { ...prev.webdav, remoteFilename: e.target.value },
+                    }))
+                  }
+                  className="h-8 w-full rounded-md border px-2.5 font-mono text-xs focus-visible:outline-none"
+                  style={{
+                    borderColor: "var(--ps-hairline-strong)",
+                    backgroundColor: "var(--ps-card)",
+                    color: "var(--ps-text)",
+                  }}
+                />
+              </div>
+
+              <div className="flex flex-wrap items-center gap-4 pt-1 text-[11px]" style={{ color: "var(--ps-text-secondary)" }}>
+                <label className="inline-flex cursor-pointer items-center gap-1.5">
+                  <input
+                    type="checkbox"
+                    checked={syncSettings.webdav.autoPullOnStart}
+                    onChange={(e) =>
+                      setSyncSettings((prev) => ({
+                        ...prev,
+                        webdav: { ...prev.webdav, autoPullOnStart: e.target.checked },
+                      }))
+                    }
+                    style={{ accentColor: "var(--ps-accent)" }}
+                  />
+                  {t("settingsPage.sync.webdavAutoPullLabel")}
+                </label>
+                <label className="inline-flex cursor-pointer items-center gap-1.5">
+                  <input
+                    type="checkbox"
+                    checked={syncSettings.webdav.autoPushOnExit}
+                    onChange={(e) =>
+                      setSyncSettings((prev) => ({
+                        ...prev,
+                        webdav: { ...prev.webdav, autoPushOnExit: e.target.checked },
+                      }))
+                    }
+                    style={{ accentColor: "var(--ps-accent)" }}
+                  />
+                  {t("settingsPage.sync.webdavAutoPushLabel")}
+                </label>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 pt-1">
+              <button
+                type="button"
+                disabled={webdavBusy !== null}
+                onClick={async () => {
+                  setWebdavBusy("test");
+                  setWebdavStatus(null);
+                  try {
+                    const res = await testWebDavConnection(syncSettings.webdav);
+                    setWebdavStatus({ ok: res.ok, text: res.message });
+                  } catch (err) {
+                    setWebdavStatus({ ok: false, text: String(err) });
+                  } finally {
+                    setWebdavBusy(null);
+                  }
+                }}
+                className="ps-btn-secondary inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium focus-visible:outline-none disabled:opacity-50"
+              >
+                <PlugZap className="h-3.5 w-3.5" />
+                {webdavBusy === "test"
+                  ? t("settingsPage.sync.webdavTestingBtn")
+                  : t("settingsPage.sync.webdavTestBtn")}
+              </button>
+              <button
+                type="button"
+                disabled={webdavBusy !== null}
+                onClick={async () => {
+                  setWebdavBusy("push");
+                  setWebdavStatus(null);
+                  try {
+                    await saveSyncSettings(syncSettings);
+                    const res = await webDavPushBackup(syncSettings.webdav);
+                    setSyncSettings((prev) => ({
+                      ...prev,
+                      webdav: { ...prev.webdav, lastSyncedAt: res.syncedAt },
+                    }));
+                    setWebdavStatus({
+                      ok: true,
+                      text: t("settingsPage.sync.webdavPushSuccess", {
+                        kb: Math.max(1, Math.round(res.bytesUploaded / 1024)),
+                        time: new Date(res.syncedAt).toLocaleTimeString(),
+                      }),
+                    });
+                  } catch (err) {
+                    setWebdavStatus({ ok: false, text: String(err) });
+                  } finally {
+                    setWebdavBusy(null);
+                  }
+                }}
+                className="ps-btn-primary inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium focus-visible:outline-none disabled:opacity-50"
+              >
+                <Upload className="h-3.5 w-3.5" />
+                {webdavBusy === "push"
+                  ? t("settingsPage.sync.webdavPushingBtn")
+                  : t("settingsPage.sync.webdavPushBtn")}
+              </button>
+              <button
+                type="button"
+                disabled={webdavBusy !== null}
+                onClick={async () => {
+                  setWebdavBusy("pull");
+                  setWebdavStatus(null);
+                  try {
+                    await saveSyncSettings(syncSettings);
+                    const res = await webDavPullBackup(syncSettings.webdav);
+                    setSyncSettings((prev) => ({
+                      ...prev,
+                      webdav: { ...prev.webdav, lastSyncedAt: res.syncedAt },
+                    }));
+                    setWebdavStatus({
+                      ok: true,
+                      text: t("settingsPage.sync.webdavPullSuccess", {
+                        kb: Math.max(1, Math.round(res.bytesDownloaded / 1024)),
+                      }),
+                    });
+                  } catch (err) {
+                    setWebdavStatus({ ok: false, text: String(err) });
+                  } finally {
+                    setWebdavBusy(null);
+                  }
+                }}
+                className="ps-btn-secondary inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium focus-visible:outline-none disabled:opacity-50"
+              >
+                <Download className="h-3.5 w-3.5" />
+                {webdavBusy === "pull"
+                  ? t("settingsPage.sync.webdavPullingBtn")
+                  : t("settingsPage.sync.webdavPullBtn")}
+              </button>
+            </div>
+
+            {syncSettings.webdav.lastSyncedAt && (
+              <div className="text-[11px] tabular-nums" style={{ color: "var(--ps-text-muted)" }}>
+                {t("settingsPage.sync.webdavLastSynced", {
+                  time: new Date(syncSettings.webdav.lastSyncedAt).toLocaleString(),
+                })}
+              </div>
+            )}
+
+            {webdavStatus && (
+              <div
+                className="rounded-md border px-2.5 py-1.5 text-[11px] tabular-nums"
+                style={{
+                  borderColor: webdavStatus.ok ? "var(--ps-positive)" : "var(--ps-negative)",
+                  color: webdavStatus.ok ? "var(--ps-positive)" : "var(--ps-negative)",
+                  backgroundColor: "var(--ps-card)",
+                }}
+              >
+                {webdavStatus.text}
+              </div>
+            )}
+
+            <p className="text-[11px] leading-relaxed" style={{ color: "var(--ps-text-muted)" }}>
+              {t("settingsPage.sync.webdavScrubNote")}
+            </p>
+          </div>
+
+          {/* AnkiConnect Local Bridge sub-card */}
+          <div
+            className="space-y-3 rounded-lg border p-4"
+            style={{
+              borderColor: "var(--ps-hairline)",
+              backgroundColor: "var(--ps-raised)",
+            }}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span
+                className="flex items-center gap-1.5 text-xs font-semibold"
+                style={{ color: "var(--ps-text)" }}
+              >
+                <Link2 className="h-3.5 w-3.5" style={{ color: "var(--ps-accent)" }} />
+                {t("settingsPage.sync.ankiTitle")}
+              </span>
+              <button
+                type="button"
+                disabled={ankiBusy !== null}
+                onClick={async () => {
+                  setAnkiBusy("ping");
+                  setAnkiStatus(null);
+                  try {
+                    const res = await ankiConnectPing(
+                      syncSettings.ankiConnect.url,
+                      syncSettings.ankiConnect.apiKey,
+                    );
+                    if (res.ok) {
+                      setAnkiDecks(res.decks);
+                      if (res.decks.length > 0 && !syncSettings.ankiConnect.lastAnkiDeck) {
+                        setSyncSettings((prev) => ({
+                          ...prev,
+                          ankiConnect: { ...prev.ankiConnect, lastAnkiDeck: res.decks[0] },
+                        }));
+                      }
+                      setAnkiStatus({
+                        ok: true,
+                        text: t("settingsPage.sync.ankiConnected", {
+                          version: res.version ?? 6,
+                          count: res.decks.length,
+                        }),
+                      });
+                    } else {
+                      setAnkiStatus({ ok: false, text: res.error ?? "Connection failed" });
+                    }
+                  } catch (err) {
+                    setAnkiStatus({ ok: false, text: String(err) });
+                  } finally {
+                    setAnkiBusy(null);
+                  }
+                }}
+                className="ps-btn-secondary inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-[11px] font-medium focus-visible:outline-none disabled:opacity-50"
+              >
+                <PlugZap className="h-3 w-3" />
+                {ankiBusy === "ping"
+                  ? t("settingsPage.sync.ankiPingingBtn")
+                  : t("settingsPage.sync.ankiPingBtn")}
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 gap-2 text-xs sm:grid-cols-2">
+              <div>
+                <label className="mb-1 block text-[11px]" style={{ color: "var(--ps-text-secondary)" }}>
+                  {t("settingsPage.sync.ankiUrlLabel")}
+                </label>
+                <input
+                  type="text"
+                  value={syncSettings.ankiConnect.url}
+                  onChange={(e) =>
+                    setSyncSettings((prev) => ({
+                      ...prev,
+                      ankiConnect: { ...prev.ankiConnect, url: e.target.value },
+                    }))
+                  }
+                  className="h-8 w-full rounded-md border px-2.5 font-mono text-xs focus-visible:outline-none"
+                  style={{
+                    borderColor: "var(--ps-hairline-strong)",
+                    backgroundColor: "var(--ps-card)",
+                    color: "var(--ps-text)",
+                  }}
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-[11px]" style={{ color: "var(--ps-text-secondary)" }}>
+                  {t("settingsPage.sync.ankiKeyLabel")}
+                </label>
+                <input
+                  type="password"
+                  value={syncSettings.ankiConnect.apiKey}
+                  onChange={(e) =>
+                    setSyncSettings((prev) => ({
+                      ...prev,
+                      ankiConnect: { ...prev.ankiConnect, apiKey: e.target.value },
+                    }))
+                  }
+                  className="h-8 w-full rounded-md border px-2.5 font-mono text-xs focus-visible:outline-none"
+                  style={{
+                    borderColor: "var(--ps-hairline-strong)",
+                    backgroundColor: "var(--ps-card)",
+                    color: "var(--ps-text)",
+                  }}
+                />
+              </div>
+            </div>
+
+            {/* Pull from Anki */}
+            <div
+              className="space-y-2 rounded-md border p-2.5 text-xs"
+              style={{
+                borderColor: "var(--ps-hairline)",
+                backgroundColor: "var(--ps-card)",
+              }}
+            >
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                <div>
+                  <label className="mb-1 block text-[11px]" style={{ color: "var(--ps-text-secondary)" }}>
+                    {t("settingsPage.sync.ankiDeckLabel")}
+                  </label>
+                  <input
+                    type="text"
+                    list="anki-connect-deck-options"
+                    value={syncSettings.ankiConnect.lastAnkiDeck}
+                    placeholder={t("settingsPage.sync.ankiDeckPlaceholder")}
+                    onChange={(e) =>
+                      setSyncSettings((prev) => ({
+                        ...prev,
+                        ankiConnect: { ...prev.ankiConnect, lastAnkiDeck: e.target.value },
+                      }))
+                    }
+                    className="h-8 w-full rounded-md border px-2.5 text-xs focus-visible:outline-none"
+                    style={{
+                      borderColor: "var(--ps-hairline-strong)",
+                      backgroundColor: "var(--ps-raised)",
+                      color: "var(--ps-text)",
+                    }}
+                  />
+                  <datalist id="anki-connect-deck-options">
+                    {ankiDecks.map((d) => (
+                      <option key={d} value={d} />
+                    ))}
+                  </datalist>
+                </div>
+                <div>
+                  <label className="mb-1 block text-[11px]" style={{ color: "var(--ps-text-secondary)" }}>
+                    {t("settingsPage.sync.ankiTargetDeckLabel")}
+                  </label>
+                  <input
+                    type="text"
+                    value={ankiTargetDeckName}
+                    placeholder={t("settingsPage.sync.ankiTargetDeckPlaceholder")}
+                    onChange={(e) => setAnkiTargetDeckName(e.target.value)}
+                    className="h-8 w-full rounded-md border px-2.5 text-xs focus-visible:outline-none"
+                    style={{
+                      borderColor: "var(--ps-hairline-strong)",
+                      backgroundColor: "var(--ps-raised)",
+                      color: "var(--ps-text)",
+                    }}
+                  />
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={ankiBusy !== null || !syncSettings.ankiConnect.lastAnkiDeck.trim()}
+                onClick={async () => {
+                  setAnkiBusy("pull");
+                  setAnkiStatus(null);
+                  try {
+                    const res = await ankiConnectPullDeck({
+                      url: syncSettings.ankiConnect.url,
+                      apiKey: syncSettings.ankiConnect.apiKey,
+                      ankiDeckName: syncSettings.ankiConnect.lastAnkiDeck.trim(),
+                      targetDeckName:
+                        ankiTargetDeckName.trim() || syncSettings.ankiConnect.lastAnkiDeck.trim(),
+                    });
+                    setAnkiStatus({
+                      ok: true,
+                      text: t("settingsPage.sync.ankiPullSuccess", {
+                        imported: res.imported,
+                        updated: res.updated,
+                        skipped: res.skipped,
+                      }),
+                    });
+                    void listDecks().then(setLocalDecks).catch(() => {});
+                  } catch (err) {
+                    setAnkiStatus({ ok: false, text: String(err) });
+                  } finally {
+                    setAnkiBusy(null);
+                  }
+                }}
+                className="ps-btn-primary inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium focus-visible:outline-none disabled:opacity-50"
+              >
+                <Download className="h-3.5 w-3.5" />
+                {ankiBusy === "pull"
+                  ? t("settingsPage.sync.ankiPullingBtn")
+                  : t("settingsPage.sync.ankiPullBtn")}
+              </button>
+            </div>
+
+            {/* Push PlayScholar deck to Anki */}
+            <div
+              className="flex flex-wrap items-end gap-2 rounded-md border p-2.5 text-xs"
+              style={{
+                borderColor: "var(--ps-hairline)",
+                backgroundColor: "var(--ps-card)",
+              }}
+            >
+              <div className="min-w-0 flex-1">
+                <label className="mb-1 block text-[11px]" style={{ color: "var(--ps-text-secondary)" }}>
+                  {t("settingsPage.sync.ankiSourceDeckLabel")}
+                </label>
+                <select
+                  value={ankiPushSourceDeckId}
+                  onChange={(e) => setAnkiPushSourceDeckId(e.target.value)}
+                  className="h-8 w-full rounded-md border px-2 text-xs focus-visible:outline-none"
+                  style={{
+                    borderColor: "var(--ps-hairline-strong)",
+                    backgroundColor: "var(--ps-raised)",
+                    color: "var(--ps-text)",
+                  }}
+                >
+                  <option value="">{t("settingsPage.sync.ankiSourceDeckPlaceholder")}</option>
+                  {localDecks.map((d) => (
+                    <option key={d.id} value={d.id}>
+                      {d.name} ({d.cardCount})
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <button
+                type="button"
+                disabled={ankiBusy !== null || !ankiPushSourceDeckId}
+                onClick={async () => {
+                  const selected = localDecks.find((d) => d.id === ankiPushSourceDeckId);
+                  if (!selected) return;
+                  setAnkiBusy("push");
+                  setAnkiStatus(null);
+                  try {
+                    const targetAnki =
+                      syncSettings.ankiConnect.lastAnkiDeck.trim() || selected.name;
+                    const res = await ankiConnectPushDeck({
+                      url: syncSettings.ankiConnect.url,
+                      apiKey: syncSettings.ankiConnect.apiKey,
+                      deckId: selected.id,
+                      ankiDeckName: targetAnki,
+                    });
+                    setAnkiStatus({
+                      ok: true,
+                      text: t("settingsPage.sync.ankiPushSuccess", {
+                        added: res.added,
+                        skipped: res.skipped,
+                        failed: res.failed,
+                      }),
+                    });
+                  } catch (err) {
+                    setAnkiStatus({ ok: false, text: String(err) });
+                  } finally {
+                    setAnkiBusy(null);
+                  }
+                }}
+                className="ps-btn-secondary inline-flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium focus-visible:outline-none disabled:opacity-50"
+              >
+                <Upload className="h-3.5 w-3.5" />
+                {ankiBusy === "push"
+                  ? t("settingsPage.sync.ankiPushingBtn")
+                  : t("settingsPage.sync.ankiPushBtn")}
+              </button>
+            </div>
+
+            {ankiStatus && (
+              <div
+                className="rounded-md border px-2.5 py-1.5 text-[11px] tabular-nums"
+                style={{
+                  borderColor: ankiStatus.ok ? "var(--ps-positive)" : "var(--ps-negative)",
+                  color: ankiStatus.ok ? "var(--ps-positive)" : "var(--ps-negative)",
+                  backgroundColor: "var(--ps-card)",
+                }}
+              >
+                {ankiStatus.text}
+              </div>
+            )}
+
+            <p className="text-[11px] leading-relaxed" style={{ color: "var(--ps-text-muted)" }}>
+              {t("settingsPage.sync.ankiLoopbackNote")}
+            </p>
           </div>
         </div>
       </section>
@@ -1736,17 +4246,15 @@ export function SettingsPage({
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <h3 className="text-sm font-semibold" style={{ color: "var(--ps-text)" }}>
-              {isZh ? "AI 实时动态出题设置" : "Live AI Dynamic Quiz Settings"}
+              {t("settingsPage.dynamicQuiz.title")}
             </h3>
             <p className="mt-0.5 text-xs" style={{ color: "var(--ps-text-muted)" }}>
-              {isZh
-                ? "控制悬浮窗与主窗口「动态考官」的预生成缓冲池水位、考察维度、每日限额与可选专用快速模型。"
-                : "Configure prefetch buffer size, probe angles, daily cap, and optional dedicated fast model."}
+              {t("settingsPage.dynamicQuiz.desc")}
             </p>
           </div>
           {dynSavedNotice && (
             <span className="text-xs font-medium" style={{ color: "var(--ps-positive)" }}>
-              {isZh ? "已保存" : "Saved"}
+              {t("settingsPage.dynamicQuiz.saved")}
             </span>
           )}
         </div>
@@ -1754,7 +4262,7 @@ export function SettingsPage({
         <div className="grid grid-cols-1 gap-4 text-xs sm:grid-cols-3">
           <div>
             <div className="mb-1 flex justify-between text-[11px]" style={{ color: "var(--ps-text-secondary)" }}>
-              <span>{isZh ? "缓冲池目标题数" : "Target Buffer Size"}</span>
+              <span>{t("settingsPage.dynamicQuiz.targetBuffer")}</span>
               <span className="font-mono tabular-nums">{dynSettings.targetBufferSize}</span>
             </div>
             <input
@@ -1775,7 +4283,7 @@ export function SettingsPage({
 
           <div>
             <div className="mb-1 flex justify-between text-[11px]" style={{ color: "var(--ps-text-secondary)" }}>
-              <span>{isZh ? "单次批量生成题数" : "Batch Size per Call"}</span>
+              <span>{t("settingsPage.dynamicQuiz.batchSize")}</span>
               <span className="font-mono tabular-nums">{dynSettings.batchSize}</span>
             </div>
             <input
@@ -1796,7 +4304,7 @@ export function SettingsPage({
 
           <div>
             <label className="mb-1 block text-[11px]" style={{ color: "var(--ps-text-secondary)" }}>
-              {isZh ? "每日出题上限（0=不限）" : "Daily Limit (0=Unlimited)"}
+              {t("settingsPage.dynamicQuiz.dailyLimit")}
             </label>
             <input
               type="number"
@@ -1811,7 +4319,7 @@ export function SettingsPage({
                 setDynSettings(next);
                 void saveDynamicQuizSettings(next);
               }}
-              className="h-8 w-full rounded-md border px-2.5 text-xs focus:outline-none"
+              className="h-8 w-full rounded-md border px-2.5 text-xs focus-visible:outline-none"
               style={{
                 borderColor: "var(--ps-hairline-strong)",
                 backgroundColor: "var(--ps-raised)",
@@ -1823,7 +4331,7 @@ export function SettingsPage({
 
         <div className="flex flex-wrap items-center gap-2 text-xs">
           <span className="text-[11px]" style={{ color: "var(--ps-text-secondary)" }}>
-            {isZh ? "默认启用的考察维度：" : "Enabled Probe Angles:"}
+            {t("settingsPage.dynamicQuiz.enabledAngles")}
           </span>
           {ALL_PROBE_ANGLES.map((angle: ProbeAngle) => {
             const active = dynSettings.enabledAngles.includes(angle);
@@ -1855,7 +4363,7 @@ export function SettingsPage({
                       }
                 }
               >
-                {getProbeAngleLabel(angle, isZh)}
+                {t(`settingsPage.probeAngles.${angle}`)}
               </button>
             );
           })}
@@ -1867,7 +4375,7 @@ export function SettingsPage({
         >
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="text-xs font-medium" style={{ color: "var(--ps-text)" }}>
-              {isZh ? "实时出题模型来源" : "Model source for live quiz"}
+              {t("settingsPage.dynamicQuiz.modelSourceLabel")}
             </span>
             <div
               className="inline-flex rounded-lg border p-0.5 text-[11px]"
@@ -1878,9 +4386,9 @@ export function SettingsPage({
             >
               {(
                 [
-                  ["main", isZh ? "复用主文本模型" : "Main text model"],
-                  ["profile", isZh ? "选用已保存方案" : "Saved profile"],
-                  ["custom", isZh ? "独立自定义接口" : "Custom endpoint"],
+                  ["main", t("settingsPage.dynamicQuiz.sourceMain")],
+                  ["profile", t("settingsPage.dynamicQuiz.sourceProfile")],
+                  ["custom", t("settingsPage.dynamicQuiz.sourceCustom")],
                 ] as [DynamicModelSource, string][]
               ).map(([src, label]) => {
                 const active = dynSettings.modelSource === src;
@@ -1922,7 +4430,7 @@ export function SettingsPage({
           {/* Reasoning Effort selector — always available regardless of model source */}
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
             <label style={{ color: "var(--ps-text-secondary)" }}>
-              {isZh ? "实时出题推理强度 (Reasoning Effort)" : "Live quiz reasoning effort"}
+              {t("settingsPage.dynamicQuiz.reasoningLabel")}
             </label>
             <select
               value={dynSettings.reasoningEffort || "inherit"}
@@ -1934,23 +4442,19 @@ export function SettingsPage({
                 setDynSettings(next);
                 void saveDynamicQuizSettings(next);
               }}
-              className="h-8 min-w-[240px] rounded-md border px-2.5 text-xs focus:outline-none"
+              className="h-8 min-w-[240px] rounded-md border px-2.5 text-xs focus-visible:outline-none"
               style={{
                 borderColor: "var(--ps-hairline-strong)",
                 backgroundColor: "var(--ps-raised)",
                 color: "var(--ps-text)",
               }}
             >
-              <option value="inherit">
-                {isZh ? "跟随所选模型配置" : "Follow selected model"}
-              </option>
-              <option value="default">
-                {isZh ? "默认（不传参）" : "Default (omit parameter)"}
-              </option>
-              <option value="none">{isZh ? "关闭思考 (none)" : "None (disable thinking)"}</option>
-              <option value="low">{isZh ? "低 (low)" : "Low"}</option>
-              <option value="medium">{isZh ? "中 (medium)" : "Medium"}</option>
-              <option value="high">{isZh ? "高 (high)" : "High"}</option>
+              <option value="inherit">{t("settingsPage.dynamicQuiz.reasoningInherit")}</option>
+              <option value="default">{t("settingsPage.dynamicQuiz.reasoningDefault")}</option>
+              <option value="none">{t("settingsPage.models.reasoningNone")}</option>
+              <option value="low">{t("settingsPage.models.reasoningLow")}</option>
+              <option value="medium">{t("settingsPage.models.reasoningMedium")}</option>
+              <option value="high">{t("settingsPage.models.reasoningHigh")}</option>
             </select>
           </div>
 
@@ -1958,9 +4462,7 @@ export function SettingsPage({
             <div className="flex flex-wrap items-center gap-2 text-xs">
               {(settings.savedProfiles?.length ?? 0) === 0 ? (
                 <span className="text-[11px]" style={{ color: "var(--ps-text-muted)" }}>
-                  {isZh
-                    ? "你还没有保存自定义方案，请先在上方「我的模型配置方案」中另存一个方案。"
-                    : "No saved profiles yet. Save one in 'Saved AI Profiles' above first."}
+                  {t("settingsPage.dynamicQuiz.noSavedProfiles")}
                 </span>
               ) : (
                 <select
@@ -1970,14 +4472,14 @@ export function SettingsPage({
                     setDynSettings(next);
                     void saveDynamicQuizSettings(next);
                   }}
-                  className="h-8 min-w-[260px] rounded-md border px-2.5 text-xs focus:outline-none"
+                  className="h-8 min-w-[260px] rounded-md border px-2.5 text-xs focus-visible:outline-none"
                   style={{
                     borderColor: "var(--ps-hairline-strong)",
                     backgroundColor: "var(--ps-raised)",
                     color: "var(--ps-text)",
                   }}
                 >
-                  <option value="">{isZh ? "请选择一个已保存方案…" : "Select a saved profile…"}</option>
+                  <option value="">{t("settingsPage.dynamicQuiz.selectProfilePlaceholder")}</option>
                   {settings.savedProfiles.map((p) => (
                     <option key={p.id} value={p.id}>
                       {p.name} ({p.textModel}
@@ -1996,12 +4498,12 @@ export function SettingsPage({
             <div className="grid grid-cols-1 gap-3 text-xs sm:grid-cols-3">
               <input
                 type="text"
-                placeholder="Base URL (OpenAI 兼容)"
+                placeholder={t("settingsPage.models.baseUrlLabel")}
                 value={dynSettings.customBaseUrl}
                 onChange={(e) =>
                   setDynSettings((p) => ({ ...p, customBaseUrl: e.target.value }))
                 }
-                className="h-8 rounded-md border px-2.5 font-mono text-xs focus:outline-none"
+                className="h-8 rounded-md border px-2.5 font-mono text-xs focus-visible:outline-none"
                 style={{
                   borderColor: "var(--ps-hairline-strong)",
                   backgroundColor: "var(--ps-raised)",
@@ -2010,12 +4512,12 @@ export function SettingsPage({
               />
               <input
                 type="password"
-                placeholder="API Key"
+                placeholder={t("settingsPage.models.apiKeyLabel")}
                 value={dynSettings.customApiKey}
                 onChange={(e) =>
                   setDynSettings((p) => ({ ...p, customApiKey: e.target.value }))
                 }
-                className="h-8 rounded-md border px-2.5 font-mono text-xs focus:outline-none"
+                className="h-8 rounded-md border px-2.5 font-mono text-xs focus-visible:outline-none"
                 style={{
                   borderColor: "var(--ps-hairline-strong)",
                   backgroundColor: "var(--ps-raised)",
@@ -2025,12 +4527,12 @@ export function SettingsPage({
               <div className="flex gap-2">
                 <input
                   type="text"
-                  placeholder="Model ID"
+                  placeholder={t("settingsPage.models.modelIdLabel")}
                   value={dynSettings.customModel}
                   onChange={(e) =>
                     setDynSettings((p) => ({ ...p, customModel: e.target.value }))
                   }
-                  className="h-8 min-w-0 flex-1 rounded-md border px-2.5 font-mono text-xs focus:outline-none"
+                  className="h-8 min-w-0 flex-1 rounded-md border px-2.5 font-mono text-xs focus-visible:outline-none"
                   style={{
                     borderColor: "var(--ps-hairline-strong)",
                     backgroundColor: "var(--ps-raised)",
@@ -2046,7 +4548,7 @@ export function SettingsPage({
                   }}
                   className="ps-btn-primary rounded-md px-3 text-xs font-medium"
                 >
-                  {isZh ? "保存" : "Save"}
+                  {t("settingsPage.dynamicQuiz.saveCustomBtn")}
                 </button>
               </div>
             </div>

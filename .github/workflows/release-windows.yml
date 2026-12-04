@@ -37,14 +37,18 @@ jobs:
       - name: Install frontend dependencies
         run: pnpm install --frozen-lockfile
 
+      - name: Build MCP companion binary
+        run: |
+          cargo build --manifest-path src-tauri/Cargo.toml --release --bin playscholar-mcp
+          $hostTriple = (rustc -vV | Select-String '^host:').ToString().Split(':')[1].Trim()
+          New-Item -ItemType Directory -Force -Path src-tauri/binaries | Out-Null
+          Copy-Item "src-tauri/target/release/playscholar-mcp.exe" "src-tauri/binaries/playscholar-mcp-$hostTriple.exe" -Force
+
       - name: Run frontend & Rust tests
         run: |
           pnpm typecheck
           pnpm test
           cargo test --manifest-path src-tauri/Cargo.toml --bins --tests
-
-      - name: Build MCP companion binary
-        run: cargo build --manifest-path src-tauri/Cargo.toml --release --bin playscholar-mcp
 
       - name: Build Tauri Windows installers
         uses: tauri-apps/tauri-action@v0

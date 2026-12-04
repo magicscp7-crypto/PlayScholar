@@ -3,7 +3,6 @@ import { useTranslation } from "react-i18next";
 import {
   AlertTriangle,
   CheckCircle2,
-  ClipboardCheck,
   Clock,
   Flame,
   Play,
@@ -62,8 +61,7 @@ function formatClock(sec: number): string {
 }
 
 export function MockExamPage({ decks, selectedDeckId, onRefreshAll }: MockExamPageProps) {
-  const { i18n } = useTranslation();
-  const isZh = i18n.language === "zh-CN";
+  const { t } = useTranslation();
 
   const [deckId, setDeckId] = useState<string>(selectedDeckId || "all");
   const [scope, setScope] = useState<ExamScope>("all");
@@ -114,11 +112,7 @@ export function MockExamPage({ decks, selectedDeckId, onRefreshAll }: MockExamPa
     }
 
     if (filtered.length === 0) {
-      setNotice(
-        isZh
-          ? "当前筛选条件下没有可用题目，请切换牌组或放宽范围。"
-          : "No cards match the selected exam scope.",
-      );
+      setNotice(t("mockExamPage.noMatchingCards"));
       return;
     }
 
@@ -310,9 +304,10 @@ export function MockExamPage({ decks, selectedDeckId, onRefreshAll }: MockExamPa
       await onRefreshAll();
       setHasReinforced(true);
       setNotice(
-        isZh
-          ? `已将 ${report.wrongCards.length} 道错题升为核心重练，并将 ${report.guessedCorrectCards.length} 道「蒙对」题记为 Hard 缩短复习间隔！`
-          : `Queued ${report.wrongCards.length} missed (Again) and ${report.guessedCorrectCards.length} guessed-right (Hard) cards!`,
+        t("mockExamPage.reinforcedNotice", {
+          wrong: report.wrongCards.length,
+          guessed: report.guessedCorrectCards.length,
+        }),
       );
     } finally {
       setReinforcing(false);
@@ -330,115 +325,113 @@ export function MockExamPage({ decks, selectedDeckId, onRefreshAll }: MockExamPa
     <div className="space-y-6">
       <header className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <div className="flex items-center gap-2">
-            <ClipboardCheck className="h-5 w-5 text-indigo-400" />
-            <h1 className="text-xl font-semibold text-white">
-              {isZh ? "闭卷限时模拟考与薄弱点诊断" : "Closed-Book Mock Exam & Diagnostics"}
-            </h1>
-          </div>
-          <p className="mt-0.5 text-xs text-zinc-400">
-            {isZh
-              ? "打破「看完资料就以为学会」的错觉：闭卷随机抽题、交卷前不泄答案，考完自动聚类失分页码并一键强化进 FSRS 队列。"
-              : "Verify real mastery under closed-book exam conditions. Automatically clusters weak slide pages and reinforces missed cards in FSRS."}
+          <h1 className="text-[20px] font-semibold tracking-tight text-[var(--ps-text)]">
+            {t("mockExamPage.title")}
+          </h1>
+          <p className="mt-0.5 text-xs text-[var(--ps-text-secondary)]">
+            {t("mockExamPage.subtitle")}
           </p>
         </div>
 
         {phase !== "setup" && (
           <button
+            type="button"
             onClick={() => {
               setPhase("setup");
               setNotice(null);
             }}
-            className="flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-900 px-3 py-1.5 text-xs text-zinc-300 hover:border-zinc-700"
+            className="ps-btn-secondary flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs"
           >
             <RotateCcw className="h-3.5 w-3.5" />
-            <span>{isZh ? "重新组卷" : "New Exam"}</span>
+            <span>{t("mockExamPage.newExam")}</span>
           </button>
         )}
       </header>
 
       {notice && (
-        <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-4 py-3 text-xs text-emerald-200">
+        <div className="rounded-xl border border-[var(--ps-positive)]/35 bg-[var(--ps-positive-soft)] px-4 py-3 text-xs text-[var(--ps-positive)]">
           {notice}
         </div>
       )}
 
       {/* Phase 1: Setup */}
       {phase === "setup" && (
-        <section className="max-w-2xl space-y-5 rounded-2xl border border-zinc-800/80 bg-zinc-900/40 p-6">
+        <section className="max-w-2xl space-y-5 rounded-2xl border border-[var(--ps-hairline)] bg-[var(--ps-card)] p-6">
           <div className="grid grid-cols-2 gap-4 text-xs">
             <div>
-              <label className="mb-1.5 block text-zinc-400">
-                {isZh ? "考试范围（牌组）" : "Target Deck"}
+              <label className="mb-1.5 block text-[var(--ps-text-secondary)]">
+                {t("mockExamPage.targetDeck")}
               </label>
               <select
                 value={deckId}
                 onChange={(e) => setDeckId(e.target.value)}
-                className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-zinc-100"
+                className="w-full rounded-lg border border-[var(--ps-hairline)] bg-[var(--ps-raised)] px-3 py-2 text-[var(--ps-text)] focus-visible:outline-none"
               >
-                <option value="all">{isZh ? "全部牌组混合抽题" : "All Decks (Mixed)"}</option>
+                <option value="all">{t("mockExamPage.allDecks")}</option>
                 {decks.map((d) => (
                   <option key={d.id} value={d.id}>
-                    {d.name} ({d.cardCount} {isZh ? "题" : "cards"})
+                    {t("mockExamPage.deckOption", { name: d.name, count: d.cardCount })}
                   </option>
                 ))}
               </select>
             </div>
 
             <div>
-              <label className="mb-1.5 block text-zinc-400">
-                {isZh ? "抽题策略" : "Question Scope"}
+              <label className="mb-1.5 block text-[var(--ps-text-secondary)]">
+                {t("mockExamPage.questionScope")}
               </label>
               <select
                 value={scope}
                 onChange={(e) => setScope(e.target.value as ExamScope)}
-                className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-zinc-100"
+                className="w-full rounded-lg border border-[var(--ps-hairline)] bg-[var(--ps-raised)] px-3 py-2 text-[var(--ps-text)] focus-visible:outline-none"
               >
-                <option value="all">{isZh ? "全范围随机抽查（检验广度）" : "Full Random (Breadth)"}</option>
-                <option value="high_yield">{isZh ? "仅重点/核心考点（S/A/B 级）" : "High-Yield Only"}</option>
-                <option value="weak">{isZh ? "仅历史错题与复盘薄弱项" : "Weak & Flagged Only"}</option>
+                <option value="all">{t("mockExamPage.scopeAll")}</option>
+                <option value="high_yield">{t("mockExamPage.scopeHighYield")}</option>
+                <option value="weak">{t("mockExamPage.scopeWeak")}</option>
               </select>
             </div>
 
             <div>
-              <label className="mb-1.5 block text-zinc-400">
-                {isZh ? "试卷题量" : "Question Count"}
+              <label className="mb-1.5 block text-[var(--ps-text-secondary)]">
+                {t("mockExamPage.questionCount")}
               </label>
               <div className="flex gap-2">
                 {[10, 20, 40].map((n) => (
                   <button
                     key={n}
+                    type="button"
                     onClick={() => setQuestionCount(n)}
-                    className={`flex-1 rounded-lg border py-2 font-medium transition ${
+                    className={`flex-1 rounded-lg border py-2 font-medium tabular-nums transition ${
                       questionCount === n
-                        ? "border-indigo-500 bg-indigo-500/20 text-white"
-                        : "border-zinc-800 bg-zinc-950 text-zinc-400"
+                        ? "border-[var(--ps-accent)] bg-[var(--ps-accent-soft)] text-[var(--ps-accent)]"
+                        : "border-[var(--ps-hairline-strong)] bg-[var(--ps-raised)] text-[var(--ps-text-secondary)] hover:text-[var(--ps-text)]"
                     }`}
                   >
-                    {n} {isZh ? "题" : "Q"}
+                    {t("mockExamPage.countOption", { count: n })}
                   </button>
                 ))}
               </div>
             </div>
 
             <div>
-              <label className="mb-1.5 block text-zinc-400">
-                {isZh ? "限时设置" : "Time Limit"}
+              <label className="mb-1.5 block text-[var(--ps-text-secondary)]">
+                {t("mockExamPage.timeLimit")}
               </label>
               <div className="flex gap-2">
                 {[
                   [10, "10m"],
                   [15, "15m"],
                   [30, "30m"],
-                  [0, isZh ? "不限时" : "Off"],
+                  [0, t("mockExamPage.timeOff")],
                 ].map(([m, label]) => (
                   <button
                     key={String(m)}
+                    type="button"
                     onClick={() => setTimeLimitMin(Number(m))}
-                    className={`flex-1 rounded-lg border py-2 font-medium transition ${
+                    className={`flex-1 rounded-lg border py-2 font-medium tabular-nums transition ${
                       timeLimitMin === Number(m)
-                        ? "border-indigo-500 bg-indigo-500/20 text-white"
-                        : "border-zinc-800 bg-zinc-950 text-zinc-400"
+                        ? "border-[var(--ps-accent)] bg-[var(--ps-accent-soft)] text-[var(--ps-accent)]"
+                        : "border-[var(--ps-hairline-strong)] bg-[var(--ps-raised)] text-[var(--ps-text-secondary)] hover:text-[var(--ps-text)]"
                     }`}
                   >
                     {label}
@@ -448,31 +441,30 @@ export function MockExamPage({ decks, selectedDeckId, onRefreshAll }: MockExamPa
             </div>
           </div>
 
-          <label className="flex cursor-pointer items-center justify-between rounded-xl border border-zinc-800 bg-zinc-950/60 px-4 py-3 text-xs">
+          <label className="flex cursor-pointer items-center justify-between rounded-xl border border-[var(--ps-hairline)] bg-[var(--ps-raised)]/60 px-4 py-3 text-xs">
             <div>
-              <div className="font-medium text-zinc-200">
-                {isZh ? "选择题先隐选项（主动回忆）" : "Hide MCQ options first (Active Recall)"}
+              <div className="font-medium text-[var(--ps-text)]">
+                {t("mockExamPage.hideOptionsTitle")}
               </div>
-              <div className="mt-0.5 text-[11px] text-zinc-500">
-                {isZh
-                  ? "先看题干回忆答案再展开随机洗牌后的选项，减少选项线索依赖"
-                  : "Think from the stem before revealing shuffled options"}
+              <div className="mt-0.5 text-[11px] text-[var(--ps-text-muted)]">
+                {t("mockExamPage.hideOptionsDesc")}
               </div>
             </div>
             <input
               type="checkbox"
               checked={hideOptionsFirst}
               onChange={(e) => setHideOptionsFirst(e.target.checked)}
-              className="h-4 w-4 accent-indigo-500"
+              className="h-4 w-4"
             />
           </label>
 
           <button
+            type="button"
             onClick={() => void handleStartExam()}
-            className="flex w-full items-center justify-center gap-2 rounded-xl bg-indigo-500 py-3 text-sm font-semibold text-white hover:bg-indigo-400"
+            className="ps-btn-primary flex w-full items-center justify-center gap-2 rounded-xl py-3 text-sm font-semibold"
           >
             <Play className="h-4 w-4" />
-            <span>{isZh ? "开始闭卷模拟考试" : "Start Closed-Book Mock Exam"}</span>
+            <span>{t("mockExamPage.startExam")}</span>
           </button>
         </section>
       )}
@@ -480,26 +472,28 @@ export function MockExamPage({ decks, selectedDeckId, onRefreshAll }: MockExamPa
       {/* Phase 2: Running Closed-Book Exam */}
       {phase === "running" && currentCard && (
         <div className="space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-zinc-800 bg-zinc-900/60 px-4 py-3 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--ps-hairline)] bg-[var(--ps-card)] px-4 py-3 text-xs">
             <div className="flex items-center gap-3">
-              <span className="font-semibold text-white">
-                {isZh
-                  ? `第 ${currentIdx + 1} / ${examCards.length} 题`
-                  : `Question ${currentIdx + 1} / ${examCards.length}`}
+              <span className="font-semibold tabular-nums text-[var(--ps-text)]">
+                {t("mockExamPage.questionProgress", {
+                  current: currentIdx + 1,
+                  total: examCards.length,
+                })}
               </span>
-              <span className="text-zinc-400">
-                {isZh
-                  ? `已作答 ${answeredCount}/${examCards.length}`
-                  : `Answered ${answeredCount}/${examCards.length}`}
+              <span className="text-[var(--ps-text-secondary)] tabular-nums">
+                {t("mockExamPage.answeredProgress", {
+                  answered: answeredCount,
+                  total: examCards.length,
+                })}
               </span>
             </div>
             <div className="flex items-center gap-3">
               {timeLimitMin > 0 && (
                 <span
-                  className={`flex items-center gap-1 rounded-md border px-2.5 py-1 font-mono ${
+                  className={`flex items-center gap-1 rounded-md border px-2.5 py-1 font-mono tabular-nums ${
                     remainingSec <= 60
-                      ? "border-rose-500/50 bg-rose-500/15 text-rose-200"
-                      : "border-zinc-700 bg-zinc-950 text-zinc-200"
+                      ? "border-[var(--ps-negative)]/50 bg-[var(--ps-negative-soft)] text-[var(--ps-negative)]"
+                      : "border-[var(--ps-hairline-strong)] bg-[var(--ps-raised)] text-[var(--ps-text)]"
                   }`}
                 >
                   <Clock className="h-3.5 w-3.5" />
@@ -507,32 +501,29 @@ export function MockExamPage({ decks, selectedDeckId, onRefreshAll }: MockExamPa
                 </span>
               )}
               <button
+                type="button"
                 onClick={handleSubmitExam}
                 className="rounded-lg bg-emerald-600 px-3.5 py-1.5 font-medium text-white hover:bg-emerald-500"
               >
-                {isZh ? "交卷并诊断" : "Submit Exam"}
+                {t("mockExamPage.submitExam")}
               </button>
             </div>
           </div>
 
           {/* Question Card */}
-          <div className="space-y-4 rounded-2xl border border-zinc-800/80 bg-zinc-900/40 p-6">
-            <div className="flex items-center justify-between text-[11px] text-zinc-400">
+          <div className="space-y-4 rounded-2xl border border-[var(--ps-hairline)] bg-[var(--ps-card)] p-6">
+            <div className="flex items-center justify-between text-[11px] text-[var(--ps-text-secondary)]">
               <span>
                 {currentCard.cardType === "mcq"
-                  ? isZh
-                    ? "闭卷单选题（交卷后统一判分）"
-                    : "Multiple Choice"
-                  : isZh
-                    ? "闭卷主动回忆挖空题"
-                    : "Active Recall Cloze"}
+                  ? t("mockExamPage.typeMcq")
+                  : t("mockExamPage.typeCloze")}
               </span>
-              <span>
+              <span className="tabular-nums">
                 {currentCard.sourceTitle} · P.{currentCard.pageNumber}
               </span>
             </div>
 
-            <div className="text-base leading-relaxed text-zinc-100">
+            <div className="text-base leading-relaxed text-[var(--ps-text)]">
               <RichText
                 text={
                   langPrefs.mode === "bilingual" && langPrefs.supportVisibility !== "always_show"
@@ -550,8 +541,8 @@ export function MockExamPage({ decks, selectedDeckId, onRefreshAll }: MockExamPa
             {currentCard.cardType === "mcq" && currentCard.options ? (
               <div className="space-y-3 pt-2">
                 <div className="flex items-center justify-between text-xs">
-                  <span className="text-zinc-500">
-                    {isZh ? "把握度自评：" : "Confidence: "}
+                  <span className="text-[var(--ps-text-muted)]">
+                    {t("mockExamPage.confidenceLabel")}
                   </span>
                   <div className="flex items-center gap-1.5">
                     {(["confident", "guess"] as AnswerConfidence[]).map((level) => {
@@ -559,6 +550,7 @@ export function MockExamPage({ decks, selectedDeckId, onRefreshAll }: MockExamPa
                       return (
                         <button
                           key={level}
+                          type="button"
                           onClick={() =>
                             setAnswers((prev) => ({
                               ...prev,
@@ -568,18 +560,14 @@ export function MockExamPage({ decks, selectedDeckId, onRefreshAll }: MockExamPa
                           className={`rounded-md border px-2.5 py-1 text-xs font-medium transition ${
                             active
                               ? level === "guess"
-                                ? "border-amber-500/60 bg-amber-500/20 text-amber-200"
-                                : "border-emerald-500/60 bg-emerald-500/20 text-emerald-200"
-                              : "border-zinc-800 bg-zinc-950 text-zinc-400 hover:text-zinc-200"
+                                ? "border-[var(--ps-warning)]/60 bg-[var(--ps-warning-soft)] text-[var(--ps-warning)]"
+                                : "border-[var(--ps-positive)]/60 bg-[var(--ps-positive-soft)] text-[var(--ps-positive)]"
+                              : "border-[var(--ps-hairline-strong)] bg-[var(--ps-raised)] text-[var(--ps-text-secondary)] hover:text-[var(--ps-text)]"
                           }`}
                         >
                           {level === "confident"
-                            ? isZh
-                              ? "稳"
-                              : "Sure"
-                            : isZh
-                              ? "蒙"
-                              : "Guess"}
+                            ? t("mockExamPage.confidenceSure")
+                            : t("mockExamPage.confidenceGuess")}
                         </button>
                       );
                     })}
@@ -588,15 +576,16 @@ export function MockExamPage({ decks, selectedDeckId, onRefreshAll }: MockExamPa
 
                 {hideOptionsFirst && !answers[currentCard.id]?.optionsRevealed ? (
                   <button
+                    type="button"
                     onClick={() =>
                       setAnswers((prev) => ({
                         ...prev,
                         [currentCard.id]: { ...prev[currentCard.id], optionsRevealed: true },
                       }))
                     }
-                    className="rounded-lg border border-indigo-500/50 bg-indigo-500/15 px-4 py-2 text-xs font-medium text-indigo-200 hover:bg-indigo-500/25"
+                    className="rounded-lg border border-[var(--ps-accent)]/50 bg-[var(--ps-accent-soft)] px-4 py-2 text-xs font-medium text-[var(--ps-accent)] hover:brightness-110"
                   >
-                    {isZh ? "我已先独立回忆 → 显示随机选项" : "Recall Done → Reveal Shuffled Options"}
+                    {t("mockExamPage.revealOptions")}
                   </button>
                 ) : (
                   <div className="space-y-2">
@@ -607,6 +596,7 @@ export function MockExamPage({ decks, selectedDeckId, onRefreshAll }: MockExamPa
                         return (
                           <button
                             key={origIdx}
+                            type="button"
                             onClick={() =>
                               setAnswers((prev) => ({
                                 ...prev,
@@ -615,11 +605,11 @@ export function MockExamPage({ decks, selectedDeckId, onRefreshAll }: MockExamPa
                             }
                             className={`flex w-full items-center gap-3 rounded-xl border px-4 py-3 text-left text-sm transition ${
                               selected
-                                ? "border-indigo-500 bg-indigo-500/20 text-white"
-                                : "border-zinc-800 bg-zinc-950/60 text-zinc-200 hover:border-zinc-700"
+                                ? "border-[var(--ps-accent)] bg-[var(--ps-accent-soft)] text-[var(--ps-text)]"
+                                : "border-[var(--ps-hairline)] bg-[var(--ps-raised)]/50 text-[var(--ps-text-secondary)] hover:border-[var(--ps-hairline-strong)] hover:text-[var(--ps-text)]"
                             }`}
                           >
-                            <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md border border-zinc-700 font-mono text-xs">
+                            <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md border border-[var(--ps-hairline-strong)] font-mono text-xs">
                               {String.fromCharCode(65 + dispIdx)}
                             </span>
                             <RichText text={opt} revealCloze />
@@ -634,26 +624,28 @@ export function MockExamPage({ decks, selectedDeckId, onRefreshAll }: MockExamPa
               <div className="space-y-3 pt-2">
                 {!answers[currentCard.id]?.clozeRevealed ? (
                   <button
+                    type="button"
                     onClick={() =>
                       setAnswers((prev) => ({
                         ...prev,
                         [currentCard.id]: { ...prev[currentCard.id], clozeRevealed: true },
                       }))
                     }
-                    className="rounded-lg border border-indigo-500/50 bg-indigo-500/15 px-4 py-2 text-xs font-medium text-indigo-200 hover:bg-indigo-500/25"
+                    className="rounded-lg border border-[var(--ps-accent)]/50 bg-[var(--ps-accent-soft)] px-4 py-2 text-xs font-medium text-[var(--ps-accent)] hover:brightness-110"
                   >
-                    {isZh ? "我已闭卷回忆完成 → 查看答案自评" : "Reveal Answer to Self-Grade"}
+                    {t("mockExamPage.revealCloze")}
                   </button>
                 ) : (
-                  <div className="space-y-3 rounded-xl border border-zinc-800 bg-zinc-950/70 p-4">
-                    <div className="text-xs text-zinc-300">
-                      <span className="font-medium text-emerald-300">
-                        {isZh ? "标准答案：" : "Answer: "}
+                  <div className="space-y-3 rounded-xl border border-[var(--ps-hairline)] bg-[var(--ps-raised)]/70 p-4">
+                    <div className="text-xs text-[var(--ps-text-secondary)]">
+                      <span className="font-medium text-[var(--ps-positive)]">
+                        {t("mockExamPage.standardAnswer")}
                       </span>
                       <RichText text={currentCard.clozeAnswer || ""} revealCloze />
                     </div>
                     <div className="flex items-center gap-2">
                       <button
+                        type="button"
                         onClick={() =>
                           setAnswers((prev) => ({
                             ...prev,
@@ -662,13 +654,14 @@ export function MockExamPage({ decks, selectedDeckId, onRefreshAll }: MockExamPa
                         }
                         className={`rounded-lg border px-3 py-1.5 text-xs font-medium ${
                           answers[currentCard.id]?.clozeCorrect === true
-                            ? "border-emerald-500 bg-emerald-500/20 text-emerald-200"
-                            : "border-zinc-700 text-zinc-300"
+                            ? "border-[var(--ps-positive)] bg-[var(--ps-positive-soft)] text-[var(--ps-positive)]"
+                            : "border-[var(--ps-hairline-strong)] text-[var(--ps-text-secondary)]"
                         }`}
                       >
-                        {isZh ? "✓ 准确回忆（掌握）" : "✓ Recalled"}
+                        {t("mockExamPage.clozeRecalled")}
                       </button>
                       <button
+                        type="button"
                         onClick={() =>
                           setAnswers((prev) => ({
                             ...prev,
@@ -677,11 +670,11 @@ export function MockExamPage({ decks, selectedDeckId, onRefreshAll }: MockExamPa
                         }
                         className={`rounded-lg border px-3 py-1.5 text-xs font-medium ${
                           answers[currentCard.id]?.clozeCorrect === false
-                            ? "border-rose-500 bg-rose-500/20 text-rose-200"
-                            : "border-zinc-700 text-zinc-300"
+                            ? "border-[var(--ps-negative)] bg-[var(--ps-negative-soft)] text-[var(--ps-negative)]"
+                            : "border-[var(--ps-hairline-strong)] text-[var(--ps-text-secondary)]"
                         }`}
                       >
-                        {isZh ? "✗ 模糊 / 没记住（计入失分）" : "✗ Missed"}
+                        {t("mockExamPage.clozeMissed")}
                       </button>
                     </div>
                   </div>
@@ -689,13 +682,14 @@ export function MockExamPage({ decks, selectedDeckId, onRefreshAll }: MockExamPa
               </div>
             )}
 
-            <div className="flex items-center justify-between border-t border-zinc-800 pt-4 text-xs">
+            <div className="flex items-center justify-between border-t border-[var(--ps-hairline)] pt-4 text-xs">
               <button
+                type="button"
                 disabled={currentIdx === 0}
                 onClick={() => setCurrentIdx((i) => Math.max(0, i - 1))}
-                className="rounded-lg border border-zinc-800 px-3 py-1.5 text-zinc-300 disabled:opacity-40"
+                className="ps-btn-secondary rounded-lg px-3 py-1.5 disabled:opacity-40"
               >
-                {isZh ? "上一题" : "Previous"}
+                {t("mockExamPage.previous")}
               </button>
               <div className="flex flex-wrap gap-1">
                 {examCards.map((c, idx) => {
@@ -707,13 +701,14 @@ export function MockExamPage({ decks, selectedDeckId, onRefreshAll }: MockExamPa
                   return (
                     <button
                       key={c.id}
+                      type="button"
                       onClick={() => setCurrentIdx(idx)}
-                      className={`h-6 w-6 rounded text-[10px] font-mono ${
+                      className={`h-6 w-6 rounded font-mono text-[10px] tabular-nums ${
                         idx === currentIdx
-                          ? "bg-indigo-500 text-white"
+                          ? "bg-[var(--ps-btn-primary-bg)] text-[var(--ps-btn-primary-text)]"
                           : done
-                            ? "bg-emerald-500/25 text-emerald-200"
-                            : "bg-zinc-800 text-zinc-400"
+                            ? "bg-[var(--ps-positive-soft)] text-[var(--ps-positive)]"
+                            : "bg-[var(--ps-raised)] text-[var(--ps-text-muted)]"
                       }`}
                     >
                       {idx + 1}
@@ -722,11 +717,12 @@ export function MockExamPage({ decks, selectedDeckId, onRefreshAll }: MockExamPa
                 })}
               </div>
               <button
+                type="button"
                 disabled={currentIdx >= examCards.length - 1}
                 onClick={() => setCurrentIdx((i) => Math.min(examCards.length - 1, i + 1))}
-                className="rounded-lg bg-indigo-500 px-3 py-1.5 font-medium text-white disabled:opacity-40"
+                className="ps-btn-primary rounded-lg px-3 py-1.5 font-medium disabled:opacity-40"
               >
-                {isZh ? "下一题" : "Next"}
+                {t("mockExamPage.next")}
               </button>
             </div>
           </div>
@@ -737,38 +733,53 @@ export function MockExamPage({ decks, selectedDeckId, onRefreshAll }: MockExamPa
       {phase === "report" && report && (
         <div className="space-y-5">
           <div className="grid grid-cols-3 gap-4">
-            <div className="rounded-xl border border-zinc-800 bg-zinc-900/40 p-4">
-              <div className="text-xs text-zinc-400">{isZh ? "模拟考得分率" : "Exam Score"}</div>
-              <div className="mt-1 text-2xl font-bold text-white">{report.scorePct}%</div>
-              <div className="text-[11px] text-zinc-400">
-                {report.correctCount} / {report.total} {isZh ? "题正确" : "correct"}
+            <div className="rounded-xl border border-[var(--ps-hairline)] bg-[var(--ps-card)] p-4">
+              <div className="text-xs text-[var(--ps-text-secondary)]">
+                {t("mockExamPage.examScore")}
+              </div>
+              <div className="mt-1 text-2xl font-bold tabular-nums text-[var(--ps-text)]">
+                {report.scorePct}%
+              </div>
+              <div className="text-[11px] tabular-nums text-[var(--ps-text-secondary)]">
+                {t("mockExamPage.scoreCorrect", {
+                  correct: report.correctCount,
+                  total: report.total,
+                })}
               </div>
             </div>
-            <div className="rounded-xl border border-zinc-800 bg-zinc-900/40 p-4">
-              <div className="text-xs text-zinc-400">{isZh ? "待补强错题数" : "Missed Cards"}</div>
-              <div className="mt-1 text-2xl font-bold text-rose-300">{report.wrongCards.length}</div>
-              <div className="text-[11px] text-zinc-400">
-                {isZh
-                  ? `涉及 ${report.weakSpots.length} 个薄弱课件页 · 蒙对隐患 ${report.guessedCorrectCards.length} 题`
-                  : `Across ${report.weakSpots.length} slide pages · ${report.guessedCorrectCards.length} guessed right`}
+            <div className="rounded-xl border border-[var(--ps-hairline)] bg-[var(--ps-card)] p-4">
+              <div className="text-xs text-[var(--ps-text-secondary)]">
+                {t("mockExamPage.missedCards")}
+              </div>
+              <div className="mt-1 text-2xl font-bold tabular-nums text-[var(--ps-negative)]">
+                {report.wrongCards.length}
+              </div>
+              <div className="text-[11px] tabular-nums text-[var(--ps-text-secondary)]">
+                {t("mockExamPage.missedSummary", {
+                  pages: report.weakSpots.length,
+                  guessed: report.guessedCorrectCards.length,
+                })}
               </div>
             </div>
-            <div className="rounded-xl border border-zinc-800 bg-zinc-900/40 p-4">
-              <div className="text-xs text-zinc-400">{isZh ? "闭卷用时" : "Time Taken"}</div>
-              <div className="mt-1 font-mono text-2xl font-bold text-indigo-300">
+            <div className="rounded-xl border border-[var(--ps-hairline)] bg-[var(--ps-card)] p-4">
+              <div className="text-xs text-[var(--ps-text-secondary)]">
+                {t("mockExamPage.timeTaken")}
+              </div>
+              <div className="mt-1 font-mono text-2xl font-bold tabular-nums text-[var(--ps-accent)]">
                 {formatClock(finishedDurationSec)}
               </div>
             </div>
           </div>
 
           {(report.wrongCards.length > 0 || report.guessedCorrectCards.length > 0) && (
-            <section className="space-y-3 rounded-xl border border-rose-500/30 bg-rose-500/5 p-4">
+            <section className="space-y-3 rounded-xl border border-[var(--ps-negative)]/35 bg-[var(--ps-negative-soft)] p-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2 text-xs font-semibold text-rose-200">
-                  <AlertTriangle className="h-4 w-4 text-rose-400" />
-                  <span>{isZh ? "薄弱课件页码失分榜" : "Weak Slide Pages Ranking"}</span>
+                <div className="flex items-center gap-2 text-xs font-semibold text-[var(--ps-negative)]">
+                  <AlertTriangle className="h-4 w-4 text-[var(--ps-negative)]" />
+                  <span>{t("mockExamPage.weakPagesRanking")}</span>
                 </div>
                 <button
+                  type="button"
                   disabled={reinforcing || hasReinforced}
                   onClick={() => void handleReinforceWrongCards()}
                   className="flex items-center gap-1.5 rounded-lg bg-rose-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-rose-500 disabled:opacity-50"
@@ -778,12 +789,11 @@ export function MockExamPage({ decks, selectedDeckId, onRefreshAll }: MockExamPa
                     {reinforcing
                       ? "..."
                       : hasReinforced
-                        ? isZh
-                          ? "已加入强化队列 ✓"
-                          : "Reinforced ✓"
-                        : isZh
-                          ? `一键强化（${report.wrongCards.length} 错题重练 + ${report.guessedCorrectCards.length} 蒙对降为 Hard）`
-                          : `Reinforce (${report.wrongCards.length} missed + ${report.guessedCorrectCards.length} guessed)`}
+                        ? t("mockExamPage.reinforcedBtn")
+                        : t("mockExamPage.reinforceBtn", {
+                            wrong: report.wrongCards.length,
+                            guessed: report.guessedCorrectCards.length,
+                          })}
                   </span>
                 </button>
               </div>
@@ -791,10 +801,11 @@ export function MockExamPage({ decks, selectedDeckId, onRefreshAll }: MockExamPa
                 {report.weakSpots.map((spot) => (
                   <span
                     key={`${spot.sourceTitle}-${spot.pageNumber}`}
-                    className="rounded-lg border border-rose-500/30 bg-zinc-950/70 px-2.5 py-1 text-xs text-zinc-200"
+                    className="rounded-lg border border-[var(--ps-negative)]/30 bg-[var(--ps-card)] px-2.5 py-1 text-xs tabular-nums text-[var(--ps-text)]"
                   >
-                    {spot.sourceTitle} · <strong className="text-rose-300">P.{spot.pageNumber}</strong> (
-                    {spot.count} {isZh ? "错" : "missed"})
+                    {spot.sourceTitle} ·{" "}
+                    <strong className="text-[var(--ps-negative)]">P.{spot.pageNumber}</strong> (
+                    {t("mockExamPage.spotMissed", { count: spot.count })})
                   </span>
                 ))}
               </div>
@@ -803,8 +814,8 @@ export function MockExamPage({ decks, selectedDeckId, onRefreshAll }: MockExamPa
 
           {/* Per-question breakdown */}
           <section className="space-y-2.5">
-            <h2 className="text-xs font-semibold text-zinc-300">
-              {isZh ? "逐题复盘与解析" : "Question-by-Question Review"}
+            <h2 className="text-xs font-semibold text-[var(--ps-text-secondary)]">
+              {t("mockExamPage.questionReviewTitle")}
             </h2>
             {examCards.map((card, idx) => {
               const ok = isCardCorrect(card, answers[card.id]);
@@ -813,35 +824,35 @@ export function MockExamPage({ decks, selectedDeckId, onRefreshAll }: MockExamPa
                   key={card.id}
                   className={`rounded-xl border p-4 text-xs ${
                     ok
-                      ? "border-emerald-500/25 bg-emerald-500/5"
-                      : "border-rose-500/35 bg-rose-500/5"
+                      ? "border-[var(--ps-positive)]/30 bg-[var(--ps-positive-soft)]"
+                      : "border-[var(--ps-negative)]/35 bg-[var(--ps-negative-soft)]"
                   }`}
                 >
                   <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-1.5 font-medium text-white">
+                    <div className="flex items-center gap-1.5 font-medium text-[var(--ps-text)]">
                       {ok ? (
-                        <CheckCircle2 className="h-4 w-4 text-emerald-400" />
+                        <CheckCircle2 className="h-4 w-4 text-[var(--ps-positive)]" />
                       ) : (
-                        <XCircle className="h-4 w-4 text-rose-400" />
+                        <XCircle className="h-4 w-4 text-[var(--ps-negative)]" />
                       )}
-                      <span>#{idx + 1}</span>
-                      <span className="text-zinc-400">
+                      <span className="tabular-nums">#{idx + 1}</span>
+                      <span className="tabular-nums text-[var(--ps-text-secondary)]">
                         {card.sourceTitle} · P.{card.pageNumber}
                       </span>
                     </div>
                   </div>
-                  <div className="mt-2 text-zinc-100">
+                  <div className="mt-2 text-[var(--ps-text)]">
                     <RichText text={card.question} revealCloze />
                   </div>
                   {card.cardType === "mcq" && card.options && card.correctOptionIndex !== null && (
-                    <div className="mt-1.5 text-emerald-300">
-                      {isZh ? "正确答案：" : "Correct: "}
+                    <div className="mt-1.5 text-[var(--ps-positive)]">
+                      {t("mockExamPage.correctAnswerLabel")}
                       {String.fromCharCode(65 + card.correctOptionIndex)}.{" "}
                       <RichText text={card.options[card.correctOptionIndex] ?? ""} revealCloze />
                     </div>
                   )}
                   {card.explanation && (
-                    <div className="mt-1.5 text-zinc-400">
+                    <div className="mt-1.5 text-[var(--ps-text-secondary)]">
                       <RichText text={card.explanation} revealCloze />
                     </div>
                   )}

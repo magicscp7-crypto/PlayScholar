@@ -1,10 +1,11 @@
 use std::thread;
 use std::time::{Duration, Instant};
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Emitter, Manager};
 
 use crate::db::{profiles::query_all_profiles, DbState};
 use crate::overlay::{apply_profile_record, emit_overlay_state, OverlayStore};
 use crate::platform;
+use crate::session_feedback::{FeedbackStore, GAME_SESSION_REPORT_EVENT};
 
 /// Spawns a lightweight ~30Hz background monitor handling:
 /// 1. Hold-Alt (>= 350ms) temporary click-through unlock (short Alt+Key combos won't flash!)
@@ -44,8 +45,42 @@ pub fn spawn_background_monitor(app: AppHandle) {
                     emit_overlay_state(&app, &updated);
                 }
 
+                let fg_with_pid = platform::get_foreground_executable_with_pid();
+
+                // Track foreground game process & emit exit study report if opted in
+                {
+                    let now = Instant::now();
+                    let fb_store = app.state::<FeedbackStore>();
+                    let tracked_pid = {
+                        let mut tracker = fb_store.tracker.lock().unwrap_or_else(|e| e.into_inner());
+                        if let Some((ref exe_name, pid)) = fg_with_pid {
+                            tracker.on_foreground_game(exe_name, pid, now);
+                        }
+                        tracker.tracked_pid()
+                    };
+
+                    if let Some(pid) = tracked_pid {
+                        let alive = platform::is_process_alive(pid);
+                        if !alive {
+                            let cfg = fb_store
+                                .settings
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .clone();
+                            let report = {
+                                let mut tracker =
+                                    fb_store.tracker.lock().unwrap_or_else(|e| e.into_inner());
+                                tracker.check_process_exit(false, &cfg, now)
+                            };
+                            if let Some(report) = report {
+                                let _ = app.emit(GAME_SESSION_REPORT_EVENT, &report);
+                            }
+                        }
+                    }
+                }
+
                 if state_snapshot.auto_switch_enabled {
-                    if let Some(exe_name) = platform::get_foreground_executable_name() {
+                    if let Some((exe_name, _pid)) = fg_with_pid {
                         let lower = exe_name.to_lowercase();
                         if lower != "playscholar.exe" {
                             let matched_profile = {

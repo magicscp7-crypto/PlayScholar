@@ -8,8 +8,7 @@ interface StudyAnalyticsPanelProps {
 }
 
 export function StudyAnalyticsPanel({ deckId, refreshNonce }: StudyAnalyticsPanelProps) {
-  const { i18n } = useTranslation();
-  const isZh = i18n.language === "zh-CN";
+  const { t } = useTranslation();
   const [data, setData] = useState<StudyAnalyticsPayload>({ heatmap: [], dueForecast: [] });
 
   useEffect(() => {
@@ -38,16 +37,15 @@ export function StudyAnalyticsPanel({ deckId, refreshNonce }: StudyAnalyticsPane
   return (
     <section className="grid grid-cols-1 gap-6 lg:grid-cols-2">
       {/* 180-day Study Activity Heatmap */}
-      <div
-        className="space-y-3 rounded-xl border p-4"
-        style={{ borderColor: "var(--ps-hairline)", backgroundColor: "var(--ps-card)" }}
-      >
+      <div className="ps-surface-card space-y-3 p-4">
         <div className="flex items-center justify-between text-xs">
           <span className="font-medium">
-            {isZh ? "近 180 天记忆热力图" : "180-Day Study Heatmap"}
+            {t("analytics.heatmapTitle")}
           </span>
-          <span className="font-mono text-[11px]" style={{ color: "var(--ps-text-muted)" }}>
-            {data.heatmap.reduce((acc, d) => acc + d.count, 0)} {isZh ? "次复习" : "reviews"}
+          <span className="font-mono text-[11px] tabular-nums" style={{ color: "var(--ps-text-muted)" }}>
+            {t("analytics.reviewsCount", {
+              count: data.heatmap.reduce((acc, d) => acc + d.count, 0),
+            })}
           </span>
         </div>
         <div className="grid grid-cols-[repeat(26,minmax(0,1fr))] gap-1">
@@ -55,12 +53,14 @@ export function StudyAnalyticsPanel({ deckId, refreshNonce }: StudyAnalyticsPane
             const ratio = pt.count / maxHeat;
             const bg =
               pt.count === 0
-                ? "rgba(148, 163, 184, 0.14)"
-                : ratio < 0.35
-                  ? "rgba(99, 102, 241, 0.35)"
-                  : ratio < 0.7
-                    ? "rgba(99, 102, 241, 0.65)"
-                    : "rgba(56, 189, 248, 0.92)";
+                ? "var(--ps-raised)"
+                : ratio < 0.25
+                  ? "color-mix(in srgb, var(--ps-accent) 25%, var(--ps-raised))"
+                  : ratio < 0.5
+                    ? "color-mix(in srgb, var(--ps-accent) 50%, var(--ps-raised))"
+                    : ratio < 0.75
+                      ? "color-mix(in srgb, var(--ps-accent) 75%, var(--ps-raised))"
+                      : "var(--ps-accent)";
             return (
               <div
                 key={pt.date}
@@ -74,16 +74,15 @@ export function StudyAnalyticsPanel({ deckId, refreshNonce }: StudyAnalyticsPane
       </div>
 
       {/* 14-day Upcoming Due Load Forecast */}
-      <div
-        className="space-y-3 rounded-xl border p-4"
-        style={{ borderColor: "var(--ps-hairline)", backgroundColor: "var(--ps-card)" }}
-      >
+      <div className="ps-surface-card space-y-3 p-4">
         <div className="flex items-center justify-between text-xs">
           <span className="font-medium">
-            {isZh ? "未来 14 天到期负载预测" : "14-Day Due Forecast"}
+            {t("analytics.forecastTitle")}
           </span>
-          <span className="font-mono text-[11px]" style={{ color: "var(--ps-text-muted)" }}>
-            {data.dueForecast.reduce((acc, d) => acc + d.count, 0)} {isZh ? "张待复习" : "upcoming"}
+          <span className="font-mono text-[11px] tabular-nums" style={{ color: "var(--ps-text-muted)" }}>
+            {t("analytics.upcomingCount", {
+              count: data.dueForecast.reduce((acc, d) => acc + d.count, 0),
+            })}
           </span>
         </div>
         <div className="flex h-24 items-end gap-1.5 pt-2">
@@ -101,8 +100,8 @@ export function StudyAnalyticsPanel({ deckId, refreshNonce }: StudyAnalyticsPane
                         idx === 0
                           ? "var(--ps-accent)"
                           : pt.count > 0
-                            ? "rgba(99, 102, 241, 0.55)"
-                            : "rgba(148, 163, 184, 0.16)",
+                            ? "color-mix(in srgb, var(--ps-accent) 55%, var(--ps-raised))"
+                            : "var(--ps-raised)",
                     }}
                   />
                 </div>

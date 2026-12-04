@@ -4,11 +4,11 @@ mod imp {
     use std::time::{Duration, Instant};
     use tauri::{AppHandle, Emitter, Manager};
     use windows::Win32::UI::Input::XboxController::{
-        XInputGetState, XINPUT_GAMEPAD_A, XINPUT_GAMEPAD_B, XINPUT_GAMEPAD_BACK,
+        XInputGetState, XInputSetState, XINPUT_GAMEPAD_A, XINPUT_GAMEPAD_B, XINPUT_GAMEPAD_BACK,
         XINPUT_GAMEPAD_DPAD_DOWN, XINPUT_GAMEPAD_DPAD_LEFT, XINPUT_GAMEPAD_DPAD_RIGHT,
         XINPUT_GAMEPAD_DPAD_UP, XINPUT_GAMEPAD_LEFT_SHOULDER, XINPUT_GAMEPAD_LEFT_THUMB,
         XINPUT_GAMEPAD_RIGHT_SHOULDER, XINPUT_GAMEPAD_RIGHT_THUMB, XINPUT_GAMEPAD_START,
-        XINPUT_GAMEPAD_X, XINPUT_GAMEPAD_Y, XINPUT_STATE,
+        XINPUT_GAMEPAD_X, XINPUT_GAMEPAD_Y, XINPUT_STATE, XINPUT_VIBRATION,
     };
 
     use crate::hotkeys::HOTKEY_ACTION_EVENT;
@@ -17,6 +17,55 @@ mod imp {
         trigger_panic_mode, OverlayRuntimeState, OverlayStore,
     };
     use crate::platform;
+    use crate::session_feedback::FeedbackStore;
+
+    /// Triggers a crisp, non-blocking XInput micro-rumble pulse on connected slots `0..4`,
+    /// always resetting both motors back to `(0, 0)` when done.
+    pub fn trigger_rumble(kind: &str) {
+        let steps: &'static [(u16, u16, u64)] = match kind {
+            "enter" => &[(12_000, 4_000, 60)],
+            "combo" => &[(0, 20_000, 45), (0, 0, 45), (0, 20_000, 45)],
+            "correct" => &[(0, 14_000, 45)],
+            "wrong" => &[(22_000, 0, 90)],
+            _ => return,
+        };
+
+        thread::spawn(move || {
+            let mut connected_slots = Vec::with_capacity(4);
+            for user_idx in 0..4u32 {
+                let mut state = XINPUT_STATE::default();
+                if unsafe { XInputGetState(user_idx, &mut state) } == 0 {
+                    connected_slots.push(user_idx);
+                }
+            }
+            if connected_slots.is_empty() {
+                return;
+            }
+
+            for &(low, high, ms) in steps {
+                let vib = XINPUT_VIBRATION {
+                    wLeftMotorSpeed: low,
+                    wRightMotorSpeed: high,
+                };
+                for &slot in &connected_slots {
+                    unsafe {
+                        let _ = XInputSetState(slot, &vib);
+                    }
+                }
+                thread::sleep(Duration::from_millis(ms));
+            }
+
+            let zero = XINPUT_VIBRATION {
+                wLeftMotorSpeed: 0,
+                wRightMotorSpeed: 0,
+            };
+            for &slot in &connected_slots {
+                unsafe {
+                    let _ = XInputSetState(slot, &zero);
+                }
+            }
+        });
+    }
 
     pub const GAMEPAD_DEBUG_EVENT: &str = "playscholar://gamepad-debug";
     pub const GAMEPAD_RAW_TOKEN_EVENT: &str = "playscholar://gamepad-raw-token";
@@ -253,7 +302,7 @@ mod imp {
                             let paused = send_emulator_pause_if_foreground(&state);
                             let updated = {
                                 let store = app.state::<OverlayStore>();
-                                let mut guard = store.0.lock().unwrap();
+                                let mut guard = store.0.lock().unwrap_or_else(|e| e.into_inner());
                                 guard.gamepad_study_mode = true;
                                 guard.auto_pause_remaining_cards =
                                     guard.auto_pause_card_quota.max(1);
@@ -278,7 +327,7 @@ mod imp {
                             if state.auto_pause_countdown_sec != Some(remaining_sec) {
                                 let store = app.state::<OverlayStore>();
                                 let updated = {
-                                    let mut guard = store.0.lock().unwrap();
+                                    let mut guard = store.0.lock().unwrap_or_else(|e| e.into_inner());
                                     guard.auto_pause_countdown_sec = Some(remaining_sec);
                                     guard.clone()
                                 };
@@ -290,7 +339,7 @@ mod imp {
                         if state.auto_pause_countdown_sec.is_some() {
                             let store = app.state::<OverlayStore>();
                             let updated = {
-                                let mut guard = store.0.lock().unwrap();
+                                let mut guard = store.0.lock().unwrap_or_else(|e| e.into_inner());
                                 guard.auto_pause_countdown_sec = None;
                                 guard.clone()
                             };
@@ -301,7 +350,7 @@ mod imp {
                     accumulated_play_ms = 0;
                     let store = app.state::<OverlayStore>();
                     let updated = {
-                        let mut guard = store.0.lock().unwrap();
+                        let mut guard = store.0.lock().unwrap_or_else(|e| e.into_inner());
                         guard.auto_pause_countdown_sec = None;
                         guard.clone()
                     };
@@ -350,7 +399,7 @@ mod imp {
                         accumulated_play_ms = 0;
                         let store = app.state::<OverlayStore>();
                         let was_paused_by_us = {
-                            let mut guard = store.0.lock().unwrap();
+                            let mut guard = store.0.lock().unwrap_or_else(|e| e.into_inner());
                             let w = guard.emulator_paused_by_us;
                             guard.gamepad_study_mode = false;
                             guard.auto_pause_remaining_cards = 0;
@@ -390,7 +439,7 @@ mod imp {
 
                         let updated = {
                             let store = app.state::<OverlayStore>();
-                            let mut guard = store.0.lock().unwrap();
+                            let mut guard = store.0.lock().unwrap_or_else(|e| e.into_inner());
                             guard.gamepad_study_mode = next_study;
                             guard.auto_pause_remaining_cards = 0;
                             guard.auto_pause_countdown_sec = None;
@@ -402,6 +451,10 @@ mod imp {
                         if next_study && (!updated.visible || updated.panic_hidden) {
                             let store = app.state::<OverlayStore>();
                             let _ = set_overlay_visible(app.clone(), store, true);
+                        }
+
+                        if next_study && app.state::<FeedbackStore>().is_rumble_enabled() {
+                            trigger_rumble("enter");
                         }
 
                         let _ = app.emit(
@@ -551,6 +604,7 @@ mod imp {
 mod imp {
     use tauri::AppHandle;
     pub fn spawn_gamepad_listener(_app: AppHandle) {}
+    pub fn trigger_rumble(_kind: &str) {}
 }
 
-pub use imp::spawn_gamepad_listener;
+pub use imp::{spawn_gamepad_listener, trigger_rumble};

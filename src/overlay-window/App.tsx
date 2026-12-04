@@ -4,6 +4,7 @@ import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow, LogicalSize } from "@tauri-apps/api/window";
 import {
   BookOpen,
+  Check,
   ChevronDown,
   ChevronUp,
   Eye,
@@ -11,17 +12,29 @@ import {
   Gamepad2,
   GripVertical,
   Headphones,
+  Hourglass,
   Lock,
+  Mic,
+  MoreHorizontal,
   RotateCcw,
+  Timer,
   Unlock,
+  Volume2,
 } from "lucide-react";
 import {
+  buildShadowingSequence,
   cleanSpeechText,
   loadVoiceSettings,
+  playMetronomeCue,
   playSubtleChime,
   precacheSpeech,
+  saveVoiceSettings,
+  setTtsDuckVolume,
   speakText,
   stopAllSpeech,
+  type SpeechLangMode,
+  type VoiceSettings,
+  type VoiceStudyStyle,
 } from "../shared/audio/ttsEngine";
 import { RichText } from "../shared/components/RichText";
 import { DEFAULT_GAME_PROFILES, formatHotkeyLabel } from "../shared/data/sampleDeck";
@@ -43,14 +56,15 @@ import {
   submitCardReview,
   subscribeDataChanged,
   toggleCardFlag,
+  undoLastReview,
   upsertCard,
 } from "../shared/ipc/db";
 import { getPageImageDataUrl } from "../shared/ipc/documents";
+import { recordGameSessionReview, triggerGamepadRumble } from "../shared/ipc/feedback";
 import { ensureDynamicBuffer } from "../shared/dynamic/bufferManager";
 import { interleaveMixedQueue } from "../shared/dynamic/mixQueue";
 import {
   evaluateDynamicAttempt,
-  getProbeAngleLabel,
   parseDimensionStats,
 } from "../shared/dynamic/masteryEngine";
 import {
@@ -63,14 +77,11 @@ import {
   type KnowledgeUnitRecord,
 } from "../shared/ipc/dynamic";
 import {
-  getHideSupportButtonLabel,
-  getImmersionBadgeLabel,
   getOverlayState,
-  getRevealSupportActionLabel,
-  getStudyLangMeta,
   isTauriRuntime,
   loadOverlayDeckIds,
   loadOverlayOrderMode,
+  loadOverlaySessionGoal,
   loadOverlayStudyMode,
   loadOverlayThemeId,
   loadStudyLanguagePrefs,
@@ -82,6 +93,7 @@ import {
   setOverlayProfile,
   subscribeOverlayDeckIdsChanged,
   subscribeOverlayOrderModeChanged,
+  subscribeOverlaySessionGoalChanged,
   subscribeOverlayState,
   subscribeOverlayStudyModeChanged,
   subscribeOverlayThemeChanged,
@@ -89,6 +101,7 @@ import {
   triggerPanicMode,
   type OverlayStudyMode,
   type OverlayThemeId,
+  type SessionGoalValue,
   type StudyLanguagePrefs,
   type StudyOrderMode,
 } from "../shared/ipc/overlay";
@@ -97,6 +110,12 @@ import {
   saveOverlayGeometry,
   subscribeProfilesChanged,
 } from "../shared/ipc/profiles";
+import {
+  subscribeSmartTriggerHush,
+  subscribeSmartTriggerStatus,
+  type SmartTriggerStatus,
+} from "../shared/ipc/smartTrigger";
+import { subscribeAudioDuck } from "../shared/ipc/audioDucking";
 import {
   formatGamepadToken,
   loadGamepadTypeId,
@@ -121,13 +140,23 @@ import {
   type TodayStats,
 } from "../shared/types";
 
-function Keycap({ label, highlight = false }: { label: string; highlight?: boolean }) {
+function Keycap({
+  label,
+  highlight = false,
+  dimmed = false,
+}: {
+  label: string;
+  highlight?: boolean;
+  dimmed?: boolean;
+}) {
   return (
     <kbd
-      className={`inline-flex shrink-0 items-center rounded border px-1.5 py-0.5 font-mono text-[10px] leading-none font-medium tabular-nums ${
+      className={`inline-flex shrink-0 items-center rounded border px-1.5 py-0.5 font-mono text-[11px] leading-none font-medium tabular-nums ${
         highlight
           ? "border-[#d99b3c]/50 bg-[#d99b3c]/15 text-[#f3d19c]"
-          : "border-white/12 bg-white/8 text-zinc-300"
+          : dimmed
+            ? "border-white/10 bg-white/5 text-zinc-400/65"
+            : "border-white/12 bg-white/8 text-zinc-300"
       }`}
     >
       {label}
@@ -135,7 +164,13 @@ function Keycap({ label, highlight = false }: { label: string; highlight?: boole
   );
 }
 
+type VoicePhaseState = {
+  icon: "headphones" | "mic" | "volume" | "hourglass" | "check";
+  text: string;
+} | null;
+
 const REVEAL_ADVANCE_GUARD_MS = 250;
+const UNDO_WINDOW_MS = 5000;
 const HIDE_MCQ_OPTIONS_KEY = "playscholar_hide_mcq_options";
 
 function loadHideMcqOptions(): boolean {
@@ -167,8 +202,7 @@ function saveVoiceLoopActive(enabled: boolean): void {
 }
 
 export function OverlayApp() {
-  const { t, i18n } = useTranslation();
-  const isZhUi = i18n.language === "zh-CN";
+  const { t } = useTranslation();
   const [decks, setDecks] = useState<DeckRecord[]>([]);
   const [profiles, setProfiles] = useState<GameProfileRecord[]>([]);
   const [dueCards, setDueCards] = useState<CardRecord[]>([]);
@@ -195,6 +229,13 @@ export function OverlayApp() {
   const lastAutoPrefetchAtRef = useRef(0);
   const staticSinceDynamicRef = useRef(0);
   const [overlayTheme, setOverlayTheme] = useState<OverlayThemeId>(loadOverlayThemeId);
+  const [sessionGoal, setSessionGoal] = useState<SessionGoalValue>(loadOverlaySessionGoal);
+  const [sessionReviewedCount, setSessionReviewedCount] = useState(0);
+  const [sessionGoalToast, setSessionGoalToast] = useState(false);
+  const sessionGoalToastTimerRef = useRef<number | null>(null);
+  const hiddenSinceRef = useRef<number | null>(Date.now());
+  const prevExeRef = useRef<string | null>(null);
+  const prevSessionReviewedRef = useRef(0);
   const [revealed, setRevealed] = useState(false);
   const [selectedOption, setSelectedOption] = useState<number | null>(null);
   const [focusedIndex, setFocusedIndex] = useState<number>(0);
@@ -208,12 +249,18 @@ export function OverlayApp() {
   const [confidence, setConfidence] = useState<AnswerConfidence>("confident");
   const [highConfidenceMiss, setHighConfidenceMiss] = useState(false);
   const [combo, setCombo] = useState(0);
+  const comboRef = useRef(0);
   const [peekSource, setPeekSource] = useState(false);
   const [peekImgUrl, setPeekImgUrl] = useState<string | null>(null);
   const [voiceLoopActive, setVoiceLoopActive] = useState<boolean>(loadVoiceLoopActive);
+  const [voiceSettings, setVoiceSettings] = useState<VoiceSettings>(loadVoiceSettings);
+  const [smartTriggerHushed, setSmartTriggerHushed] = useState(false);
+  const [smartTriggerStatus, setSmartTriggerStatus] = useState<SmartTriggerStatus | null>(null);
   const [voiceReplayNonce, setVoiceReplayNonce] = useState(0);
-  const [voicePhase, setVoicePhase] = useState<string>("");
+  const [voicePhase, setVoicePhase] = useState<VoicePhaseState>(null);
+  const [shadowPhaseLabel, setShadowPhaseLabel] = useState<string | null>(null);
   const [capsuleCollapsed, setCapsuleCollapsed] = useState(false);
+  const [moreMenuOpen, setMoreMenuOpen] = useState(false);
   const [cardStartedAt, setCardStartedAt] = useState(() => Date.now());
   const [overlay, setOverlay] = useState<OverlayRuntimeState>({
     visible: false,
@@ -244,10 +291,13 @@ export function OverlayApp() {
 
   const dwellTimerRef = useRef<number | null>(null);
   const pendingReviewRef = useRef<{ card: CardRecord; grade: Grade; flag: boolean } | null>(null);
+  const [lastReview, setLastReview] = useState<{ card: CardRecord; at: number } | null>(null);
+  const lastReviewRef = useRef<{ card: CardRecord; at: number } | null>(null);
+  const undoTimerRef = useRef<number | null>(null);
+  const undoInFlightRef = useRef(false);
   const revealedAtRef = useRef<number>(0);
   const cardRef = useRef<HTMLDivElement | null>(null);
   const [gamepadType, setGamepadType] = useState<GamepadTypeId>(loadGamepadTypeId);
-  const isZh = i18n.language === "zh-CN";
 
   const refreshProfiles = useCallback(async () => {
     const list = await listGameProfiles();
@@ -261,6 +311,32 @@ export function OverlayApp() {
     }
     setPendingGoodTimer(false);
   }, []);
+
+  const clearUndoWindow = useCallback(() => {
+    if (undoTimerRef.current !== null) {
+      window.clearTimeout(undoTimerRef.current);
+      undoTimerRef.current = null;
+    }
+    lastReviewRef.current = null;
+    setLastReview(null);
+  }, []);
+
+  const armUndoWindow = useCallback(
+    (cardSnapshot: CardRecord) => {
+      if (undoTimerRef.current !== null) {
+        window.clearTimeout(undoTimerRef.current);
+      }
+      const entry = { card: { ...cardSnapshot }, at: Date.now() };
+      lastReviewRef.current = entry;
+      setLastReview(entry);
+      undoTimerRef.current = window.setTimeout(() => {
+        undoTimerRef.current = null;
+        lastReviewRef.current = null;
+        setLastReview(null);
+      }, UNDO_WINDOW_MS);
+    },
+    [],
+  );
 
   const currentCardIdRef = useRef<string | null>(null);
   const shuffleWeightsRef = useRef<Map<string, number>>(new Map());
@@ -282,7 +358,7 @@ export function OverlayApp() {
         const unit = unitMap.get(`${b.deckId}::${b.kpId}`);
         meta.set(b.id, { buffer: b, unit });
         const combinedExplanation = b.trapAnalysis
-          ? `${b.explanation}｜排雷：${b.trapAnalysis}`
+          ? `${b.explanation}${t("overlayExtra.pitfallPrefix")}${b.trapAnalysis}`
           : b.explanation;
         return {
           id: b.id,
@@ -445,7 +521,7 @@ export function OverlayApp() {
     setDecks(d);
     setDueCards(finalQueue);
     setStats(s);
-  }, [cardFilter, overlayDeckIds, orderMode, overlayStudyMode]);
+  }, [cardFilter, overlayDeckIds, orderMode, overlayStudyMode, t]);
 
   const refreshQueueRef = useRef(refreshQueue);
   useEffect(() => {
@@ -468,6 +544,9 @@ export function OverlayApp() {
     let unlistenTheme: (() => void) | undefined;
     let unlistenPadType: (() => void) | undefined;
     let unlistenLangPrefs: (() => void) | undefined;
+    let unlistenSessionGoal: (() => void) | undefined;
+    let unlistenSmartHush: (() => void) | undefined;
+    let unlistenSmartStatus: (() => void) | undefined;
 
     void subscribeOverlayState(setOverlay).then((fn) => {
       if (cancelled) fn();
@@ -556,10 +635,44 @@ export function OverlayApp() {
       if (cancelled) fn();
       else unlistenLangPrefs = fn;
     });
+    void subscribeOverlaySessionGoalChanged((nextGoal) => {
+      setSessionGoal(nextGoal);
+    }).then((fn) => {
+      if (cancelled) fn();
+      else unlistenSessionGoal = fn;
+    });
+    void subscribeSmartTriggerHush((hushed) => {
+      setSmartTriggerHushed(hushed);
+      if (hushed) {
+        stopAllSpeech();
+        setVoicePhase(null);
+      }
+    }).then((fn) => {
+      if (cancelled) fn();
+      else unlistenSmartHush = fn;
+    });
+    void subscribeSmartTriggerStatus((st) => {
+      setSmartTriggerStatus(st);
+    }).then((fn) => {
+      if (cancelled) fn();
+      else unlistenSmartStatus = fn;
+    });
+    let unlistenAudioDuck: (() => void) | undefined;
+    void subscribeAudioDuck((payload) => {
+      setTtsDuckVolume(payload.volume);
+    }).then((fn) => {
+      if (cancelled) fn();
+      else unlistenAudioDuck = fn;
+    });
 
     return () => {
       cancelled = true;
       clearDwellTimer();
+      clearUndoWindow();
+      if (sessionGoalToastTimerRef.current !== null) {
+        window.clearTimeout(sessionGoalToastTimerRef.current);
+        sessionGoalToastTimerRef.current = null;
+      }
       unlistenOverlay?.();
       unlistenData?.();
       unlistenProfiles?.();
@@ -569,6 +682,11 @@ export function OverlayApp() {
       unlistenTheme?.();
       unlistenPadType?.();
       unlistenLangPrefs?.();
+      unlistenSessionGoal?.();
+      unlistenSmartHush?.();
+      unlistenSmartStatus?.();
+      unlistenAudioDuck?.();
+      setTtsDuckVolume(1.0);
     };
   }, [refreshProfiles, clearDwellTimer]);
 
@@ -614,20 +732,67 @@ export function OverlayApp() {
     }
   }, [overlay.activeProfileId, overlay.activeCardFilter, currentProfile.cardFilter]);
 
-  // Keep overlayVisibleRef synced and refresh queue when overlay becomes visible
+  // Keep overlayVisibleRef synced, reset session goal counter after >10m hidden, and refresh queue
   useEffect(() => {
     overlayVisibleRef.current = overlay.visible && !overlay.panicHidden;
-    if (overlay.visible && !overlay.panicHidden && overlayStudyMode !== "static") {
-      void refreshQueueRef.current();
+    if (!overlay.visible) {
+      if (hiddenSinceRef.current === null) {
+        hiddenSinceRef.current = Date.now();
+      }
+    } else {
+      if (hiddenSinceRef.current !== null && Date.now() - hiddenSinceRef.current > 600_000) {
+        setSessionReviewedCount(0);
+        if (sessionGoalToastTimerRef.current !== null) {
+          window.clearTimeout(sessionGoalToastTimerRef.current);
+          sessionGoalToastTimerRef.current = null;
+        }
+        setSessionGoalToast(false);
+      }
+      hiddenSinceRef.current = null;
+      if (!overlay.panicHidden && overlayStudyMode !== "static") {
+        void refreshQueueRef.current();
+      }
     }
   }, [overlay.visible, overlay.panicHidden, overlayStudyMode]);
+
+  // Reset session micro-goal counter when foreground game .exe changes
+  useEffect(() => {
+    const nextExe = overlay.lastDetectedExe?.trim().toLowerCase() || null;
+    if (nextExe !== prevExeRef.current) {
+      if (prevExeRef.current !== null || nextExe !== null) {
+        setSessionReviewedCount(0);
+        if (sessionGoalToastTimerRef.current !== null) {
+          window.clearTimeout(sessionGoalToastTimerRef.current);
+          sessionGoalToastTimerRef.current = null;
+        }
+        setSessionGoalToast(false);
+      }
+      prevExeRef.current = nextExe;
+    }
+  }, [overlay.lastDetectedExe]);
+
+  // Show a quiet 3s pill only on upward transition to reaching the session goal
+  useEffect(() => {
+    const prev = prevSessionReviewedRef.current;
+    prevSessionReviewedRef.current = sessionReviewedCount;
+    if (sessionGoal > 0 && sessionReviewedCount > prev && sessionReviewedCount === sessionGoal) {
+      setSessionGoalToast(true);
+      if (sessionGoalToastTimerRef.current !== null) {
+        window.clearTimeout(sessionGoalToastTimerRef.current);
+      }
+      sessionGoalToastTimerRef.current = window.setTimeout(() => {
+        sessionGoalToastTimerRef.current = null;
+        setSessionGoalToast(false);
+      }, 3000);
+    }
+  }, [sessionReviewedCount, sessionGoal]);
 
   // Instant Panic Mute whenever panicHidden flips true or overlay hides —
   // keep `voiceLoopActive` persisted so reopening the overlay immediately speaks card #1!
   useEffect(() => {
     if (overlay.panicHidden || !overlay.visible) {
       stopAllSpeech();
-      setVoicePhase("");
+      setVoicePhase(null);
     }
   }, [overlay.panicHidden, overlay.visible]);
 
@@ -664,13 +829,40 @@ export function OverlayApp() {
 
   const effectivelyUnlocked = !overlay.clickThrough || overlay.tempUnlocked;
 
+  useEffect(() => {
+    if (!effectivelyUnlocked) {
+      setMoreMenuOpen(false);
+    }
+  }, [effectivelyUnlocked]);
+
   const isActionBar = currentProfile.archetype === "action_bar";
   const isTurnBased = currentProfile.archetype === "turn_based";
 
+  const hudOpacity = Math.max(0.8, overlay.opacity ?? currentProfile.opacity ?? 0.92);
+  const hudBackgroundStyle = useMemo(
+    () => ({ backgroundColor: `rgba(14, 15, 19, ${hudOpacity})` }),
+    [hudOpacity],
+  );
+
+  const activeDeckName = useMemo(() => {
+    if (currentCard) {
+      const match = decks.find((d) => d.id === currentCard.deckId);
+      if (match?.name) return match.name;
+    }
+    if (overlayDeckIds.length === 1) {
+      const match = decks.find((d) => d.id === overlayDeckIds[0]);
+      if (match?.name) return match.name;
+    }
+    return t("appName");
+  }, [currentCard, decks, overlayDeckIds, t]);
+
   const progressPct = useMemo(() => {
+    if (sessionGoal > 0) {
+      return Math.min(100, (sessionReviewedCount / sessionGoal) * 100);
+    }
     const total = Math.max(1, stats.reviewedToday + dueCards.length);
     return Math.min(100, Math.round((stats.reviewedToday / total) * 100));
-  }, [stats.reviewedToday, dueCards.length]);
+  }, [sessionGoal, sessionReviewedCount, stats.reviewedToday, dueCards.length]);
 
   const resetCardUi = useCallback(() => {
     clearDwellTimer();
@@ -790,8 +982,16 @@ export function OverlayApp() {
         });
 
         setSavedDynamicId(null);
+        clearUndoWindow();
         staticSinceDynamicRef.current = 0;
-        setCombo((c) => (grade === Rating.Again ? 0 : c + 1));
+        const nextCombo = isCorrect ? comboRef.current + 1 : 0;
+        comboRef.current = nextCombo;
+        setCombo(nextCombo);
+        setSessionReviewedCount((c) => c + 1);
+        void recordGameSessionReview(isCorrect);
+        void triggerGamepadRumble(
+          isCorrect ? (nextCombo > 0 && nextCombo % 5 === 0 ? "combo" : "correct") : "wrong",
+        );
         currentCardIdRef.current = null;
         resetCardUi();
         void notifyCardReviewed().then(setOverlay);
@@ -799,6 +999,7 @@ export function OverlayApp() {
         return;
       }
 
+      const preReviewSnapshot: CardRecord = { ...card };
       const res = scheduleCardReview(cardRecordToFsrs(card), grade, now, {
         crunchMode: deck?.crunchMode,
         examDaysRemaining: computeExamDaysRemaining(deck?.examDate ?? null),
@@ -824,10 +1025,19 @@ export function OverlayApp() {
         burySiblings: !(deck?.crunchMode ?? false),
       });
 
+      armUndoWindow(preReviewSnapshot);
       if (overlayStudyMode === "mixed") {
         staticSinceDynamicRef.current += 1;
       }
-      setCombo((c) => (grade === Rating.Again ? 0 : c + 1));
+      const isCorrect = grade !== Rating.Again;
+      const nextCombo = isCorrect ? comboRef.current + 1 : 0;
+      comboRef.current = nextCombo;
+      setCombo(nextCombo);
+      setSessionReviewedCount((c) => c + 1);
+      void recordGameSessionReview(isCorrect);
+      void triggerGamepadRumble(
+        isCorrect ? (nextCombo > 0 && nextCombo % 5 === 0 ? "combo" : "correct") : "wrong",
+      );
       currentCardIdRef.current = null;
       resetCardUi();
       void notifyCardReviewed().then(setOverlay);
@@ -835,6 +1045,8 @@ export function OverlayApp() {
     },
     [
       clearDwellTimer,
+      clearUndoWindow,
+      armUndoWindow,
       decks,
       cardStartedAt,
       overlayStudyMode,
@@ -856,16 +1068,193 @@ export function OverlayApp() {
     }
   }, [overlay.visible, commitReview]);
 
-  // Hands-Free Voice Loop ("语音磨耳朵"):
-  //   Question -> Think Pause countdown (thinkPauseSec) -> Auto-Reveal -> Answer & Explanation
-  //   -> 1.2s pause -> Auto-advance (autoGradeGood commits Good, else rotates passive listen).
+  // Keep voiceSettings synced if user updates SettingsPage in the main window
   useEffect(() => {
-    if (!voiceLoopActive || !currentCard || overlay.panicHidden || !overlay.visible) {
+    const syncVoiceSettings = () => {
+      setVoiceSettings(loadVoiceSettings());
+    };
+    const onStorage = (e: StorageEvent) => {
+      if (!e.key || e.key === "playscholar_voice_settings_v1") {
+        syncVoiceSettings();
+      }
+    };
+    window.addEventListener("storage", onStorage);
+    if (overlay.visible) {
+      syncVoiceSettings();
+    }
+    return () => {
+      window.removeEventListener("storage", onStorage);
+    };
+  }, [overlay.visible]);
+
+  // Hands-Free Voice Loop ("语音磨耳朵") & Shadowing Mode ("听力语感与影子跟读"):
+  //   - Quiz mode: Question -> Think Pause -> Auto-Reveal -> Answer & Explanation
+  //   - Shadowing mode: Normal repeats -> Slow repeats -> Metronome Cue & Pause -> Optional Translation
+  //     (NEVER auto-advances or calls commitReview; loops current card if shadowingLoopSingleCard is true)
+  useEffect(() => {
+    if (
+      !voiceLoopActive ||
+      !currentCard ||
+      overlay.panicHidden ||
+      !overlay.visible ||
+      smartTriggerHushed
+    ) {
+      setShadowPhaseLabel(null);
       return;
     }
 
     let cancelled = false;
     const settings = loadVoiceSettings();
+
+    const sleepCancelable = (ms: number) =>
+      new Promise<boolean>((resolve) => {
+        const timer = window.setTimeout(() => resolve(!cancelled), ms);
+        const check = window.setInterval(() => {
+          if (cancelled) {
+            window.clearTimeout(timer);
+            window.clearInterval(check);
+            resolve(false);
+          }
+        }, 120);
+        window.setTimeout(() => window.clearInterval(check), ms + 150);
+      });
+
+    if (settings.voiceStyle === "shadowing") {
+      const isDynamicCard = dynamicMetaRef.current.has(currentCard.id);
+      const rawPrimarySource =
+        !isDynamicCard && currentCard.speechQuestion && currentCard.speechQuestion.trim().length > 0
+          ? currentCard.speechQuestion
+          : currentCard.question;
+      const unmaskedPrimary =
+        currentCard.cardType === "cloze"
+          ? rawPrimarySource.replace(/\{\{c\d+::(.*?)\}\}/g, "$1")
+          : rawPrimarySource;
+      const primaryClean = cleanSpeechText(unmaskedPrimary, settings.speechLangMode);
+
+      const rawAnswer =
+        currentCard.speechAnswer?.trim() ||
+        currentCard.clozeAnswer?.trim() ||
+        (currentCard.options && currentCard.correctOptionIndex !== null
+          ? currentCard.options[currentCard.correctOptionIndex]
+          : "") ||
+        "";
+      const rawTranslation = [rawAnswer, currentCard.explanation]
+        .filter((s) => Boolean(s && s.trim()))
+        .join("。");
+      const transLangMode: SpeechLangMode = /[\u4e00-\u9fff]/.test(rawTranslation)
+        ? "zh"
+        : "both";
+      const translationClean = cleanSpeechText(rawTranslation, transLangMode);
+
+      const sequence = buildShadowingSequence({
+        primaryText: primaryClean,
+        translationText: translationClean,
+        settings,
+      });
+
+      const prefetchShadowing = async () => {
+        for (const step of sequence.slice(1)) {
+          if (cancelled) return;
+          if (!step.text) continue;
+          await precacheSpeech(step.text, {
+            ...settings,
+            speechLangMode:
+              step.phase === "translation" ? "both" : settings.speechLangMode,
+            ratePercent: step.ratePercent ?? settings.ratePercent,
+          });
+        }
+      };
+
+      const runShadowing = async () => {
+        do {
+          for (let idx = 0; idx < sequence.length; idx += 1) {
+            if (cancelled) return;
+            const step = sequence[idx];
+            if (step.phase === "normal") {
+              const label = t("overlayExtra.shadowNormal", {
+                current: step.repeatIndex ?? 1,
+                total: step.totalRepeats ?? 1,
+              });
+              setShadowPhaseLabel(label);
+              setVoicePhase({ icon: "headphones", text: label });
+              if (step.text) {
+                await speakText(
+                  step.text,
+                  {
+                    ...settings,
+                    ratePercent: step.ratePercent ?? settings.ratePercent,
+                  },
+                  idx === 0
+                    ? {
+                        onPlaybackStart: () => {
+                          if (!cancelled) void prefetchShadowing();
+                        },
+                      }
+                    : undefined,
+                );
+              }
+            } else if (step.phase === "slow") {
+              const label = t("overlayExtra.shadowSlow", {
+                current: step.repeatIndex ?? 1,
+                total: step.totalRepeats ?? 1,
+              });
+              setShadowPhaseLabel(label);
+              setVoicePhase({ icon: "headphones", text: label });
+              if (step.text) {
+                await speakText(step.text, {
+                  ...settings,
+                  ratePercent: step.ratePercent ?? settings.shadowingSlowRatePercent,
+                });
+              }
+            } else if (step.phase === "shadow_cue") {
+              playMetronomeCue();
+              const totalSec = step.pauseSec ?? settings.shadowingPauseSec;
+              for (let sec = totalSec; sec > 0; sec -= 1) {
+                if (cancelled) return;
+                const label = t("overlayExtra.shadowCueCountdown", { sec });
+                setShadowPhaseLabel(label);
+                setVoicePhase({ icon: "mic", text: label });
+                const ok = await sleepCancelable(1000);
+                if (!ok || cancelled) return;
+              }
+            } else if (step.phase === "translation") {
+              const label = t("overlayExtra.shadowTranslation");
+              setShadowPhaseLabel(label);
+              setVoicePhase({ icon: "volume", text: label });
+              if (step.text) {
+                await speakText(step.text, {
+                  ...settings,
+                  speechLangMode: "both",
+                  ratePercent: step.ratePercent ?? settings.ratePercent,
+                });
+              }
+            }
+          }
+
+          if (cancelled) return;
+          if (settings.shadowingLoopSingleCard) {
+            const label = t("overlayExtra.shadowLoopWaiting");
+            setShadowPhaseLabel(label);
+            setVoicePhase({ icon: "hourglass", text: label });
+            const ok = await sleepCancelable(1000);
+            if (!ok || cancelled) return;
+          } else {
+            const label = t("overlayExtra.shadowWaitingManual");
+            setShadowPhaseLabel(label);
+            setVoicePhase({ icon: "check", text: label });
+          }
+        } while (settings.shadowingLoopSingleCard && !cancelled);
+      };
+
+      void runShadowing();
+
+      return () => {
+        cancelled = true;
+        stopAllSpeech();
+      };
+    }
+
+    setShadowPhaseLabel(null);
 
     const buildQuestionScript = (card: CardRecord): string => {
       const isDynamicCard = dynamicMetaRef.current.has(card.id);
@@ -918,19 +1307,6 @@ export function OverlayApp() {
       }
     };
 
-    const sleepCancelable = (ms: number) =>
-      new Promise<boolean>((resolve) => {
-        const timer = window.setTimeout(() => resolve(!cancelled), ms);
-        const check = window.setInterval(() => {
-          if (cancelled) {
-            window.clearTimeout(timer);
-            window.clearInterval(check);
-            resolve(false);
-          }
-        }, 120);
-        window.setTimeout(() => window.clearInterval(check), ms + 150);
-      });
-
     const run = async () => {
       const nextCard = dueCards[1];
       const nextScripts = nextCard
@@ -938,7 +1314,7 @@ export function OverlayApp() {
         : [];
 
       if (!revealed) {
-        setVoicePhase(isZh ? "🎧 读题中..." : "🎧 Reading...");
+        setVoicePhase({ icon: "headphones", text: t("overlayExtra.voiceReading") });
         const qScript = buildQuestionScript(currentCard);
         const answerScript = buildAnswerScript(currentCard);
         const upcoming = [answerScript, ...nextScripts];
@@ -957,7 +1333,10 @@ export function OverlayApp() {
         if (pauseSec > 0) {
           for (let sec = pauseSec; sec > 0; sec--) {
             if (cancelled) return;
-            setVoicePhase(isZh ? `🎙 默答 ${sec}s...` : `🎙 Think ${sec}s...`);
+            setVoicePhase({
+              icon: "mic",
+              text: t("overlayExtra.voiceThinkCountdown", { sec }),
+            });
             const ok = await sleepCancelable(1000);
             if (!ok || cancelled) return;
           }
@@ -966,10 +1345,10 @@ export function OverlayApp() {
             setRevealed(true);
           }
         } else {
-          setVoicePhase(isZh ? "🎙 等待作答" : "🎙 Waiting...");
+          setVoicePhase({ icon: "mic", text: t("overlayExtra.voiceWaiting") });
         }
       } else {
-        setVoicePhase(isZh ? "🔊 播报解析..." : "🔊 Answer...");
+        setVoicePhase({ icon: "volume", text: t("overlayExtra.voiceAnswer") });
         const fullScript = buildAnswerScript(currentCard);
         if (fullScript) {
           await speakText(fullScript, settings, {
@@ -984,7 +1363,7 @@ export function OverlayApp() {
         if (cancelled) return;
 
         if (settings.autoAdvance && selectedOption === null) {
-          setVoicePhase(isZh ? "⏳ 即将切题..." : "⏳ Next soon...");
+          setVoicePhase({ icon: "hourglass", text: t("overlayExtra.voiceNextSoon") });
           const ok = await sleepCancelable(1200);
           if (!ok || cancelled) return;
           if (settings.autoGradeGood) {
@@ -995,7 +1374,7 @@ export function OverlayApp() {
             setDueCards((prev) => (prev.length > 1 ? [...prev.slice(1), prev[0]] : prev));
           }
         } else {
-          setVoicePhase(isZh ? "✓ 按确认下一题" : "✓ Confirm for next");
+          setVoicePhase({ icon: "check", text: t("overlayExtra.voiceConfirmNext") });
         }
       }
     };
@@ -1009,11 +1388,13 @@ export function OverlayApp() {
   }, [
     voiceLoopActive,
     voiceReplayNonce,
+    voiceSettings,
     currentCard?.id,
-    revealed,
+    voiceSettings.voiceStyle === "quiz" ? revealed : false,
     overlay.panicHidden,
     overlay.visible,
-    isZh,
+    smartTriggerHushed,
+    t,
   ]);
 
   const handleChooseOption = useCallback(
@@ -1052,6 +1433,7 @@ export function OverlayApp() {
         if (!dynamicMetaRef.current.has(currentCard.id)) {
           void toggleCardFlag(currentCard.id, true);
         }
+        comboRef.current = 0;
         setCombo(0);
       }
     },
@@ -1082,6 +1464,36 @@ export function OverlayApp() {
     setOverlay(next);
   }, [overlay.clickThrough]);
 
+  const handleUndoReview = useCallback(async () => {
+    const snap = lastReviewRef.current;
+    if (!snap || undoInFlightRef.current) return;
+    if (Date.now() - snap.at > UNDO_WINDOW_MS) {
+      clearUndoWindow();
+      return;
+    }
+    undoInFlightRef.current = true;
+    try {
+      const restored = await undoLastReview(snap.card.id);
+      clearUndoWindow();
+      pendingReviewRef.current = null;
+      if (overlayStudyMode === "mixed") {
+        staticSinceDynamicRef.current = Math.max(0, staticSinceDynamicRef.current - 1);
+      }
+      currentCardIdRef.current = restored.id;
+      setDueCards((prev) => [restored, ...prev.filter((c) => c.id !== restored.id)]);
+      setStats((prev) => ({
+        ...prev,
+        reviewedToday: Math.max(0, prev.reviewedToday - 1),
+      }));
+      setSessionReviewedCount((c) => Math.max(0, c - 1));
+      resetCardUi();
+    } catch {
+      clearUndoWindow();
+    } finally {
+      undoInFlightRef.current = false;
+    }
+  }, [clearUndoWindow, overlayStudyMode, resetCardUi]);
+
   const actionRef = useRef({
     onChoice: (_idx: number) => {},
     onCycle: (_delta: number) => {},
@@ -1089,13 +1501,13 @@ export function OverlayApp() {
     onReplayVoice: () => {},
     onPeekSource: () => {},
     onFlagReview: () => {},
+    onUndoReview: () => {},
     onToggleLock: () => {},
     onPanic: () => {},
   });
 
   const activeHotkeys = overlay.activeHotkeys ?? currentProfile.hotkeys;
-  const hasDirectChoiceKeys = activeHotkeys.choices.some((c) => Boolean(c.trim()));
-  const confirmKeyLabel = formatHotkeyLabel(activeHotkeys.flip) || "确认";
+  const confirmKeyLabel = formatHotkeyLabel(activeHotkeys.flip) || t("overlayExtra.confirmFallback");
 
   const isBilingualMode = langPrefs.mode === "bilingual";
   const isForceHideSupport = isBilingualMode && langPrefs.supportVisibility === "force_hide";
@@ -1160,9 +1572,24 @@ export function OverlayApp() {
     revealedAtRef.current = Date.now();
   }, []);
 
-  const hideSupportBtnLabel = getHideSupportButtonLabel(langPrefs.supportLang, isZhUi);
-  const revealSupportActionLabel = getRevealSupportActionLabel(langPrefs.supportLang, isZhUi);
-  const immersionBadgeLabel = getImmersionBadgeLabel(langPrefs.targetLang, isZhUi);
+  const hideSupportBtnLabel =
+    langPrefs.supportLang === "other"
+      ? t("overlayExtra.hideSupportTrans")
+      : t("overlayExtra.hideSupportLang", {
+          lang: t(`overlayExtra.langShort.${langPrefs.supportLang}`),
+        });
+  const revealSupportActionLabel =
+    langPrefs.supportLang === "other"
+      ? t("overlayExtra.revealSupportTrans")
+      : t("overlayExtra.revealSupportLang", {
+          lang: t(`overlayExtra.langShort.${langPrefs.supportLang}`),
+        });
+  const immersionBadgeLabel =
+    langPrefs.targetLang === "other"
+      ? t("overlayExtra.immersionTrans")
+      : t("overlayExtra.immersionLang", {
+          lang: t(`overlayExtra.langShort.${langPrefs.targetLang}`),
+        });
 
   actionRef.current = {
     onChoice: (idx: number) => {
@@ -1280,13 +1707,18 @@ export function OverlayApp() {
         void toggleCardFlag(currentCard.id, true).then(refreshQueue);
       }
     },
+    onUndoReview: () => {
+      if (!overlay.visible || overlay.panicHidden) return;
+      void handleUndoReview();
+    },
     onToggleLock: () => {
       void toggleLock();
     },
     onPanic: () => {
       clearDwellTimer();
       stopAllSpeech();
-      setVoicePhase("");
+      setVoicePhase(null);
+      setShadowPhaseLabel(null);
       void triggerPanicMode().then(setOverlay);
     },
   };
@@ -1331,6 +1763,9 @@ export function OverlayApp() {
         case "flagReview":
           actionRef.current.onFlagReview();
           break;
+        case "undoReview":
+          actionRef.current.onUndoReview();
+          break;
         case "toggleLock":
           actionRef.current.onToggleLock();
           break;
@@ -1348,6 +1783,26 @@ export function OverlayApp() {
       unlisten?.();
     };
   }, []);
+
+  // Overlay keyboard shortcut (Ctrl+Z / Backspace) when overlay is unlocked & focused
+  useEffect(() => {
+    if (!overlay.visible || overlay.panicHidden || !effectivelyUnlocked || !lastReview) {
+      return;
+    }
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target && target.closest("input, textarea, select")) return;
+      const isCtrlZ =
+        (e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "z";
+      const isBackspace = !e.ctrlKey && !e.metaKey && !e.altKey && e.key === "Backspace";
+      if (isCtrlZ || isBackspace) {
+        e.preventDefault();
+        void actionRef.current.onUndoReview();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [overlay.visible, overlay.panicHidden, effectivelyUnlocked, lastReview]);
 
   const isWideBanner = overlayTheme === "wide_banner" || (overlayTheme === "compact_card" && isActionBar);
   const isNarrowSidebar = overlayTheme === "narrow_sidebar";
@@ -1372,7 +1827,7 @@ export function OverlayApp() {
     const syncSize = () => {
       const measuredHeight = Math.max(el.getBoundingClientRect().height, el.scrollHeight);
       if (measuredHeight <= 0) return;
-      const logicalHeight = Math.max(72, Math.ceil(measuredHeight + 24));
+      const logicalHeight = Math.min(Math.max(72, Math.ceil(measuredHeight + 24)), 420);
       void getCurrentWindow()
         .setSize(new LogicalSize(layoutTargetWidth, logicalHeight))
         .catch(() => {});
@@ -1390,6 +1845,7 @@ export function OverlayApp() {
     layoutTargetWidth,
     overlayTheme,
     capsuleCollapsed,
+    moreMenuOpen,
     revealed,
     supportRevealed,
     mcqOptionsRevealed,
@@ -1397,6 +1853,8 @@ export function OverlayApp() {
     peekSource,
     peekImgUrl,
     currentCard?.id,
+    lastReview,
+    sessionGoalToast,
   ]);
 
   const handleGuardClickCapture = (e: React.MouseEvent) => {
@@ -1431,11 +1889,12 @@ export function OverlayApp() {
   const flipLabel = formatHotkeyLabel(activeHotkeys.flip);
   const replayLabel = formatHotkeyLabel(activeHotkeys.replayVoice ?? "");
   const peekLabel = formatHotkeyLabel(activeHotkeys.peekSource);
+  const undoLabel = formatHotkeyLabel(activeHotkeys.undo ?? "Ctrl+Alt+Z");
   const lockLabel = formatHotkeyLabel(activeHotkeys.toggleLock);
   const panicLabel = formatHotkeyLabel(activeHotkeys.panic);
   const cycleLegend =
     activeHotkeys.prevOption === "MouseWheelUp" && activeHotkeys.nextOption === "MouseWheelDown"
-      ? "滚轮↑/↓"
+      ? t("overlayExtra.wheelCycleLegend")
       : [prevLabel, nextLabel].filter(Boolean).join("/");
 
   const wheelBoundInRust =
@@ -1453,20 +1912,16 @@ export function OverlayApp() {
   // Archetype 1 Collapsed Capsule Mode (Turn-Based Games)
   if (isTurnBased && capsuleCollapsed && currentCard) {
     return (
-      <div
-        className="flex h-screen w-screen items-start justify-center p-2"
-        style={{ opacity: overlay.opacity }}
-      >
+      <div className="flex h-screen w-screen items-start justify-center p-2">
         <div
           ref={cardRef}
           data-hud-style={overlayTheme}
           onClickCapture={handleGuardClickCapture}
           onMouseDown={handleStartDrag}
-          className={`ps-overlay-glass flex w-full max-w-sm cursor-grab items-center justify-between gap-2 rounded-full px-3.5 py-2 shadow-xl active:cursor-grabbing ${
-            effectivelyUnlocked ? "ring-2 ring-sky-400/70" : "ring-1 ring-white/10"
-          }`}
+          style={hudBackgroundStyle}
+          className={`ps-hud-surface ${isActionBar ? "ps-hud-surface--flat" : ""} flex w-full max-w-sm cursor-grab items-center justify-between gap-2 rounded-full px-3.5 py-2 active:cursor-grabbing`}
         >
-          <span className="truncate text-[11px] text-zinc-200">
+          <span className="ps-hud-text truncate text-[13px] text-[#F3F5F8]">
             <RichText
               text={
                 shouldHideSupport
@@ -1480,28 +1935,33 @@ export function OverlayApp() {
               revealCloze={false}
             />
           </span>
-          <button
-            onClick={() => setCapsuleCollapsed(false)}
-            className="flex shrink-0 items-center gap-1 rounded-full bg-indigo-500/20 px-2 py-0.5 text-[10px] text-indigo-200 hover:bg-indigo-500/35"
-          >
-            <ChevronDown className="h-3 w-3" />
-            <Keycap label={flipLabel} highlight />
-          </button>
+          <div className="flex shrink-0 items-center gap-1.5">
+            {effectivelyUnlocked && (
+              <span className="inline-flex shrink-0 items-center rounded bg-[#E5A93C] px-2 py-0.5 text-[11px] font-medium text-[#111318]">
+                {t("overlay.unlockedPill")}
+              </span>
+            )}
+            <button
+              onClick={() => setCapsuleCollapsed(false)}
+              className="flex shrink-0 items-center gap-1 rounded-full border border-[var(--ps-hud-accent)]/35 bg-[var(--ps-hud-accent)]/15 px-2 py-0.5 text-[11px] text-[#F3F5F8] hover:bg-[var(--ps-hud-accent)]/25"
+            >
+              <ChevronDown className="h-3 w-3" />
+              <Keycap label={flipLabel} highlight />
+            </button>
+          </div>
         </div>
       </div>
     );
   }
 
   return (
-    <div
-      className="flex min-h-screen w-screen items-start justify-center overflow-hidden p-2"
-      style={{ opacity: overlay.opacity }}
-    >
+    <div className="flex min-h-screen w-screen items-start justify-center overflow-hidden p-2">
       <div
         ref={cardRef}
         onClickCapture={handleGuardClickCapture}
         onWheel={handleWheelCycle}
-        className={`ps-overlay-glass relative flex w-full flex-col overflow-hidden shadow-2xl transition-all ${
+        style={hudBackgroundStyle}
+        className={`ps-hud-surface ${isActionBar ? "ps-hud-surface--flat" : ""} relative flex max-h-[404px] w-full flex-col overflow-hidden transition-[opacity,transform] duration-150 ${
           isWideBanner
             ? "max-w-[760px] rounded-xl px-4 py-2.5"
             : isSubtitleTicker
@@ -1511,135 +1971,161 @@ export function OverlayApp() {
                 : isNarrowSidebar
                   ? "max-w-[292px] rounded-xl p-2.5"
                   : "max-w-[396px] rounded-2xl p-3.5"
-        } ${effectivelyUnlocked ? "ring-2 ring-sky-400/70" : "ring-1 ring-white/10"}`}
+        }`}
       >
         {/* Minimal 2px HUD XP Progress Bar */}
         <div className="absolute inset-x-0 top-0 h-0.5 bg-white/10">
           <div
-            className="h-full bg-gradient-to-r from-indigo-400 via-sky-400 to-emerald-400 transition-all duration-300"
+            className="h-full bg-[var(--ps-hud-accent)] transition-[width] duration-300"
             style={{ width: `${progressPct}%` }}
           />
         </div>
 
-        {/* Header Strip (Two-row non-overlapping adaptive header) */}
-        <div className={`${isSubtitleTicker ? "mb-1.5 space-y-1" : "mb-2 space-y-1.5"} shrink-0 text-[11px] text-zinc-400`}>
-          {/* Row 1: Drag handle + Brand/Voice Status + Compact Icon Controls */}
+        {/* Single-Row Adaptive Header */}
+        <div
+          className={`${isSubtitleTicker ? "mb-1.5" : "mb-2"} flex shrink-0 items-center justify-between gap-2 text-[11px] text-zinc-300`}
+        >
           <div
             onMouseDown={handleStartDrag}
-            className="flex cursor-grab items-center justify-between gap-2 active:cursor-grabbing"
+            className="flex min-w-0 flex-1 cursor-grab items-center gap-1.5 active:cursor-grabbing"
           >
-            <div className="flex min-w-0 flex-1 items-center gap-1.5">
-              <GripVertical className="h-3.5 w-3.5 shrink-0 text-zinc-500" />
-              {!isSubtitleTicker && (
-                <span className="shrink-0 font-medium text-indigo-300">PlayScholar</span>
-              )}
-              {voiceLoopActive && voicePhase && (
-                <span className="min-w-0 truncate rounded bg-emerald-500/20 px-1.5 py-0.5 text-[10px] text-emerald-200">
-                  {voicePhase}
-                </span>
-              )}
-            </div>
-
-            <div className="flex shrink-0 items-center gap-0.5">
-              {overlay.gamepadStudyMode ? (
-                <span className="mr-1 inline-flex items-center gap-1 rounded border border-[#d99b3c]/40 bg-[#d99b3c]/15 px-1.5 py-0.5 text-[10px] font-medium text-[#f3d19c]">
-                  <Gamepad2 className="h-3 w-3 shrink-0" strokeWidth={1.5} />
-                  <span>
-                    {overlay.autoPauseRemainingCards > 0
-                      ? `定时答题 · 剩 ${overlay.autoPauseRemainingCards} 题`
-                      : "学习模式"}
-                  </span>
-                </span>
-              ) : (
-                overlay.activeSafetyTier === "offline_emulator" &&
-                overlay.autoPauseCountdownSec !== null && (
-                  <span className="mr-1 inline-flex items-center gap-1 rounded border border-sky-400/30 bg-sky-400/10 px-1.5 py-0.5 font-mono text-[10px] tabular-nums text-sky-200">
-                    <span>
-                      ⏱ {Math.floor(overlay.autoPauseCountdownSec / 60)}:
-                      {String(overlay.autoPauseCountdownSec % 60).padStart(2, "0")}
-                    </span>
-                  </span>
-                )
-              )}
-              {isTurnBased && (
-                <button
-                  onClick={() => setCapsuleCollapsed(true)}
-                  className="rounded p-1 hover:bg-white/10"
-                  title={t("overlay.capsuleCollapse")}
-                >
-                  <ChevronUp className="h-3 w-3 text-zinc-300" />
-                </button>
-              )}
-              {currentCard && (
-                <button
-                  onClick={() => actionRef.current.onReplayVoice()}
-                  className="rounded p-1 text-zinc-300 transition hover:bg-white/10"
-                  title={`重播当前语音${replayLabel ? ` (${replayLabel})` : ""}`}
-                >
-                  <RotateCcw className="h-3 w-3" />
-                </button>
-              )}
-              {currentCard && (
-                <button
-                  onClick={() => {
-                    if (voiceLoopActive) {
-                      stopAllSpeech();
-                      setVoiceLoopActive(false);
-                      saveVoiceLoopActive(false);
-                      setVoicePhase("");
-                    } else {
-                      setVoiceLoopActive(true);
-                      saveVoiceLoopActive(true);
-                    }
-                  }}
-                  className={`rounded p-1 transition ${
-                    voiceLoopActive
-                      ? "bg-emerald-500/25 text-emerald-300"
-                      : "text-zinc-300 hover:bg-white/10"
-                  }`}
-                  title="语音磨耳朵模式 (Voice Loop)"
-                >
-                  <Headphones className="h-3 w-3" />
-                </button>
-              )}
-              {currentCard && (
-                <button
-                  onClick={() => setPeekSource((v) => !v)}
-                  className="rounded p-1 hover:bg-white/10"
-                  title={`${t("overlay.peekPage", { page: currentCard.pageNumber })} (${peekLabel})`}
-                >
-                  <BookOpen className="h-3 w-3 text-zinc-300" />
-                </button>
-              )}
-              <button
-                onClick={() => void toggleLock()}
-                className="rounded p-1 hover:bg-white/10"
-                title={`${overlay.clickThrough ? t("overlay.locked") : t("overlay.unlocked")} (${lockLabel})`}
-              >
-                {overlay.clickThrough ? (
-                  <Lock className="h-3 w-3 text-amber-400" />
+            <GripVertical className="h-3.5 w-3.5 shrink-0 text-zinc-400" />
+            <span className="ps-hud-text min-w-0 truncate text-[12px] font-medium text-[#F3F5F8]">
+              {activeDeckName}
+            </span>
+            <span
+              className="shrink-0 text-[11px] tabular-nums text-zinc-300"
+              title={t("overlay.coverage", { done: stats.reviewedToday, due: dueCards.length })}
+            >
+              {stats.reviewedToday}/{dueCards.length}
+            </span>
+            {voiceLoopActive && voiceSettings.voiceStyle === "shadowing" && shadowPhaseLabel ? (
+              <span className="inline-flex min-w-0 max-w-[220px] items-center gap-1 truncate rounded bg-sky-500/20 px-1.5 py-0.5 text-[11px] tabular-nums text-sky-200">
+                {voicePhase?.icon === "mic" ? (
+                  <Mic size={13} strokeWidth={1.75} className="shrink-0" />
+                ) : voicePhase?.icon === "volume" ? (
+                  <Volume2 size={13} strokeWidth={1.75} className="shrink-0" />
+                ) : voicePhase?.icon === "hourglass" ? (
+                  <Hourglass size={13} strokeWidth={1.75} className="shrink-0" />
+                ) : voicePhase?.icon === "check" ? (
+                  <Check size={13} strokeWidth={1.75} className="shrink-0" />
                 ) : (
-                  <Unlock className="h-3 w-3 text-sky-400" />
+                  <Headphones size={13} strokeWidth={1.75} className="shrink-0" />
                 )}
-              </button>
-            </div>
+                <span className="truncate">{shadowPhaseLabel}</span>
+                <span className="shrink-0 border-l border-sky-300/25 pl-1 text-[10px] text-sky-200/80">
+                  {t("overlayExtra.shadowManualCue")}
+                </span>
+              </span>
+            ) : (
+              voiceLoopActive &&
+              voicePhase && (
+                <span className="inline-flex min-w-0 max-w-[120px] items-center gap-1 truncate rounded bg-emerald-500/20 px-1.5 py-0.5 text-[11px] tabular-nums text-emerald-200">
+                  {voicePhase.icon === "headphones" && (
+                    <Headphones size={14} strokeWidth={1.75} className="shrink-0" />
+                  )}
+                  {voicePhase.icon === "mic" && (
+                    <Mic size={14} strokeWidth={1.75} className="shrink-0" />
+                  )}
+                  {voicePhase.icon === "volume" && (
+                    <Volume2 size={14} strokeWidth={1.75} className="shrink-0" />
+                  )}
+                  {voicePhase.icon === "hourglass" && (
+                    <Hourglass size={14} strokeWidth={1.75} className="shrink-0" />
+                  )}
+                  {voicePhase.icon === "check" && (
+                    <Check size={14} strokeWidth={1.75} className="shrink-0" />
+                  )}
+                  <span className="truncate">{voicePhase.text}</span>
+                </span>
+              )
+            )}
           </div>
 
-          {/* Row 2: Stats + Quick Card Type Filter + Hide Options Toggle */}
-          <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
-            <div className="flex items-center gap-1.5">
-              {!isSubtitleTicker && (
-                <span className="shrink-0 rounded bg-white/5 px-1.5 py-0.5 text-[10px] text-emerald-300">
-                  {t("overlay.combo", { count: combo })}
+          <div className="flex shrink-0 items-center gap-1">
+            {overlay.gamepadStudyMode ? (
+              <span className="inline-flex items-center gap-1 rounded border border-[#d99b3c]/40 bg-[#d99b3c]/15 px-1.5 py-0.5 text-[11px] font-medium tabular-nums text-[#f3d19c]">
+                <Gamepad2 className="h-3 w-3 shrink-0" strokeWidth={1.5} />
+                <span>
+                  {overlay.autoPauseRemainingCards > 0
+                    ? t("overlayExtra.timedQuizRemaining", {
+                        count: overlay.autoPauseRemainingCards,
+                      })
+                    : t("overlayExtra.studyModeBadge")}
                 </span>
-              )}
-              <span className="shrink-0 text-[10px] text-zinc-400">
-                {t("overlay.coverage", { done: stats.reviewedToday, due: dueCards.length })}
               </span>
-            </div>
+            ) : (
+              overlay.activeSafetyTier === "offline_emulator" &&
+              overlay.autoPauseCountdownSec !== null && (
+                <span className="inline-flex items-center gap-1 rounded border border-sky-400/30 bg-sky-400/10 px-1.5 py-0.5 font-mono text-[11px] tabular-nums text-sky-200">
+                  <Timer size={14} strokeWidth={1.75} className="shrink-0" />
+                  <span>
+                    {Math.floor(overlay.autoPauseCountdownSec / 60)}:
+                    {String(overlay.autoPauseCountdownSec % 60).padStart(2, "0")}
+                  </span>
+                </span>
+              )
+            )}
+            {effectivelyUnlocked && (
+              <span className="inline-flex shrink-0 items-center rounded bg-[#E5A93C] px-2 py-0.5 text-[11px] font-medium text-[#111318]">
+                {t("overlay.unlockedPill")}
+              </span>
+            )}
+            {isTurnBased && (
+              <button
+                onClick={() => setCapsuleCollapsed(true)}
+                className="rounded p-1 hover:bg-white/10"
+                title={t("overlay.capsuleCollapse")}
+              >
+                <ChevronUp className="h-3.5 w-3.5 text-zinc-300" />
+              </button>
+            )}
+            <button
+              onClick={() => void toggleLock()}
+              className="rounded p-1 hover:bg-white/10"
+              title={`${overlay.clickThrough ? t("overlay.locked") : t("overlay.unlocked")} (${lockLabel})`}
+            >
+              {overlay.clickThrough ? (
+                <Lock className="h-3.5 w-3.5 text-[var(--ps-warning)]" />
+              ) : (
+                <Unlock className="h-3.5 w-3.5 text-[#E5A93C]" />
+              )}
+            </button>
+            {effectivelyUnlocked && (
+              <button
+                type="button"
+                onClick={() => setMoreMenuOpen((v) => !v)}
+                aria-expanded={moreMenuOpen}
+                aria-label={t("overlay.more")}
+                title={t("overlay.more")}
+                className={`rounded p-1 transition ${
+                  moreMenuOpen
+                    ? "bg-white/15 text-[#F3F5F8]"
+                    : "text-zinc-300 hover:bg-white/10"
+                }`}
+              >
+                <MoreHorizontal className="h-3.5 w-3.5" />
+              </button>
+            )}
+          </div>
+        </div>
 
+        {sessionGoalToast && sessionGoal > 0 && (
+          <div className="mb-1.5 flex shrink-0 items-center">
+            <span className="inline-flex items-center gap-1 rounded-full border border-[#D98A2B]/35 bg-[#D98A2B]/15 px-2 py-0.5 text-[11px] font-medium tabular-nums text-[#f3d19c]">
+              <Check className="h-3 w-3 shrink-0" strokeWidth={2} />
+              <span>
+                {t("overlay.sessionGoalReached", { done: sessionGoal, goal: sessionGoal })}
+              </span>
+            </span>
+          </div>
+        )}
+
+        {/* Compact Popover Menu for Secondary Toggle Pills (Unlocked Only) */}
+        {effectivelyUnlocked && moreMenuOpen && (
+          <div className="mb-2 shrink-0 space-y-2 rounded-lg border border-white/15 bg-black/45 p-2 text-[11px]">
             <div className="flex flex-wrap items-center gap-1">
-              <div className="flex rounded-md border border-white/10 bg-black/30 p-0.5 text-[9px]">
+              <div className="flex rounded-md border border-white/10 bg-black/30 p-0.5 text-[11px]">
                 {(
                   [
                     ["all", t("overlay.filterAll")],
@@ -1655,7 +2141,7 @@ export function OverlayApp() {
                     }}
                     className={`whitespace-nowrap rounded px-1.5 py-0.5 transition ${
                       cardFilter === filter
-                        ? "bg-indigo-500/40 text-white"
+                        ? "bg-[var(--ps-hud-accent)]/30 text-white"
                         : "text-zinc-400 hover:text-zinc-200"
                     }`}
                   >
@@ -1675,30 +2161,20 @@ export function OverlayApp() {
                   setOverlayStudyMode(next);
                   void saveOverlayStudyMode(next);
                 }}
-                title={
-                  isZhUi
-                    ? "点击切换：静态卡库 / 混合穿插 / AI 实时"
-                    : "Switch: Static / Mixed / Live AI"
-                }
-                className={`whitespace-nowrap rounded border px-1.5 py-0.5 text-[9px] font-medium transition ${
+                title={t("overlay.studyModeTitle")}
+                className={`whitespace-nowrap rounded border px-1.5 py-0.5 text-[11px] font-medium transition ${
                   overlayStudyMode === "dynamic"
                     ? "border-emerald-400/50 bg-emerald-500/20 text-emerald-200"
                     : overlayStudyMode === "mixed"
                       ? "border-amber-400/50 bg-amber-500/20 text-amber-200"
-                      : "border-white/10 bg-black/30 text-zinc-400 hover:text-zinc-200"
+                      : "border-white/10 bg-black/30 text-zinc-300 hover:text-white"
                 }`}
               >
                 {overlayStudyMode === "dynamic"
-                  ? isZhUi
-                    ? "AI实时"
-                    : "Live AI"
+                  ? t("overlay.studyModeDynamic")
                   : overlayStudyMode === "mixed"
-                    ? isZhUi
-                      ? "混合"
-                      : "Mixed"
-                    : isZhUi
-                      ? "静态"
-                      : "Static"}
+                    ? t("overlay.studyModeMixed")
+                    : t("overlay.studyModeStatic")}
               </button>
 
               {overlayStudyMode !== "dynamic" && (
@@ -1712,31 +2188,21 @@ export function OverlayApp() {
                     setOrderMode(next);
                     void saveOverlayOrderMode(next);
                   }}
-                  title={isZhUi ? "点击切换出题顺序：智能 / 顺序(按页码) / 乱序" : "Switch order: Smart / Sequential / Shuffle"}
-                  className="whitespace-nowrap rounded border border-white/10 bg-black/30 px-1.5 py-0.5 text-[9px] text-zinc-300 transition hover:border-indigo-400/50 hover:text-white"
+                  title={t("overlay.orderTitle")}
+                  className="whitespace-nowrap rounded border border-white/10 bg-black/30 px-1.5 py-0.5 text-[11px] text-zinc-300 transition hover:border-[var(--ps-hud-accent)]/50 hover:text-white"
                 >
                   {orderMode === "sequential"
-                    ? isZhUi
-                      ? "顺序"
-                      : "Seq"
+                    ? t("overlay.orderSeq")
                     : orderMode === "random"
-                      ? isZhUi
-                        ? "乱序"
-                        : "Shuf"
-                      : isZhUi
-                        ? "智能"
-                        : "Smart"}
+                      ? t("overlay.orderShuf")
+                      : t("overlay.orderSmart")}
                 </button>
               )}
 
               {isBilingualMode && isForceHideSupport && (
                 <span
-                  className="whitespace-nowrap rounded border border-amber-400/40 bg-amber-500/15 px-1.5 py-0.5 text-[9px] font-medium text-amber-200"
-                  title={
-                    isZhUi
-                      ? "已在「设置 → 学习语言模式」中开启考场沉浸（全程隐藏辅助译文）"
-                      : "Immersion mode active in Settings (support language hidden)"
-                  }
+                  className="whitespace-nowrap rounded border border-amber-400/40 bg-amber-500/15 px-1.5 py-0.5 text-[11px] font-medium text-amber-200"
+                  title={t("overlayExtra.immersionTooltip")}
                 >
                   {immersionBadgeLabel}
                 </span>
@@ -1756,16 +2222,16 @@ export function OverlayApp() {
                     setLangPrefs(nextPrefs);
                     void saveStudyLanguagePrefs(nextPrefs).then(setLangPrefs);
                   }}
-                  className={`whitespace-nowrap rounded border px-1.5 py-0.5 text-[9px] transition ${
+                  className={`whitespace-nowrap rounded border px-1.5 py-0.5 text-[11px] transition ${
                     isHideSupportFirst
-                      ? "border-indigo-400/50 bg-indigo-500/25 text-indigo-100"
-                      : "border-white/10 bg-black/30 text-zinc-400 hover:text-zinc-200"
+                      ? "border-[var(--ps-hud-accent)]/50 bg-[var(--ps-hud-accent)]/20 text-[#F3F5F8]"
+                      : "border-white/10 bg-black/30 text-zinc-300 hover:text-white"
                   }`}
-                  title={
-                    isZhUi
-                      ? `${hideSupportBtnLabel}：先仅显示${getStudyLangMeta(langPrefs.targetLang).shortZh}，点击或按确认后再显示${getStudyLangMeta(langPrefs.supportLang).shortZh}`
-                      : `${hideSupportBtnLabel}: show ${getStudyLangMeta(langPrefs.targetLang).nameEn} first, then reveal ${getStudyLangMeta(langPrefs.supportLang).nameEn} on click/confirm`
-                  }
+                  title={t("overlayExtra.hideSupportTooltip", {
+                    label: hideSupportBtnLabel,
+                    target: t(`overlayExtra.langShort.${langPrefs.targetLang}`),
+                    support: t(`overlayExtra.langShort.${langPrefs.supportLang}`),
+                  })}
                 >
                   {hideSupportBtnLabel}
                 </button>
@@ -1783,60 +2249,159 @@ export function OverlayApp() {
                     return next;
                   });
                 }}
-                className={`whitespace-nowrap rounded border px-1.5 py-0.5 text-[9px] transition ${
+                className={`whitespace-nowrap rounded border px-1.5 py-0.5 text-[11px] transition ${
                   hideMcqOptions
-                    ? "border-indigo-400/50 bg-indigo-500/25 text-indigo-100"
-                    : "border-white/10 bg-black/30 text-zinc-400 hover:text-zinc-200"
+                    ? "border-[var(--ps-hud-accent)]/50 bg-[var(--ps-hud-accent)]/20 text-[#F3F5F8]"
+                    : "border-white/10 bg-black/30 text-zinc-300 hover:text-white"
                 }`}
                 title={t("overlay.hideOptionsTitle")}
               >
                 {t("overlay.hideOptionsLabel")}
               </button>
             </div>
-          </div>
-        </div>
 
-        {/* Opacity Slider when Unlocked in Desktop Companion Mode */}
-        {!overlay.clickThrough && currentProfile.archetype === "desktop_card" && (
-          <div className="mb-2 flex items-center gap-2 text-[10px] text-zinc-400">
-            <span>{t("overlay.opacity")}</span>
-            <input
-              type="range"
-              min={0.35}
-              max={1}
-              step={0.05}
-              value={overlay.opacity}
-              onChange={(e) => {
-                const val = Number(e.target.value);
-                setOverlay((prev) => ({ ...prev, opacity: val }));
-                void setOverlayProfile(overlay.activeProfileId, val);
-              }}
-              className="h-1 flex-1 accent-indigo-400"
-            />
-            <span>{Math.round(overlay.opacity * 100)}%</span>
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-white/10 pt-1.5">
+              <div className="flex items-center gap-1.5 tabular-nums">
+                <span className="shrink-0 rounded bg-white/5 px-1.5 py-0.5 text-[11px] text-emerald-300">
+                  {t("overlay.combo", { count: combo })}
+                </span>
+                <span className="shrink-0 text-[11px] text-zinc-300">
+                  {t("overlay.coverage", { done: stats.reviewedToday, due: dueCards.length })}
+                </span>
+                {smartTriggerStatus?.enabled && (
+                  <span
+                    className={`shrink-0 rounded border px-1.5 py-0.5 text-[10px] ${
+                      smartTriggerHushed || smartTriggerStatus.hushedByApm
+                        ? "border-amber-400/40 bg-amber-500/15 text-amber-200"
+                        : "border-white/10 bg-white/5 text-zinc-300"
+                    }`}
+                  >
+                    {smartTriggerHushed || smartTriggerStatus.hushedByApm
+                      ? t("overlayExtra.smartTriggerHushed")
+                      : t("overlayExtra.smartTriggerActive", { apm: smartTriggerStatus.apm })}
+                  </span>
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1.5">
+                <div
+                  className="flex rounded-md border border-white/10 bg-black/30 p-0.5 text-[11px]"
+                  title={t("overlayExtra.voiceStyleToggleTitle")}
+                >
+                  {(
+                    [
+                      ["quiz", t("overlayExtra.voiceStyleQuiz")],
+                      ["shadowing", t("overlayExtra.voiceStyleShadowing")],
+                    ] as [VoiceStudyStyle, string][]
+                  ).map(([style, label]) => (
+                    <button
+                      key={style}
+                      onClick={() => {
+                        const nextSettings: VoiceSettings = {
+                          ...voiceSettings,
+                          voiceStyle: style,
+                        };
+                        setVoiceSettings(nextSettings);
+                        saveVoiceSettings(nextSettings);
+                        stopAllSpeech();
+                        setVoicePhase(null);
+                        setShadowPhaseLabel(null);
+                      }}
+                      className={`whitespace-nowrap rounded px-1.5 py-0.5 transition focus-visible:outline-none ${
+                        voiceSettings.voiceStyle === style
+                          ? style === "shadowing"
+                            ? "bg-sky-500/30 text-sky-100"
+                            : "bg-emerald-500/30 text-emerald-100"
+                          : "text-zinc-400 hover:text-zinc-200"
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+
+                {currentCard && (
+                  <div className="flex items-center gap-1">
+                    <button
+                      onClick={() => actionRef.current.onReplayVoice()}
+                      className="rounded p-1 text-zinc-300 transition hover:bg-white/10"
+                      title={`${t("overlay.replayVoice")}${replayLabel ? ` (${replayLabel})` : ""}`}
+                    >
+                      <RotateCcw className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      onClick={() => {
+                        if (voiceLoopActive) {
+                          stopAllSpeech();
+                          setVoiceLoopActive(false);
+                          saveVoiceLoopActive(false);
+                          setVoicePhase(null);
+                          setShadowPhaseLabel(null);
+                        } else {
+                          setVoiceLoopActive(true);
+                          saveVoiceLoopActive(true);
+                        }
+                      }}
+                      className={`rounded p-1 transition ${
+                        voiceLoopActive
+                          ? voiceSettings.voiceStyle === "shadowing"
+                            ? "bg-sky-500/25 text-sky-300"
+                            : "bg-emerald-500/25 text-emerald-300"
+                          : "text-zinc-300 hover:bg-white/10"
+                      }`}
+                      title={t("overlay.voiceLoop")}
+                    >
+                      <Headphones size={14} strokeWidth={1.75} />
+                    </button>
+                    <button
+                      onClick={() => setPeekSource((v) => !v)}
+                      className="rounded p-1 hover:bg-white/10"
+                      title={`${t("overlay.peekPage", { page: currentCard.pageNumber })} (${peekLabel})`}
+                    >
+                      <BookOpen className="h-3.5 w-3.5 text-zinc-300" />
+                    </button>
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {/* Opacity Slider when Unlocked in Desktop Companion Mode */}
+            {!overlay.clickThrough && currentProfile.archetype === "desktop_card" && (
+              <div className="flex items-center gap-2 border-t border-white/10 pt-1.5 text-[11px] tabular-nums text-zinc-300">
+                <span>{t("overlay.opacity")}</span>
+                <input
+                  type="range"
+                  min={0.35}
+                  max={1}
+                  step={0.05}
+                  value={overlay.opacity}
+                  onChange={(e) => {
+                    const val = Number(e.target.value);
+                    setOverlay((prev) => ({ ...prev, opacity: val }));
+                    void setOverlayProfile(overlay.activeProfileId, val);
+                  }}
+                  className="h-1 flex-1 accent-[#D98A2B]"
+                />
+                <span>{Math.round(overlay.opacity * 100)}%</span>
+              </div>
+            )}
           </div>
         )}
 
-        {/* Body: Empty State vs Active Card (Full height, no internal scrollbar) */}
-        <div className="min-w-0">
+        {/* Body: Empty State vs Active Card (Capped scrollable container) */}
+        <div className="min-w-0 flex-1 max-h-[380px] overflow-y-auto">
         {!currentCard ? (
           overlayStudyMode === "dynamic" ? (
             <div className="space-y-2 py-4 text-center">
-              <div className="text-xs font-medium text-indigo-300">
+              <div className="ps-hud-text text-[13px] font-medium text-[var(--ps-hud-accent)]">
                 {dynamicLoading
-                  ? isZhUi
-                    ? "AI 考官正在实时生成新情景题..."
-                    : "AI examiner is generating fresh scenarios..."
+                  ? t("overlayExtra.dynamicGenerating")
                   : dynamicError
-                    ? isZhUi
-                      ? "动态出题暂不可用"
-                      : "Dynamic quiz unavailable"
-                    : isZhUi
-                      ? "缓冲池已空，正在补货..."
-                      : "Buffer empty, replenishing..."}
+                    ? t("overlayExtra.dynamicUnavailable")
+                    : t("overlayExtra.dynamicReplenishing")}
               </div>
               {dynamicError && (
-                <div className="mx-auto max-w-xs text-[10px] text-rose-300/90">
+                <div className="mx-auto max-w-xs text-[11px] text-rose-300/90">
                   {dynamicError}
                 </div>
               )}
@@ -1855,25 +2420,27 @@ export function OverlayApp() {
                       void refreshQueue();
                     });
                   }}
-                  className="rounded border border-indigo-400/40 bg-indigo-500/20 px-2.5 py-1 text-[10px] text-indigo-200 hover:bg-indigo-500/30"
+                  className="rounded border border-[var(--ps-hud-accent)]/40 bg-[var(--ps-hud-accent)]/20 px-2.5 py-1 text-[11px] text-[#F3F5F8] hover:bg-[var(--ps-hud-accent)]/30"
                 >
-                  {isZhUi ? "重试出题" : "Retry"}
+                  {t("overlayExtra.dynamicRetry")}
                 </button>
                 <button
                   onClick={() => {
                     setOverlayStudyMode("static");
                     void saveOverlayStudyMode("static");
                   }}
-                  className="rounded border border-white/15 bg-white/8 px-2.5 py-1 text-[10px] text-zinc-200 hover:bg-white/15"
+                  className="rounded border border-white/15 bg-white/8 px-2.5 py-1 text-[11px] text-zinc-200 hover:bg-white/15"
                 >
-                  {isZhUi ? "切回静态卡库" : "Switch to Static"}
+                  {t("overlayExtra.dynamicSwitchStatic")}
                 </button>
               </div>
             </div>
           ) : (
             <div className="py-5 text-center">
-              <div className="text-xs font-medium text-emerald-300">{t("overlay.allCaughtUp")}</div>
-              <div className="mt-1 text-[10px] text-zinc-400">{t("overlay.allCaughtUpHint")}</div>
+              <div className="ps-hud-text text-[13px] font-medium text-emerald-300">
+                {t("overlay.allCaughtUp")}
+              </div>
+              <div className="mt-1 text-[11px] text-zinc-400">{t("overlay.allCaughtUpHint")}</div>
             </div>
           )
         ) : (
@@ -1884,15 +2451,15 @@ export function OverlayApp() {
               if (!meta) return null;
               const dims = meta.unit ? parseDimensionStats(meta.unit.dimensionStatsJson) : null;
               return (
-                <div className="mb-1 flex items-center justify-between gap-1 text-[9.5px]">
+                <div className="mb-1 flex items-center justify-between gap-1 text-[11px]">
                   <span className="shrink-0 rounded border border-emerald-400/30 bg-emerald-500/12 px-1.5 py-0.5 font-medium text-emerald-200/90">
-                    {getProbeAngleLabel(meta.buffer.probeAngle, isZhUi)}
+                    {t(`overlayExtra.probeAngles.${meta.buffer.probeAngle}`)}
                   </span>
                   <div className="flex shrink-0 items-center gap-1.5">
                     {dims && (
                       <span
                         className="font-mono tracking-wider"
-                        title={isZhUi ? "三维掌握进度（情景/辨析/挖空）" : "3-angle mastery progress"}
+                        title={t("overlayExtra.threeAngleMasteryTitle")}
                       >
                         {ALL_PROBE_ANGLES.map((a) => {
                           const st = dims[a];
@@ -1902,7 +2469,11 @@ export function OverlayApp() {
                             <span
                               key={a}
                               className={
-                                ok ? "text-emerald-400" : bad ? "text-amber-400" : "text-zinc-500"
+                                ok
+                                  ? "text-[var(--ps-positive)]"
+                                  : bad
+                                    ? "text-[var(--ps-warning)]"
+                                    : "text-zinc-500"
                               }
                             >
                               {ok ? "●" : bad ? "▲" : "○"}
@@ -1933,15 +2504,11 @@ export function OverlayApp() {
                           });
                           setSavedDynamicId(currentCard.id);
                         }}
-                        className="rounded border border-white/15 bg-white/8 px-1.5 py-0.5 text-[9px] text-zinc-200 hover:bg-white/15"
+                        className="rounded border border-white/15 bg-white/8 px-1.5 py-0.5 text-[11px] text-zinc-200 hover:bg-white/15"
                       >
                         {savedDynamicId === currentCard.id
-                          ? isZhUi
-                            ? "已存"
-                            : "Saved"
-                          : isZhUi
-                            ? "+存静态卡"
-                            : "+Save"}
+                          ? t("overlayExtra.savedStaticCard")
+                          : t("overlayExtra.saveStaticCard")}
                       </button>
                     )}
                   </div>
@@ -1970,10 +2537,10 @@ export function OverlayApp() {
                 (nextConfirmAction === "reveal_support" ||
                   nextConfirmAction === "reveal_option_support");
               const qSizeClass = isFocusReading
-                ? "text-[13.5px] leading-relaxed"
+                ? "text-[14px] leading-relaxed"
                 : isNarrowSidebar || isSubtitleTicker
-                  ? "text-[11.5px] leading-snug"
-                  : "text-xs leading-relaxed";
+                  ? "text-[13px] leading-snug"
+                  : "text-[13.5px] leading-relaxed";
               return (
                 <div className={isSubtitleTicker ? "space-y-1" : "space-y-1.5"}>
                   <div
@@ -1983,7 +2550,7 @@ export function OverlayApp() {
                       }
                     }}
                     title={canClickStemToRevealSupport ? revealSupportActionLabel : undefined}
-                    className={`whitespace-pre-line text-zinc-100 ${qSizeClass} ${
+                    className={`ps-hud-text whitespace-pre-line text-[#F3F5F8] ${qSizeClass} ${
                       canClickStemToRevealSupport
                         ? "cursor-pointer rounded transition hover:bg-white/5"
                         : ""
@@ -2001,14 +2568,12 @@ export function OverlayApp() {
                           ? revealOptionSupportNow
                           : revealSupportNow
                       }
-                      className="inline-flex items-center gap-1.5 rounded-md border border-indigo-400/30 bg-indigo-500/15 px-2 py-0.5 text-[10px] font-medium text-indigo-200 transition hover:bg-indigo-500/25"
+                      className="inline-flex items-center gap-1.5 rounded-md border border-[var(--ps-hud-accent)]/35 bg-[var(--ps-hud-accent)]/15 px-2 py-0.5 text-[11px] font-medium text-[#F3F5F8] transition hover:bg-[var(--ps-hud-accent)]/25"
                     >
-                      <Eye className="h-2.5 w-2.5" />
+                      <Eye className="h-3 w-3" />
                       <span>
                         {nextConfirmAction === "reveal_option_support"
-                          ? isZh
-                            ? "显示选项中文"
-                            : "Show Option Translation"
+                          ? t("overlayExtra.showOptionSupport")
                           : revealSupportActionLabel}
                       </span>
                       <Keycap label={confirmKeyLabel} highlight />
@@ -2016,8 +2581,8 @@ export function OverlayApp() {
                   )}
                   {currentCard.cardType === "cloze" && !revealed && !shouldHideSupport && supportLine && (
                     <div
-                      className={`whitespace-pre-line text-zinc-300/90 ${
-                        isFocusReading ? "text-xs leading-relaxed" : "text-[11px] leading-snug"
+                      className={`ps-hud-text whitespace-pre-line text-zinc-200/90 ${
+                        isFocusReading ? "text-[13.5px] leading-relaxed" : "text-[13px] leading-snug"
                       }`}
                     >
                       <RichText text={supportLine} revealCloze={false} />
@@ -2036,7 +2601,7 @@ export function OverlayApp() {
                       <button
                         key={level}
                         onClick={() => setConfidence(level)}
-                        className={`rounded border px-1.5 py-0.5 text-[9px] font-medium transition ${
+                        className={`rounded border px-1.5 py-0.5 text-[11px] font-medium transition ${
                           confidence === level
                             ? level === "guess"
                               ? "border-amber-400/60 bg-amber-500/25 text-amber-100"
@@ -2058,7 +2623,7 @@ export function OverlayApp() {
                       <>
                         <button
                           onClick={revealSupportNow}
-                          className="flex flex-1 items-center justify-center gap-2 rounded-lg border border-indigo-400/30 bg-indigo-500/15 py-1.5 text-[11px] font-medium text-indigo-200 hover:bg-indigo-500/25"
+                          className="flex flex-1 items-center justify-center gap-2 rounded-lg border border-[var(--ps-hud-accent)]/35 bg-[var(--ps-hud-accent)]/15 py-1.5 text-[11px] font-medium text-[#F3F5F8] hover:bg-[var(--ps-hud-accent)]/25"
                         >
                           <Eye className="h-3 w-3" />
                           <span>{revealSupportActionLabel}</span>
@@ -2066,16 +2631,16 @@ export function OverlayApp() {
                         </button>
                         <button
                           onClick={revealOptionsNow}
-                          className="shrink-0 rounded-lg border border-white/10 bg-white/5 px-2.5 py-1.5 text-[10px] text-zinc-300 transition hover:bg-white/10 hover:text-white"
+                          className="shrink-0 rounded-lg border border-white/10 bg-white/5 px-2.5 py-1.5 text-[11px] text-zinc-300 transition hover:bg-white/10 hover:text-white"
                         >
-                          {isZhUi ? "直接看选项" : "Skip to Opts"}
+                          {t("overlayExtra.skipToOpts")}
                         </button>
                       </>
                     ) : (
                       <>
                         <button
                           onClick={revealOptionsNow}
-                          className="flex flex-1 items-center justify-center gap-2 rounded-lg border border-indigo-400/30 bg-indigo-500/15 py-1.5 text-[11px] font-medium text-indigo-200 hover:bg-indigo-500/25"
+                          className="flex flex-1 items-center justify-center gap-2 rounded-lg border border-[var(--ps-hud-accent)]/35 bg-[var(--ps-hud-accent)]/15 py-1.5 text-[11px] font-medium text-[#F3F5F8] hover:bg-[var(--ps-hud-accent)]/25"
                         >
                           <Eye className="h-3 w-3" />
                           <span>{t("overlay.revealOptions")}</span>
@@ -2084,7 +2649,7 @@ export function OverlayApp() {
                         {isHideSupportFirst && supportAvail.stemHasSupport && !supportRevealed && (
                           <button
                             onClick={revealSupportNow}
-                            className="shrink-0 rounded-lg border border-white/10 bg-white/5 px-2.5 py-1.5 text-[10px] text-zinc-300 transition hover:bg-white/10 hover:text-white"
+                            className="shrink-0 rounded-lg border border-white/10 bg-white/5 px-2.5 py-1.5 text-[11px] text-zinc-300 transition hover:bg-white/10 hover:text-white"
                           >
                             {revealSupportActionLabel}
                           </button>
@@ -2108,7 +2673,7 @@ export function OverlayApp() {
                       const isCorrect = origIdx === currentCard.correctOptionIndex;
                       const isFocused = !revealed && focusedIndex === dispIdx;
                       let tone = isFocused
-                        ? "border-indigo-400/70 bg-indigo-500/20 text-white ring-1 ring-indigo-400/40"
+                        ? "border-[var(--ps-hud-accent)]/70 bg-[var(--ps-hud-accent)]/20 text-white ring-1 ring-[var(--ps-hud-accent)]/40"
                         : "border-white/10 bg-white/5 text-zinc-200 hover:bg-white/10";
                       if (revealed) {
                         if (isCorrect) {
@@ -2117,10 +2682,9 @@ export function OverlayApp() {
                           tone = "border-rose-400/50 bg-rose-500/20 text-rose-100";
                         }
                       }
-                      const badgeLabel =
-                        hasDirectChoiceKeys && choiceLabels[dispIdx]
-                          ? choiceLabels[dispIdx]
-                          : String.fromCharCode(65 + dispIdx);
+                      const boundChoiceLabel = choiceLabels[dispIdx]?.trim() || "";
+                      const isChoiceUnbound = !boundChoiceLabel;
+                      const badgeLabel = boundChoiceLabel || String(dispIdx + 1);
                       return (
                         <button
                           key={`${currentCard.id}-${origIdx}`}
@@ -2128,18 +2692,20 @@ export function OverlayApp() {
                             if (!revealed) setFocusedIndex(dispIdx);
                           }}
                           onClick={() => handleChooseOption(dispIdx)}
-                          className={`flex items-start gap-1.5 rounded-lg border text-left transition ${
+                          className={`ps-hud-text flex items-start gap-1.5 rounded-lg border text-left transition ${
                             isFocusReading
-                              ? "px-3 py-2 text-xs"
-                              : isSubtitleTicker
-                                ? "px-2 py-1 text-[10.5px]"
-                                : isNarrowSidebar
-                                  ? "px-2 py-1 text-[10.5px]"
-                                  : "px-2.5 py-1.5 text-[11px]"
+                              ? "px-3 py-2 text-[14px]"
+                              : isSubtitleTicker || isNarrowSidebar
+                                ? "px-2 py-1.5 text-[13px]"
+                                : "px-2.5 py-1.5 text-[13px]"
                           } ${tone}`}
                         >
                           <span className="mt-0.5 shrink-0">
-                            <Keycap label={badgeLabel} highlight={!revealed && isFocused} />
+                            <Keycap
+                              label={badgeLabel}
+                              highlight={!revealed && isFocused}
+                              dimmed={isChoiceUnbound}
+                            />
                           </span>
                           <span className="min-w-0 flex-1 break-words leading-snug">
                             <RichText
@@ -2175,7 +2741,7 @@ export function OverlayApp() {
                   revealedAtRef.current = Date.now();
                   setFocusedIndex(2);
                 }}
-                className="mt-2.5 flex w-full items-center justify-center gap-2 rounded-lg border border-indigo-400/30 bg-indigo-500/15 py-1.5 text-[11px] font-medium text-indigo-200 hover:bg-indigo-500/25"
+                className="mt-2.5 flex w-full items-center justify-center gap-2 rounded-lg border border-[var(--ps-hud-accent)]/35 bg-[var(--ps-hud-accent)]/15 py-1.5 text-[11px] font-medium text-[#F3F5F8] hover:bg-[var(--ps-hud-accent)]/25"
               >
                 <Eye className="h-3 w-3" />
                 <span>
@@ -2191,7 +2757,7 @@ export function OverlayApp() {
             {revealed && (
               <div className="mt-2.5 space-y-2 border-t border-white/10 pt-2">
                 {pendingGoodTimer && (
-                  <div className="flex flex-wrap items-center justify-between gap-1.5 rounded-md bg-emerald-500/15 px-2 py-1 text-[10px] text-emerald-200">
+                  <div className="flex flex-wrap items-center justify-between gap-1.5 rounded-md bg-emerald-500/15 px-2 py-1 text-[11px] text-emerald-200">
                     <span>
                       {mcqGradeOverride === Rating.Hard
                         ? t("overlay.selectedHard")
@@ -2212,7 +2778,10 @@ export function OverlayApp() {
                             : "bg-black/30 hover:bg-black/50"
                         }`}
                       >
-                        {hasDirectChoiceKeys && choiceLabels[1] && <Keycap label={choiceLabels[1]} />}
+                        <Keycap
+                          label={choiceLabels[1]?.trim() || "2"}
+                          dimmed={!choiceLabels[1]?.trim()}
+                        />
                         <span>{t("overlay.overrideHard")}</span>
                       </button>
                       <button
@@ -2227,7 +2796,10 @@ export function OverlayApp() {
                             : "bg-black/30 hover:bg-black/50"
                         }`}
                       >
-                        {hasDirectChoiceKeys && choiceLabels[3] && <Keycap label={choiceLabels[3]} />}
+                        <Keycap
+                          label={choiceLabels[3]?.trim() || "4"}
+                          dimmed={!choiceLabels[3]?.trim()}
+                        />
                         <span>{t("overlay.overrideEasy")}</span>
                       </button>
                     </div>
@@ -2237,10 +2809,10 @@ export function OverlayApp() {
                 {currentCard.cardType === "mcq" &&
                   selectedOption !== null &&
                   selectedOption !== currentCard.correctOptionIndex && (
-                    <div className="flex items-center justify-between gap-2 rounded-md bg-rose-500/15 px-2 py-1 text-[10px] text-rose-200">
+                    <div className="flex items-center justify-between gap-2 rounded-md bg-rose-500/15 px-2 py-1 text-[11px] text-rose-200">
                       <span>{t("overlay.wrongAutoAgain")}</span>
                       {highConfidenceMiss && (
-                        <span className="rounded bg-rose-500/30 px-1.5 py-0.5 text-[9px] text-rose-100">
+                        <span className="rounded bg-rose-500/30 px-1.5 py-0.5 text-[11px] text-rose-100">
                           {t("overlay.highConfidenceMiss")}
                         </span>
                       )}
@@ -2254,7 +2826,7 @@ export function OverlayApp() {
                     langPrefs.targetLang,
                     langPrefs.supportLang,
                   ) ? (
-                    <div className="whitespace-pre-line text-[11px] leading-relaxed text-zinc-300">
+                    <div className="ps-hud-text whitespace-pre-line text-[13px] leading-relaxed text-zinc-200">
                       <RichText
                         text={stripSupportLanguageText(
                           currentCard.explanation,
@@ -2265,30 +2837,28 @@ export function OverlayApp() {
                       />
                     </div>
                   ) : (
-                    <div className="text-[10px] text-zinc-500">
-                      {isZhUi
-                        ? `已开启考场沉浸（全程隐藏${getStudyLangMeta(langPrefs.supportLang).shortZh}译文与解析）`
-                        : `Immersion mode active (${getStudyLangMeta(langPrefs.supportLang).nameEn} hidden)`}
+                    <div className="text-[11px] text-zinc-400">
+                      {t("overlayExtra.immersionHiddenNote", {
+                        lang: t(`overlayExtra.langShort.${langPrefs.supportLang}`),
+                      })}
                     </div>
                   )
                 ) : currentCard.cardType === "cloze" && currentCard.explanation ? (
                   <div className="rounded-lg border border-emerald-400/30 bg-emerald-500/10 px-2.5 py-2">
-                    <div className="mb-1 text-[10px] font-medium text-emerald-300">
+                    <div className="mb-1 text-[11px] font-medium text-emerald-300">
                       {isBilingualMode
-                        ? isZhUi
-                          ? `${getStudyLangMeta(langPrefs.supportLang).shortZh}挖空答案 / 解析`
-                          : `${getStudyLangMeta(langPrefs.supportLang).nameEn} Answer / Explanation`
-                        : isZhUi
-                          ? "答案解析"
-                          : "Explanation"}
+                        ? t("overlayExtra.bilingualClozeExplanation", {
+                            lang: t(`overlayExtra.langShort.${langPrefs.supportLang}`),
+                          })
+                        : t("overlayExtra.explanationHeading")}
                     </div>
-                    <div className="whitespace-pre-line text-[11px] leading-relaxed text-emerald-50">
+                    <div className="ps-hud-text whitespace-pre-line text-[13px] leading-relaxed text-emerald-50">
                       <RichText text={currentCard.explanation} revealCloze />
                     </div>
                   </div>
                 ) : (
                   currentCard.explanation && (
-                    <div className="whitespace-pre-line text-[11px] leading-relaxed text-zinc-300">
+                    <div className="ps-hud-text whitespace-pre-line text-[13px] leading-relaxed text-zinc-200">
                       <RichText text={currentCard.explanation} revealCloze />
                     </div>
                   )
@@ -2323,15 +2893,17 @@ export function OverlayApp() {
                           key={grade}
                           onMouseEnter={() => setFocusedIndex(gIdx)}
                           onClick={() => setFocusedIndex(gIdx)}
-                          className={`flex flex-col items-center gap-0.5 rounded border px-2 py-1 text-[10px] transition ${
+                          className={`flex flex-col items-center gap-0.5 rounded border px-2 py-1 text-[11px] transition ${
                             focusedIndex === gIdx
-                              ? "border-indigo-400/70 bg-indigo-500/25 text-white ring-1 ring-indigo-400/40"
-                              : "border-white/10 bg-white/5 text-zinc-200 hover:bg-indigo-500/20"
+                              ? "border-[var(--ps-hud-accent)]/70 bg-[var(--ps-hud-accent)]/25 text-white ring-1 ring-[var(--ps-hud-accent)]/40"
+                              : "border-white/10 bg-white/5 text-zinc-200 hover:bg-[var(--ps-hud-accent)]/15"
                           }`}
                         >
-                          {hasDirectChoiceKeys && keyLabel && (
-                            <Keycap label={keyLabel} highlight={focusedIndex === gIdx} />
-                          )}
+                          <Keycap
+                            label={keyLabel?.trim() || String(gIdx + 1)}
+                            highlight={focusedIndex === gIdx}
+                            dimmed={!keyLabel?.trim()}
+                          />
                           <span>{label}</span>
                         </button>
                       ))}
@@ -2351,7 +2923,7 @@ export function OverlayApp() {
                             false,
                           );
                         }}
-                        className="flex flex-1 items-center justify-center gap-2 rounded bg-indigo-500/80 py-1 text-[11px] font-medium text-white hover:bg-indigo-500"
+                        className="flex flex-1 items-center justify-center gap-2 rounded border border-[var(--ps-hud-accent)]/60 bg-[var(--ps-hud-accent)]/25 py-1 text-[11px] font-medium text-white hover:bg-[var(--ps-hud-accent)]/35"
                       >
                         <span>{t("overlay.nextCard")}</span>
                         <Keycap label={confirmKeyLabel} highlight />
@@ -2359,7 +2931,7 @@ export function OverlayApp() {
                       <button
                         onClick={() => setPeekSource((v) => !v)}
                         title={t("overlay.peekSource")}
-                        className="flex items-center gap-1 rounded border border-white/10 bg-white/5 px-2 py-1 text-[10px] text-amber-300 hover:bg-white/10"
+                        className="flex items-center gap-1 rounded border border-white/10 bg-white/5 px-2 py-1 text-[11px] tabular-nums text-amber-300 hover:bg-white/10"
                       >
                         <Eye className="h-3 w-3" />
                         <span>P.{currentCard.pageNumber}</span>
@@ -2371,7 +2943,7 @@ export function OverlayApp() {
                           )
                         }
                         title={t("overlay.markReview")}
-                        className={`flex items-center gap-1 rounded border px-1.5 py-1 text-[10px] ${
+                        className={`flex items-center gap-1 rounded border px-1.5 py-1 text-[11px] ${
                           currentCard.flaggedForReview
                             ? "border-rose-400/50 bg-rose-500/20 text-rose-300"
                             : "border-white/10 bg-white/5 text-zinc-300 hover:bg-white/10"
@@ -2385,7 +2957,7 @@ export function OverlayApp() {
                   <div className="flex items-center justify-between gap-1.5">
                     <button
                       onClick={handleAdvanceAfterMiss}
-                      className="flex flex-1 items-center justify-center gap-2 rounded bg-indigo-500/80 py-1 text-[11px] font-medium text-white hover:bg-indigo-500"
+                      className="flex flex-1 items-center justify-center gap-2 rounded border border-[var(--ps-hud-accent)]/60 bg-[var(--ps-hud-accent)]/25 py-1 text-[11px] font-medium text-white hover:bg-[var(--ps-hud-accent)]/35"
                     >
                       <span>{t("overlay.nextCard")}</span>
                       <Keycap label={confirmKeyLabel} highlight />
@@ -2393,7 +2965,7 @@ export function OverlayApp() {
                     <button
                       onClick={() => setPeekSource((v) => !v)}
                       title={t("overlay.peekSource")}
-                      className="flex items-center gap-1 rounded border border-white/10 bg-white/5 px-2 py-1 text-[10px] text-amber-300 hover:bg-white/10"
+                      className="flex items-center gap-1 rounded border border-white/10 bg-white/5 px-2 py-1 text-[11px] tabular-nums text-amber-300 hover:bg-white/10"
                     >
                       <Eye className="h-3 w-3" />
                       <span>P.{currentCard.pageNumber}</span>
@@ -2405,7 +2977,7 @@ export function OverlayApp() {
                         )
                       }
                       title={t("overlay.markReview")}
-                      className={`flex items-center gap-1 rounded border px-1.5 py-1 text-[10px] ${
+                      className={`flex items-center gap-1 rounded border px-1.5 py-1 text-[11px] ${
                         currentCard.flaggedForReview
                           ? "border-rose-400/50 bg-rose-500/20 text-rose-300"
                           : "border-white/10 bg-white/5 text-zinc-300 hover:bg-white/10"
@@ -2420,7 +2992,7 @@ export function OverlayApp() {
 
             {/* Non-Focus Source Page Peek Preview */}
             {peekSource && (
-              <div className="mt-2 space-y-1.5 rounded-lg border border-amber-400/25 bg-black/60 p-2 text-[10px] text-amber-200/90">
+              <div className="mt-2 space-y-1.5 rounded-lg border border-amber-400/25 bg-black/60 p-2 text-[11px] text-amber-200/90">
                 <div>
                   {currentCard.sourceTitle} ·{" "}
                   {t("common.sourcePage", { page: currentCard.pageNumber })}
@@ -2445,7 +3017,7 @@ export function OverlayApp() {
         </div>
 
         {/* Compact Bottom Hotkey Legend (Reflects Exact Active Bindings) */}
-        <div className="mt-2 flex shrink-0 flex-wrap items-center justify-between gap-x-2 gap-y-1 border-t border-white/10 pt-1.5 text-[10px] text-zinc-400">
+        <div className="mt-2 flex shrink-0 flex-wrap items-center justify-between gap-x-2 gap-y-1 border-t border-white/10 pt-1.5 text-[11px] text-zinc-400">
           <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1">
             {overlay.gamepadEnabled && overlay.gamepadStudyMode ? (() => {
               const gb = overlay.gamepadBindings ?? DEFAULT_GAMEPAD_BINDINGS;
@@ -2456,36 +3028,34 @@ export function OverlayApp() {
                 .map((tok) => formatGamepadToken(gamepadType, tok))
                 .filter(Boolean);
               const navLabel = gb.stickNavEnabled
-                ? isZh
-                  ? "摇杆/十字键 切项"
-                  : "Stick/D-Pad Nav"
+                ? t("overlayExtra.stickDpadNav")
                 : gb.prevOption || gb.nextOption
-                  ? `${formatGamepadToken(gamepadType, gb.prevOption)}/${formatGamepadToken(gamepadType, gb.nextOption)} ${isZh ? "切项" : "Nav"}`
+                  ? t("overlayExtra.gamepadNavSuffix", {
+                      keys: `${formatGamepadToken(gamepadType, gb.prevOption)}/${formatGamepadToken(gamepadType, gb.nextOption)}`,
+                    })
                   : "";
               return (
                 <span className="inline-flex flex-wrap items-center gap-1 text-amber-200/95">
                   <Gamepad2 className="h-3 w-3 shrink-0" strokeWidth={1.5} />
                   {confirmText && (
                     <Keycap
-                      label={isZh ? `${confirmText} 确认/翻面` : `${confirmText} Confirm`}
+                      label={t("overlayExtra.gamepadConfirmLabel", { key: confirmText })}
                       highlight
                     />
                   )}
                   {directChoices.length > 0 && (
                     <Keycap
-                      label={
-                        isZh
-                          ? `${directChoices.join("/")} 选项`
-                          : `${directChoices.join("/")} Opt`
-                      }
+                      label={t("overlayExtra.gamepadOptLabel", {
+                        keys: directChoices.join("/"),
+                      })}
                     />
                   )}
                   {navLabel && <Keycap label={navLabel} />}
                   {peekText && (
-                    <Keycap label={isZh ? `${peekText} 速览` : `${peekText} Peek`} />
+                    <Keycap label={t("overlayExtra.gamepadPeekLabel", { key: peekText })} />
                   )}
                   {chordText && (
-                    <Keycap label={isZh ? `${chordText} 退出` : `${chordText} Exit`} />
+                    <Keycap label={t("overlayExtra.gamepadExitLabel", { key: chordText })} />
                   )}
                 </span>
               );
@@ -2496,37 +3066,52 @@ export function OverlayApp() {
                   overlay.dpadRealtimeEnabled && (
                     <span className="inline-flex items-center gap-1 text-emerald-300/90">
                       <Gamepad2 className="h-3 w-3 shrink-0" strokeWidth={1.5} />
-                      <Keycap label="↑↓切项" />
-                      <Keycap label="→确认" highlight />
-                      <Keycap label="←重播" />
+                      <Keycap label={t("overlayExtra.dpadNav")} />
+                      <Keycap label={t("overlayExtra.dpadConfirm")} highlight />
+                      <Keycap label={t("overlayExtra.dpadReplay")} />
                     </span>
                   )}
                 {cycleLegend && (
                   <span className="inline-flex items-center gap-1">
-                    <span className="text-[10px] text-zinc-400">{isZh ? "切项" : "Nav"}</span>
+                    <span className="text-[11px] text-zinc-400">{t("overlayExtra.legendNav")}</span>
                     <Keycap label={cycleLegend} />
                   </span>
                 )}
                 {flipLabel && (
                   <span className="inline-flex items-center gap-1">
-                    <span className="text-[10px] text-zinc-400">{isZh ? "确认" : "OK"}</span>
+                    <span className="text-[11px] text-zinc-400">{t("overlayExtra.legendOk")}</span>
                     <Keycap label={flipLabel} highlight />
                   </span>
                 )}
                 {replayLabel && (
                   <span className="inline-flex items-center gap-1">
-                    <span className="text-[10px] text-zinc-400">{isZh ? "重播" : "Replay"}</span>
+                    <span className="text-[11px] text-zinc-400">{t("overlayExtra.legendReplay")}</span>
                     <Keycap label={replayLabel} />
                   </span>
                 )}
               </>
             )}
+            {lastReview && (
+              <button
+                type="button"
+                onClick={() => void actionRef.current.onUndoReview()}
+                title={t("overlay.undoTooltip")}
+                className="inline-flex items-center gap-1 rounded border border-amber-400/35 bg-amber-500/15 px-1.5 py-0.5 text-[11px] font-medium text-amber-200 transition hover:bg-amber-500/25"
+              >
+                <RotateCcw className="h-3 w-3 shrink-0" />
+                <span>
+                  {undoLabel
+                    ? t("overlay.undoHint", { hotkey: undoLabel })
+                    : t("overlay.undoLabel")}
+                </span>
+              </button>
+            )}
             {overlay.clickThrough && !overlay.tempUnlocked && !isNarrowSidebar && (
-              <span className="text-[10px] text-zinc-500">{t("overlay.altUnlockHint")}</span>
+              <span className="text-[11px] text-[#C9D1DC]">{t("overlay.altUnlockHint")}</span>
             )}
             {overlay.uipiBlocked && (
-              <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[9.5px] text-amber-300">
-                {isZh ? "管理员游戏：热键受限" : "Admin Game: UIPI"}
+              <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[11px] text-amber-300">
+                {t("overlayExtra.uipiAdminGame")}
               </span>
             )}
           </div>

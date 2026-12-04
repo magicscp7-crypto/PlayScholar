@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   BookOpen,
@@ -15,9 +15,11 @@ import {
   RotateCcw,
   Settings,
   SlidersHorizontal,
+  Snowflake,
   Sparkles,
   Sun,
   Unlock,
+  X,
 } from "lucide-react";
 import { RichText } from "../shared/components/RichText";
 import { ManualBridgeModal } from "./components/ManualBridgeModal";
@@ -41,22 +43,26 @@ import {
   getOverlayState,
   loadOverlayDeckIds,
   loadOverlayOrderMode,
+  loadOverlaySessionGoal,
   loadOverlayStudyMode,
   loadOverlayThemeId,
   resetOverlayPosition,
   saveOverlayDeckIds,
   saveOverlayOrderMode,
+  saveOverlaySessionGoal,
   saveOverlayStudyMode,
   saveOverlayThemeId,
   setOverlayClickThrough,
   setOverlayProfile,
   setOverlayVisible,
   subscribeOverlayOrderModeChanged,
+  subscribeOverlaySessionGoalChanged,
   subscribeOverlayState,
   subscribeOverlayStudyModeChanged,
   subscribeOverlayThemeChanged,
   type OverlayStudyMode,
   type OverlayThemeId,
+  type SessionGoalValue,
   type StudyOrderMode,
 } from "../shared/ipc/overlay";
 import { setUiLanguage } from "../shared/i18n";
@@ -64,11 +70,19 @@ import { OnboardingModal, shouldShowOnboarding } from "./components/OnboardingMo
 import { OverlayConfigModal } from "./components/OverlayConfigModal";
 import { StudyAnalyticsPanel } from "./components/StudyAnalyticsPanel";
 import { listGameProfiles, subscribeProfilesChanged } from "../shared/ipc/profiles";
+import { subscribeGameSessionReport, type GameSessionReport } from "../shared/ipc/feedback";
 import {
   loadDynamicQuizSettings,
   saveDynamicQuizSettings,
   subscribeDynamicSettingsChanged,
 } from "../shared/ipc/dynamic";
+import {
+  loadThemeSettings,
+  resolveEffectiveTheme,
+  saveThemeSettings,
+  subscribeThemeChanged,
+  type ThemeSettings,
+} from "../shared/preferences/theme";
 import {
   cardRecordToFsrs,
   computeExamDaysRemaining,
@@ -79,37 +93,36 @@ import {
   type StudyProgressSummary,
   type TodayStats,
 } from "../shared/types";
-import { AuditPage } from "./pages/AuditPage";
-import { DecksPage } from "./pages/DecksPage";
-import { DynamicQuizPage } from "./pages/DynamicQuizPage";
-import { MockExamPage } from "./pages/MockExamPage";
-import { PostMatchPage } from "./pages/PostMatchPage";
-import { ProfilesPage } from "./pages/ProfilesPage";
-import { SettingsPage } from "./pages/SettingsPage";
+
+const AuditPage = lazy(() =>
+  import("./pages/AuditPage").then((m) => ({ default: m.AuditPage })),
+);
+const DecksPage = lazy(() =>
+  import("./pages/DecksPage").then((m) => ({ default: m.DecksPage })),
+);
+const DynamicQuizPage = lazy(() =>
+  import("./pages/DynamicQuizPage").then((m) => ({ default: m.DynamicQuizPage })),
+);
+const MockExamPage = lazy(() =>
+  import("./pages/MockExamPage").then((m) => ({ default: m.MockExamPage })),
+);
+const PostMatchPage = lazy(() =>
+  import("./pages/PostMatchPage").then((m) => ({ default: m.PostMatchPage })),
+);
+const ProfilesPage = lazy(() =>
+  import("./pages/ProfilesPage").then((m) => ({ default: m.ProfilesPage })),
+);
+const SettingsPage = lazy(() =>
+  import("./pages/SettingsPage").then((m) => ({ default: m.SettingsPage })),
+);
 
 type NavTab = "dashboard" | "decks" | "audit" | "dynamicQuiz" | "mockExam" | "postMatch" | "profiles" | "settings";
-type ThemeMode = "dark" | "light";
-
-const THEME_STORAGE_KEY = "playscholar_theme_v1";
-
-function loadInitialTheme(): ThemeMode {
-  try {
-    const saved = localStorage.getItem(THEME_STORAGE_KEY);
-    if (saved === "light" || saved === "dark") return saved;
-    if (typeof window !== "undefined" && window.matchMedia?.("(prefers-color-scheme: light)").matches) {
-      return "light";
-    }
-  } catch {
-    // Ignore storage access errors
-  }
-  return "dark";
-}
 
 export function App() {
   const { t, i18n } = useTranslation();
-  const isZh = i18n.language === "zh-CN";
 
-  const [theme, setTheme] = useState<ThemeMode>(loadInitialTheme);
+  const [themeSettings, setThemeSettings] = useState<ThemeSettings>(loadThemeSettings);
+  const effectiveMode = resolveEffectiveTheme(themeSettings).resolvedMode;
   const [showOnboarding, setShowOnboarding] = useState<boolean>(shouldShowOnboarding);
   const [activeTab, setActiveTab] = useState<NavTab>("dashboard");
   const [decks, setDecks] = useState<DeckRecord[]>([]);
@@ -119,6 +132,8 @@ export function App() {
   const [overlayOrderMode, setOverlayOrderMode] = useState<StudyOrderMode>(loadOverlayOrderMode);
   const [overlayStudyMode, setOverlayStudyMode] = useState<OverlayStudyMode>(loadOverlayStudyMode);
   const [overlayTheme, setOverlayTheme] = useState<OverlayThemeId>(loadOverlayThemeId);
+  const [overlaySessionGoal, setOverlaySessionGoal] =
+    useState<SessionGoalValue>(loadOverlaySessionGoal);
   const [mixedRatio, setMixedRatio] = useState<number>(
     () => loadDynamicQuizSettings().mixedStaticPerDynamic,
   );
@@ -129,6 +144,7 @@ export function App() {
   const [flaggedCards, setFlaggedCards] = useState<CardRecord[]>([]);
   const [confirmResetAll, setConfirmResetAll] = useState(false);
   const [resetNotice, setResetNotice] = useState<string | null>(null);
+  const [sessionReport, setSessionReport] = useState<GameSessionReport | null>(null);
   const [hoveredDayIdx, setHoveredDayIdx] = useState<number | null>(null);
 
   const [stats, setStats] = useState<TodayStats>({
@@ -152,6 +168,7 @@ export function App() {
     totalReviews: 0,
     accuracyPct: 0,
     streakDays: 0,
+    streakFreezes: 0,
     dailyHistory: [],
   });
 
@@ -182,143 +199,200 @@ export function App() {
     activeProcessNames: [],
   });
 
-  useEffect(() => {
-    document.documentElement.dataset.theme = theme;
-    document.documentElement.classList.toggle("dark", theme === "dark");
-    try {
-      localStorage.setItem(THEME_STORAGE_KEY, theme);
-    } catch {
-      // Ignore
-    }
-  }, [theme]);
-
   const refreshProfiles = useCallback(async () => {
-    const list = await listGameProfiles();
-    setProfiles(list);
+    try {
+      const list = await listGameProfiles();
+      setProfiles(list);
+    } catch (err) {
+      console.error("[App] refreshProfiles failed:", err);
+    }
   }, []);
 
   const refreshData = useCallback(async () => {
-    const [d, all, due, flagged, s, p] = await Promise.all([
-      listDecks(),
-      listCards(),
-      listCards({ onlyDue: true }),
-      listCards({ onlyFlagged: true }),
-      getTodayStats(),
-      getStudyProgress(),
-    ]);
-    setDecks(d);
-    setAllCards(all);
-    setDueCards(sortDueCardsByExamPriority(due, d));
-    setFlaggedCards(flagged);
-    setStats(s);
-    setProgress(p);
-    if (d.length > 0 && !d.some((item) => item.id === selectedDeckId)) {
-      setSelectedDeckId(d[0].id);
-    } else if (d.length === 0 && selectedDeckId !== "") {
-      setSelectedDeckId("");
-    }
-    if (overlayDeckIds.length > 0) {
-      const validIds = overlayDeckIds.filter((id) => d.some((item) => item.id === id));
-      if (validIds.length !== overlayDeckIds.length) {
-        setOverlayDeckIds(validIds);
-        void saveOverlayDeckIds(validIds);
+    try {
+      const [d, all, due, flagged, s, p] = await Promise.all([
+        listDecks(),
+        listCards(),
+        listCards({ onlyDue: true }),
+        listCards({ onlyFlagged: true }),
+        getTodayStats(),
+        getStudyProgress(),
+      ]);
+      setDecks(d);
+      setAllCards(all);
+      setDueCards(sortDueCardsByExamPriority(due, d));
+      setFlaggedCards(flagged);
+      setStats(s);
+      setProgress(p);
+      if (d.length > 0 && !d.some((item) => item.id === selectedDeckId)) {
+        setSelectedDeckId(d[0].id);
+      } else if (d.length === 0 && selectedDeckId !== "") {
+        setSelectedDeckId("");
       }
+      if (overlayDeckIds.length > 0) {
+        const validIds = overlayDeckIds.filter((id) => d.some((item) => item.id === id));
+        if (validIds.length !== overlayDeckIds.length) {
+          setOverlayDeckIds(validIds);
+          void saveOverlayDeckIds(validIds).catch((err) => {
+            console.error("[App] saveOverlayDeckIds failed:", err);
+          });
+        }
+      }
+    } catch (err) {
+      console.error("[App] refreshData failed:", err);
     }
   }, [selectedDeckId, overlayDeckIds]);
 
+  const refreshDataRef = useRef(refreshData);
+  refreshDataRef.current = refreshData;
+  const refreshProfilesRef = useRef(refreshProfiles);
+  refreshProfilesRef.current = refreshProfiles;
+
   useEffect(() => {
-    void refreshData();
-    void refreshProfiles();
-    void getOverlayState().then(setOverlay);
-
     let cancelled = false;
-    let unlistenOverlay: (() => void) | undefined;
-    let unlistenData: (() => void) | undefined;
-    let unlistenProfiles: (() => void) | undefined;
-    let unlistenTheme: (() => void) | undefined;
-    let unlistenOrder: (() => void) | undefined;
-    let unlistenStudyMode: (() => void) | undefined;
-    let unlistenDynSettings: (() => void) | undefined;
+    const unlisteners: Array<() => void> = [];
 
-    void subscribeOverlayState(setOverlay).then((fn) => {
-      if (cancelled) fn();
-      else unlistenOverlay = fn;
-    });
-    void subscribeDataChanged(() => {
-      void refreshData();
-    }).then((fn) => {
-      if (cancelled) fn();
-      else unlistenData = fn;
-    });
-    void subscribeProfilesChanged(() => {
-      void refreshProfiles();
-    }).then((fn) => {
-      if (cancelled) fn();
-      else unlistenProfiles = fn;
-    });
-    void subscribeOverlayThemeChanged(setOverlayTheme).then((fn) => {
-      if (cancelled) fn();
-      else unlistenTheme = fn;
-    });
-    void subscribeOverlayOrderModeChanged(setOverlayOrderMode).then((fn) => {
-      if (cancelled) fn();
-      else unlistenOrder = fn;
-    });
-    void subscribeOverlayStudyModeChanged(setOverlayStudyMode).then((fn) => {
-      if (cancelled) fn();
-      else unlistenStudyMode = fn;
-    });
-    void subscribeDynamicSettingsChanged((s) => {
-      if (!cancelled) setMixedRatio(s.mixedStaticPerDynamic);
-    }).then((fn) => {
-      if (cancelled) fn();
-      else unlistenDynSettings = fn;
-    });
+    const register = (promise: Promise<() => void>, label: string) => {
+      void promise
+        .then((unlisten) => {
+          if (cancelled) {
+            unlisten();
+          } else {
+            unlisteners.push(unlisten);
+          }
+        })
+        .catch((err) => {
+          console.error(`[App] Failed to subscribe (${label}):`, err);
+        });
+    };
+
+    void refreshDataRef.current();
+    void refreshProfilesRef.current();
+    void (async () => {
+      try {
+        const next = await getOverlayState();
+        if (!cancelled) setOverlay(next);
+      } catch (err) {
+        console.error("[App] getOverlayState failed:", err);
+      }
+    })();
+
+    register(
+      subscribeOverlayState((next) => {
+        if (!cancelled) setOverlay(next);
+      }),
+      "overlay-state",
+    );
+    register(
+      subscribeDataChanged(() => {
+        if (!cancelled) void refreshDataRef.current();
+      }),
+      "data-changed",
+    );
+    register(
+      subscribeProfilesChanged(() => {
+        if (!cancelled) void refreshProfilesRef.current();
+      }),
+      "profiles-changed",
+    );
+    register(
+      subscribeOverlayThemeChanged((next) => {
+        if (!cancelled) setOverlayTheme(next);
+      }),
+      "overlay-theme",
+    );
+    register(
+      subscribeOverlayOrderModeChanged((next) => {
+        if (!cancelled) setOverlayOrderMode(next);
+      }),
+      "overlay-order-mode",
+    );
+    register(
+      subscribeOverlayStudyModeChanged((next) => {
+        if (!cancelled) setOverlayStudyMode(next);
+      }),
+      "overlay-study-mode",
+    );
+    register(
+      subscribeOverlaySessionGoalChanged((next) => {
+        if (!cancelled) setOverlaySessionGoal(next);
+      }),
+      "overlay-session-goal",
+    );
+    register(
+      subscribeDynamicSettingsChanged((s) => {
+        if (!cancelled) setMixedRatio(s.mixedStaticPerDynamic);
+      }),
+      "dynamic-settings",
+    );
+    register(
+      subscribeThemeChanged((next) => {
+        if (!cancelled) setThemeSettings(next);
+      }),
+      "theme-changed",
+    );
+    register(
+      subscribeGameSessionReport((report) => {
+        if (!cancelled) setSessionReport(report);
+      }),
+      "game-session-report",
+    );
 
     return () => {
       cancelled = true;
-      unlistenOverlay?.();
-      unlistenData?.();
-      unlistenProfiles?.();
-      unlistenTheme?.();
-      unlistenOrder?.();
-      unlistenStudyMode?.();
-      unlistenDynSettings?.();
+      for (const unlisten of unlisteners) {
+        try {
+          unlisten();
+        } catch (err) {
+          console.error("[App] Failed to unlisten:", err);
+        }
+      }
     };
-  }, [refreshData, refreshProfiles]);
+  }, []);
 
   const toggleLanguage = () => {
-    void setUiLanguage(isZh ? "en-US" : "zh-CN");
+    void setUiLanguage(i18n.language === "zh-CN" ? "en-US" : "zh-CN");
   };
 
   const toggleTheme = () => {
-    setTheme((prev) => (prev === "dark" ? "light" : "dark"));
+    const nextMode = effectiveMode === "dark" ? "light" : "dark";
+    const next: ThemeSettings = { ...themeSettings, mode: nextMode };
+    setThemeSettings(next);
+    void saveThemeSettings(next);
   };
 
   const handleToggleOverlay = async () => {
-    const next = await setOverlayVisible(!overlay.visible);
-    setOverlay(next);
+    try {
+      const next = await setOverlayVisible(!overlay.visible);
+      setOverlay(next);
+    } catch (err) {
+      console.error("[App] handleToggleOverlay failed:", err);
+    }
   };
 
   const handleToggleLock = async () => {
-    const next = await setOverlayClickThrough(!overlay.clickThrough);
-    setOverlay(next);
+    try {
+      const next = await setOverlayClickThrough(!overlay.clickThrough);
+      setOverlay(next);
+    } catch (err) {
+      console.error("[App] handleToggleLock failed:", err);
+    }
   };
 
   const handleSelectProfile = async (profileId: string, opacity: number) => {
-    const next = await setOverlayProfile(profileId, opacity);
-    setOverlay(next);
+    try {
+      const next = await setOverlayProfile(profileId, opacity);
+      setOverlay(next);
+    } catch (err) {
+      console.error("[App] handleSelectProfile failed:", err);
+    }
   };
 
   const handleResetAllProgress = async () => {
     const affected = await resetStudyProgress();
     setConfirmResetAll(false);
     await refreshData();
-    setResetNotice(
-      isZh
-        ? `已清除全部学习进度（重置 ${affected} 张卡片的 FSRS 记录）`
-        : `Cleared study progress across ${affected} cards`,
-    );
+    setResetNotice(t("mainApp.resetNotice", { count: affected }));
     window.setTimeout(() => setResetNotice(null), 4000);
   };
 
@@ -371,8 +445,8 @@ export function App() {
     { id: "dashboard", icon: LayoutDashboard, label: t("nav.dashboard") },
     { id: "decks", icon: BookOpen, label: t("nav.decks"), count: stats.totalCards },
     { id: "audit", icon: Grid2x2Check, label: t("nav.audit") },
-    { id: "dynamicQuiz", icon: Sparkles, label: isZh ? "动态考官" : "Live Quiz" },
-    { id: "mockExam", icon: ClipboardCheck, label: isZh ? "闭卷模考" : "Mock Exam" },
+    { id: "dynamicQuiz", icon: Sparkles, label: t("nav.dynamicQuiz") },
+    { id: "mockExam", icon: ClipboardCheck, label: t("nav.mockExam") },
     { id: "postMatch", icon: Flag, label: t("nav.postMatch"), count: stats.flaggedCount },
   ];
 
@@ -441,12 +515,12 @@ export function App() {
 
         <nav className="flex-1 overflow-y-auto px-3 py-4">
           <div className="mb-1.5 px-2.5 text-[11px]" style={{ color: "var(--ps-text-muted)" }}>
-            {isZh ? "学习与备考" : "Study"}
+            {t("mainApp.navStudyGroup")}
           </div>
           <div className="space-y-0.5">{studyNav.map(renderNavButton)}</div>
 
           <div className="mb-1.5 mt-6 px-2.5 text-[11px]" style={{ color: "var(--ps-text-muted)" }}>
-            {isZh ? "游戏与配置" : "System"}
+            {t("mainApp.navSystemGroup")}
           </div>
           <div className="space-y-0.5">{systemNav.map(renderNavButton)}</div>
         </nav>
@@ -464,11 +538,11 @@ export function App() {
               borderColor: "var(--ps-hairline)",
               backgroundColor: "var(--ps-card)",
             }}
-            title={isZh ? "打开悬浮窗学习配置（牌组、模式、顺序与排版）" : "Configure overlay decks, mode, order and layout"}
+            title={t("mainApp.overlayConfigTitle")}
           >
             <div className="min-w-0 flex-1">
               <div className="text-[12px] font-medium leading-tight" style={{ color: "var(--ps-text)" }}>
-                {isZh ? "悬浮窗配置" : "Overlay config"}
+                {t("mainApp.overlayConfigLabel")}
               </div>
               <div
                 className="mt-0.5 truncate text-[10.5px] leading-tight"
@@ -477,26 +551,16 @@ export function App() {
                 {(() => {
                   const deckLabel =
                     overlayDeckIds.length === 0
-                      ? isZh
-                        ? "全部牌组"
-                        : "All decks"
+                      ? t("mainApp.allDecks")
                       : overlayDeckIds.length === 1
                         ? decks.find((d) => d.id === overlayDeckIds[0])?.name ?? "1"
-                        : isZh
-                          ? `${overlayDeckIds.length} 个牌组`
-                          : `${overlayDeckIds.length} decks`;
+                        : t("mainApp.deckCount", { count: overlayDeckIds.length });
                   const modeLabel =
                     overlayStudyMode === "dynamic"
-                      ? isZh
-                        ? "AI 实时"
-                        : "Live AI"
+                      ? t("mainApp.modeDynamic")
                       : overlayStudyMode === "mixed"
-                        ? isZh
-                          ? "混合穿插"
-                          : "Mixed"
-                        : isZh
-                          ? "静态"
-                          : "Static";
+                        ? t("mainApp.modeMixed")
+                        : t("mainApp.modeStatic");
                   return `${deckLabel} / ${modeLabel}`;
                 })()}
               </div>
@@ -525,14 +589,14 @@ export function App() {
               onClick={() => void handleToggleLock()}
               className="ps-btn-secondary flex h-8 w-full items-center justify-center gap-1.5 rounded-md px-2.5 text-xs"
               style={{ color: overlay.clickThrough ? "var(--ps-text-secondary)" : "var(--ps-accent)" }}
-              title={overlay.clickThrough ? (isZh ? "当前穿透已锁，点击解锁拖拽" : "Unlock overlay") : isZh ? "当前已解锁，点击锁定穿透" : "Lock click-through"}
+              title={overlay.clickThrough ? t("mainApp.unlockOverlayHint") : t("mainApp.lockOverlayHint")}
             >
               {overlay.clickThrough ? (
                 <Lock className="h-3.5 w-3.5" strokeWidth={1.5} />
               ) : (
                 <Unlock className="h-3.5 w-3.5" strokeWidth={1.5} />
               )}
-              <span>{overlay.clickThrough ? (isZh ? "穿透已锁" : "Locked") : isZh ? "已解锁" : "Unlocked"}</span>
+              <span>{overlay.clickThrough ? t("mainApp.lockedShort") : t("mainApp.unlockedShort")}</span>
             </button>
           )}
 
@@ -541,17 +605,17 @@ export function App() {
               onClick={toggleTheme}
               className="ps-btn-secondary flex h-8 items-center justify-center gap-1.5 rounded-md px-2 text-xs"
               style={{ color: "var(--ps-text-secondary)" }}
-              title={theme === "dark" ? (isZh ? "切换纸墨浅色" : "Warm paper light") : isZh ? "切换深夜石墨" : "Studio dark"}
+              title={effectiveMode === "dark" ? t("mainApp.switchToLight") : t("mainApp.switchToDark")}
             >
-              {theme === "dark" ? (
+              {effectiveMode === "dark" ? (
                 <>
                   <Sun className="h-3.5 w-3.5 shrink-0" strokeWidth={1.5} />
-                  <span>{isZh ? "浅色" : "Light"}</span>
+                  <span>{t("theme.modeLight")}</span>
                 </>
               ) : (
                 <>
                   <Moon className="h-3.5 w-3.5 shrink-0" strokeWidth={1.5} />
-                  <span>{isZh ? "深色" : "Dark"}</span>
+                  <span>{t("theme.modeDark")}</span>
                 </>
               )}
             </button>
@@ -578,35 +642,39 @@ export function App() {
             <span className="text-sm font-medium">{currentTabTitle}</span>
             {activeTab === "dashboard" && (
               <span className="text-xs" style={{ color: "var(--ps-text-muted)" }}>
-                {isZh ? "本地 FSRS 记忆调度" : "Local FSRS scheduler"}
+                {t("mainApp.localFsrsTag")}
               </span>
             )}
           </div>
           <div className="flex items-center gap-2">
             {overlay.visible && (
               <button
-                onClick={() => void resetOverlayPosition().then(setOverlay)}
+                onClick={() =>
+                  void resetOverlayPosition()
+                    .then(setOverlay)
+                    .catch((err) => console.error("[App] resetOverlayPosition failed:", err))
+                }
                 className="ps-btn-secondary h-7 rounded-md px-2.5 text-[11px]"
-                title={isZh ? "若拔掉副屏导致悬浮窗丢失，点击立即重置回主屏" : "Reset overlay position onto primary monitor"}
+                title={t("mainApp.resetOverlayPosHint")}
               >
-                {isZh ? "重置悬浮窗位置" : "Reset Overlay Pos"}
+                {t("mainApp.resetOverlayPos")}
               </button>
             )}
           </div>
         </header>
 
         {(overlay.uipiBlocked || (overlay.hotkeyConflicts && overlay.hotkeyConflicts.length > 0)) && (
-          <div className="space-y-1 border-b border-amber-500/30 bg-amber-500/10 px-8 py-2 text-xs text-amber-200">
-            {overlay.uipiBlocked && (
-              <div>
-                {isZh
-                  ? "检测到当前前台游戏正以「管理员权限」运行，Windows UIPI 会拦截普通权限的热键与鼠标侧键；如需在该游戏内使用热键，请右键以管理员身份运行 PlayScholar。"
-                  : "Foreground game is running as Administrator (Windows UIPI blocks non-elevated hotkeys/mouse side buttons). Run PlayScholar as Administrator if needed."}
-              </div>
-            )}
+          <div
+            className="space-y-1 border-b px-8 py-2 text-xs text-[var(--ps-warning)]"
+            style={{
+              borderColor: "color-mix(in srgb, var(--ps-warning) 30%, transparent)",
+              backgroundColor: "var(--ps-warning-soft)",
+            }}
+          >
+            {overlay.uipiBlocked && <div>{t("mainApp.uipiWarning")}</div>}
             {overlay.hotkeyConflicts && overlay.hotkeyConflicts.length > 0 && (
               <div>
-                {isZh ? "部分全局快捷键被其他软件占用：" : "Global shortcut conflicts detected: "}
+                {t("mainApp.hotkeyConflictPrefix")}
                 <span className="font-mono">{overlay.hotkeyConflicts.join(", ")}</span>
               </div>
             )}
@@ -656,20 +724,37 @@ export function App() {
                   </div>
                   <div className="px-6" style={{ borderColor: "var(--ps-hairline)" }}>
                     <div className="text-xs" style={{ color: "var(--ps-text-muted)" }}>
-                      {isZh ? "连续复习" : "Streak"}
+                      {t("mainApp.streakLabel")}
                     </div>
                     <div className="mt-2 flex items-baseline gap-1.5">
                       <span className="text-[32px] font-medium leading-none tabular-nums">
                         {progress.streakDays}
                       </span>
                       <span className="text-xs" style={{ color: "var(--ps-text-muted)" }}>
-                        {isZh ? "天" : "days"}
+                        {t("mainApp.daysUnit")}
+                      </span>
+                      <span
+                        className="ml-1.5 inline-flex items-center gap-1 self-center rounded px-1.5 py-0.5 text-xs tabular-nums"
+                        style={{
+                          color:
+                            progress.streakFreezes > 0
+                              ? "var(--ps-accent)"
+                              : "var(--ps-text-muted)",
+                          backgroundColor: "var(--ps-raised)",
+                        }}
+                        title={t("dashboard.streakFreezeTooltip", {
+                          count: progress.streakFreezes,
+                          max: 2,
+                        })}
+                      >
+                        <Snowflake size={13} strokeWidth={1.75} className="shrink-0" />
+                        <span>{progress.streakFreezes}</span>
                       </span>
                     </div>
                   </div>
                   <div className="pl-6" style={{ borderColor: "var(--ps-hairline)" }}>
                     <div className="text-xs" style={{ color: "var(--ps-text-muted)" }}>
-                      {isZh ? "历史正确率" : "Accuracy"}
+                      {t("mainApp.accuracyLabel")}
                     </div>
                     <div className="mt-2 flex items-baseline gap-1">
                       <span className="text-[32px] font-medium leading-none tabular-nums">
@@ -688,11 +773,14 @@ export function App() {
                 <section className="space-y-6 pb-8" style={{ borderBottom: "1px solid var(--ps-hairline)" }}>
                   <div className="flex flex-wrap items-center justify-between gap-3">
                     <div>
-                      <h2 className="text-base font-medium">{isZh ? "学习进度" : "Study progress"}</h2>
+                      <h2 className="text-base font-medium">{t("mainApp.studyProgressTitle")}</h2>
                       <p className="mt-0.5 text-xs tabular-nums" style={{ color: "var(--ps-text-muted)" }}>
-                        {isZh
-                          ? `总掌握度 ${masteryPct}%，已精通 ${progress.masteredCards} / ${progress.totalCards} 张，累计复习 ${progress.totalReviews} 次`
-                          : `${masteryPct}% mastered (${progress.masteredCards}/${progress.totalCards}), ${progress.totalReviews} reviews`}
+                        {t("mainApp.studyProgressSummary", {
+                          pct: masteryPct,
+                          mastered: progress.masteredCards,
+                          total: progress.totalCards,
+                          reviews: progress.totalReviews,
+                        })}
                       </p>
                     </div>
 
@@ -704,25 +792,25 @@ export function App() {
                           style={{ color: "var(--ps-text-secondary)" }}
                         >
                           <RotateCcw className="h-3.5 w-3.5" strokeWidth={1.5} />
-                          <span>{isZh ? "清除学习进度" : "Reset progress"}</span>
+                          <span>{t("mainApp.resetProgress")}</span>
                         </button>
                       ) : (
                         <div className="flex items-center gap-2">
                           <span className="text-xs" style={{ color: "var(--ps-negative)" }}>
-                            {isZh ? "确认清空全部 FSRS 进度？" : "Reset all progress?"}
+                            {t("mainApp.confirmResetPrompt")}
                           </span>
                           <button
                             onClick={() => void handleResetAllProgress()}
                             className="h-7 rounded-md px-2.5 text-xs font-medium text-white"
                             style={{ backgroundColor: "var(--ps-negative)" }}
                           >
-                            {isZh ? "确认清除" : "Confirm"}
+                            {t("mainApp.confirmResetBtn")}
                           </button>
                           <button
                             onClick={() => setConfirmResetAll(false)}
                             className="ps-btn-secondary h-7 rounded-md px-2 text-xs"
                           >
-                            {isZh ? "取消" : "Cancel"}
+                            {t("mainApp.cancel")}
                           </button>
                         </div>
                       )}
@@ -775,12 +863,12 @@ export function App() {
                     <div className="col-span-7">
                       <div className="flex items-center justify-between text-xs">
                         <span style={{ color: "var(--ps-text-secondary)" }}>
-                          {isZh ? "近 14 天复习记录" : "14-day review history"}
+                          {t("mainApp.history14Days")}
                         </span>
                         <span className="font-mono text-[11px] tabular-nums" style={{ color: "var(--ps-text-muted)" }}>
                           {hoveredDayIdx !== null
-                            ? `${historyPoints[hoveredDayIdx].date}: ${historyPoints[hoveredDayIdx].count} ${isZh ? "次" : "reviews"}`
-                            : `peak ${maxDailyCount}`}
+                            ? `${historyPoints[hoveredDayIdx].date}: ${t("mainApp.reviewCountShort", { count: historyPoints[hoveredDayIdx].count })}`
+                            : t("mainApp.peakCount", { count: maxDailyCount })}
                         </span>
                       </div>
 
@@ -820,13 +908,13 @@ export function App() {
                       <div className="mt-1.5 flex justify-between font-mono text-[10px] tabular-nums" style={{ color: "var(--ps-text-muted)" }}>
                         <span>{historyPoints[0]?.date}</span>
                         <span>{historyPoints[6]?.date}</span>
-                        <span style={{ color: "var(--ps-text-secondary)" }}>{isZh ? "今天" : "Today"}</span>
+                        <span style={{ color: "var(--ps-text-secondary)" }}>{t("mainApp.today")}</span>
                       </div>
                     </div>
 
                     <div className="col-span-5">
                       <div className="text-xs" style={{ color: "var(--ps-text-secondary)" }}>
-                        {isZh ? "各牌组进度" : "Decks"}
+                        {t("mainApp.decksProgressTitle")}
                       </div>
                       <div className="mt-3 divide-y" style={{ borderColor: "var(--ps-hairline)" }}>
                         {decks.map((deck) => {
@@ -921,7 +1009,7 @@ export function App() {
                   <div className="flex items-center justify-between pb-2">
                     <h2 className="text-sm font-medium">{t("dashboard.fsrsDemoTitle")}</h2>
                     <span className="font-mono text-xs tabular-nums" style={{ color: "var(--ps-text-muted)" }}>
-                      {dueCards.length} {isZh ? "张到期" : "due"}
+                      {t("mainApp.dueQueueCount", { count: dueCards.length })}
                     </span>
                   </div>
 
@@ -950,18 +1038,14 @@ export function App() {
                               <div className="flex items-center gap-2" style={{ color: "var(--ps-text-muted)" }}>
                                 <span className="ps-kbd">
                                   {card.cardType === "mcq"
-                                    ? isZh
-                                      ? "选择题"
-                                      : "MCQ"
-                                    : isZh
-                                      ? "挖空卡"
-                                      : "Cloze"}
+                                    ? t("mainApp.cardTypeMcq")
+                                    : t("mainApp.cardTypeCloze")}
                                 </span>
                                 <span>{card.sourceTitle}</span>
                                 <span className="font-mono tabular-nums">P.{card.pageNumber}</span>
                                 {card.flaggedForReview && (
                                   <span style={{ color: "var(--ps-accent)" }}>
-                                    {isZh ? "已标复盘" : "Flagged"}
+                                    {t("mainApp.flaggedLabel")}
                                   </span>
                                 )}
                               </div>
@@ -969,9 +1053,17 @@ export function App() {
                                 className="font-mono text-[11px] tabular-nums"
                                 style={{ color: "var(--ps-text-muted)" }}
                               >
-                                {isZh
-                                  ? `${new Date(card.dueAt).getTime() <= Date.now() ? "已到期" : `${formatIntervalPreview(new Date(card.dueAt))}后`} · ${card.reps > 0 ? `已复习 ${card.reps} 次` : "新卡"}`
-                                  : `${new Date(card.dueAt).getTime() <= Date.now() ? "Due now" : `in ${formatIntervalPreview(new Date(card.dueAt))}`} · ${card.reps} reps`}
+                                {`${
+                                  new Date(card.dueAt).getTime() <= Date.now()
+                                    ? t("mainApp.cardDueNow")
+                                    : t("mainApp.cardDueIn", {
+                                        interval: formatIntervalPreview(new Date(card.dueAt)),
+                                      })
+                                } · ${
+                                  card.reps > 0
+                                    ? t("mainApp.cardReps", { count: card.reps })
+                                    : t("mainApp.cardNew")
+                                }`}
                               </span>
                             </div>
 
@@ -984,13 +1076,28 @@ export function App() {
                                 {card.options.map((opt, idx) => {
                                   const isCorrect = idx === card.correctOptionIndex;
                                   const isPicked = pickedIdx === idx;
-                                  const tone = !isRevealed
+                                  const toneClass = !isRevealed
                                     ? "ps-btn-secondary text-left"
                                     : isCorrect
-                                      ? "border border-emerald-500/50 bg-emerald-500/15 text-emerald-300 text-left"
+                                      ? "border text-left text-[var(--ps-positive)]"
                                       : isPicked
-                                        ? "border border-rose-500/50 bg-rose-500/15 text-rose-300 text-left"
-                                        : "border border-zinc-800/60 opacity-60 text-left";
+                                        ? "border text-left text-[var(--ps-negative)]"
+                                        : "border opacity-60 text-left";
+                                  const toneStyle = !isRevealed
+                                    ? undefined
+                                    : isCorrect
+                                      ? {
+                                          borderColor: "color-mix(in srgb, var(--ps-positive) 50%, transparent)",
+                                          backgroundColor: "var(--ps-positive-soft)",
+                                        }
+                                      : isPicked
+                                        ? {
+                                            borderColor: "color-mix(in srgb, var(--ps-negative) 50%, transparent)",
+                                            backgroundColor: "var(--ps-negative-soft)",
+                                          }
+                                        : {
+                                            borderColor: "var(--ps-hairline)",
+                                          };
                                   return (
                                     <button
                                       key={idx}
@@ -1000,7 +1107,8 @@ export function App() {
                                           setQuickMcqSelection((p) => ({ ...p, [card.id]: idx }));
                                         }
                                       }}
-                                      className={`rounded-lg px-3 py-2 text-xs transition ${tone}`}
+                                      className={`rounded-lg px-3 py-2 text-xs transition ${toneClass}`}
+                                      style={toneStyle}
                                     >
                                       <span className="mr-1.5 font-mono opacity-70">{idx + 1}.</span>
                                       <RichText text={opt} revealCloze />
@@ -1058,46 +1166,59 @@ export function App() {
                   )}
                 </section>
               </div>
-            ) : activeTab === "decks" ? (
-              <DecksPage
-                decks={decks}
-                cards={allCards}
-                selectedDeckId={selectedDeckId}
-                onSelectDeck={setSelectedDeckId}
-                onRefresh={refreshData}
-              />
-            ) : activeTab === "audit" ? (
-              <AuditPage
-                decks={decks}
-                selectedDeckId={selectedDeckId}
-                onRefreshDecks={refreshData}
-              />
-            ) : activeTab === "dynamicQuiz" ? (
-              <DynamicQuizPage
-                decks={decks}
-                selectedDeckId={selectedDeckId}
-                onRefreshAll={refreshData}
-              />
-            ) : activeTab === "mockExam" ? (
-              <MockExamPage
-                decks={decks}
-                selectedDeckId={selectedDeckId}
-                onRefreshAll={refreshData}
-              />
-            ) : activeTab === "postMatch" ? (
-              <PostMatchPage flaggedCards={flaggedCards} onRefresh={refreshData} />
-            ) : activeTab === "profiles" ? (
-              <ProfilesPage
-                profiles={profiles}
-                overlay={overlay}
-                onRefreshProfiles={refreshProfiles}
-                onOverlayStateChange={setOverlay}
-              />
             ) : (
-              <SettingsPage
-                scrollToSection={settingsScrollTarget}
-                onScrolledToSection={() => setSettingsScrollTarget(null)}
-              />
+              <Suspense
+                fallback={
+                  <div
+                    className="py-12 text-center text-xs"
+                    style={{ color: "var(--ps-text-muted)" }}
+                  >
+                    {t("mainApp.loadingPage")}
+                  </div>
+                }
+              >
+                {activeTab === "decks" ? (
+                  <DecksPage
+                    decks={decks}
+                    cards={allCards}
+                    selectedDeckId={selectedDeckId}
+                    onSelectDeck={setSelectedDeckId}
+                    onRefresh={refreshData}
+                  />
+                ) : activeTab === "audit" ? (
+                  <AuditPage
+                    decks={decks}
+                    selectedDeckId={selectedDeckId}
+                    onRefreshDecks={refreshData}
+                  />
+                ) : activeTab === "dynamicQuiz" ? (
+                  <DynamicQuizPage
+                    decks={decks}
+                    selectedDeckId={selectedDeckId}
+                    onRefreshAll={refreshData}
+                  />
+                ) : activeTab === "mockExam" ? (
+                  <MockExamPage
+                    decks={decks}
+                    selectedDeckId={selectedDeckId}
+                    onRefreshAll={refreshData}
+                  />
+                ) : activeTab === "postMatch" ? (
+                  <PostMatchPage flaggedCards={flaggedCards} onRefresh={refreshData} />
+                ) : activeTab === "profiles" ? (
+                  <ProfilesPage
+                    profiles={profiles}
+                    overlay={overlay}
+                    onRefreshProfiles={refreshProfiles}
+                    onOverlayStateChange={setOverlay}
+                  />
+                ) : (
+                  <SettingsPage
+                    scrollToSection={settingsScrollTarget}
+                    onScrolledToSection={() => setSettingsScrollTarget(null)}
+                  />
+                )}
+              </Suspense>
             )}
           </div>
         </main>
@@ -1105,12 +1226,12 @@ export function App() {
       <ManualBridgeModal />
       <OverlayConfigModal
         open={showOverlayConfig}
-        isZh={isZh}
         decks={decks}
         overlayDeckIds={overlayDeckIds}
         overlayStudyMode={overlayStudyMode}
         overlayOrderMode={overlayOrderMode}
         overlayTheme={overlayTheme}
+        sessionGoal={overlaySessionGoal}
         mixedStaticPerDynamic={mixedRatio}
         onChangeDeckIds={(next) => {
           setOverlayDeckIds(next);
@@ -1127,6 +1248,10 @@ export function App() {
         onChangeTheme={(next) => {
           setOverlayTheme(next);
           void saveOverlayThemeId(next);
+        }}
+        onChangeSessionGoal={(next) => {
+          setOverlaySessionGoal(next);
+          void saveOverlaySessionGoal(next);
         }}
         onChangeMixedRatio={(next) => {
           setMixedRatio(next);
@@ -1145,6 +1270,63 @@ export function App() {
           onClose={() => setShowOnboarding(false)}
           onLaunchOverlay={() => void handleToggleOverlay()}
         />
+      )}
+      {sessionReport && (
+        <div
+          role="status"
+          className="fixed right-5 bottom-5 z-50 w-80 max-w-[calc(100vw-2rem)] rounded-lg border p-3.5 shadow-lg"
+          style={{
+            backgroundColor: "var(--ps-card)",
+            borderColor: "var(--ps-hairline-strong)",
+            color: "var(--ps-text)",
+          }}
+        >
+          <div className="flex items-start justify-between gap-2">
+            <div className="flex items-center gap-1.5 text-[11px] font-medium" style={{ color: "var(--ps-accent)" }}>
+              <Gamepad2 className="h-3.5 w-3.5 shrink-0" strokeWidth={1.6} />
+              <span>{t("mainApp.sessionReport.title")}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setSessionReport(null)}
+              aria-label={t("mainApp.sessionReport.dismiss")}
+              className="rounded p-0.5 transition hover:opacity-80"
+              style={{ color: "var(--ps-text-muted)" }}
+            >
+              <X className="h-3.5 w-3.5" strokeWidth={1.6} />
+            </button>
+          </div>
+          <p
+            className="mt-1.5 text-xs leading-relaxed tabular-nums"
+            style={{ color: "var(--ps-text-secondary)" }}
+          >
+            {t("mainApp.sessionReport.summary", {
+              game: sessionReport.displayName,
+              min: sessionReport.durationMin,
+              total: sessionReport.reviewedCount,
+              acc: sessionReport.accuracyPct,
+            })}
+          </p>
+          {sessionReport.wrongCount > 0 && (
+            <div className="mt-2.5 flex justify-end">
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveTab("postMatch");
+                  setSessionReport(null);
+                }}
+                className="rounded-md border px-2.5 py-1 text-[11px] font-medium tabular-nums transition hover:opacity-90"
+                style={{
+                  borderColor: "var(--ps-accent)",
+                  backgroundColor: "var(--ps-accent-soft)",
+                  color: "var(--ps-accent)",
+                }}
+              >
+                {t("mainApp.sessionReport.reviewWrong", { wrong: sessionReport.wrongCount })}
+              </button>
+            </div>
+          )}
+        </div>
       )}
     </div>
   );

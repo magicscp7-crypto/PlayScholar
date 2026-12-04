@@ -270,7 +270,11 @@ pub async fn synthesize_custom_tts(req: CustomTtsRequest) -> Result<String, Stri
         "custom|{}|{}|{}|{}|{}|{:.2}|{}",
         req.protocol, base, model_id, voice_id, ref_path, speed, text
     );
-    if let Some(hit) = cache_store().lock().unwrap().get(&cache_key) {
+    if let Some(hit) = cache_store()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&cache_key)
+    {
         return Ok(hit);
     }
 

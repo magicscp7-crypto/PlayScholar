@@ -374,7 +374,7 @@ pub fn set_overlay_profile(
     opacity: Option<f64>,
 ) -> Result<OverlayRuntimeState, String> {
     let maybe_profile = {
-        let conn = db.0.lock().unwrap();
+        let conn = db.0.lock().unwrap_or_else(|e| e.into_inner());
         find_profile_by_id(&conn, &profile_id)?
     };
 
@@ -386,7 +386,7 @@ pub fn set_overlay_profile(
     }
 
     let snapshot = {
-        let mut guard = store.0.lock().unwrap();
+        let mut guard = store.0.lock().unwrap_or_else(|e| e.into_inner());
         guard.active_profile_id = profile_id;
         if let Some(op) = opacity {
             guard.opacity = op.clamp(0.25, 1.0);
@@ -404,7 +404,7 @@ pub fn set_auto_switch_enabled(
     enabled: bool,
 ) -> OverlayRuntimeState {
     let snapshot = {
-        let mut guard = store.0.lock().unwrap();
+        let mut guard = store.0.lock().unwrap_or_else(|e| e.into_inner());
         guard.auto_switch_enabled = enabled;
         guard.clone()
     };
@@ -419,7 +419,7 @@ pub fn set_mouse_side_mode(
     mode: String,
 ) -> OverlayRuntimeState {
     let snapshot = {
-        let mut guard = store.0.lock().unwrap();
+        let mut guard = store.0.lock().unwrap_or_else(|e| e.into_inner());
         guard.mouse_side_mode = mode;
         guard.clone()
     };
@@ -434,7 +434,7 @@ pub fn set_wheel_mode_enabled(
     enabled: bool,
 ) -> OverlayRuntimeState {
     let snapshot = {
-        let mut guard = store.0.lock().unwrap();
+        let mut guard = store.0.lock().unwrap_or_else(|e| e.into_inner());
         guard.wheel_mode_enabled = enabled;
         guard.clone()
     };
@@ -449,7 +449,7 @@ pub fn set_gamepad_enabled(
     enabled: bool,
 ) -> OverlayRuntimeState {
     let snapshot = {
-        let mut guard = store.0.lock().unwrap();
+        let mut guard = store.0.lock().unwrap_or_else(|e| e.into_inner());
         guard.gamepad_enabled = enabled;
         if !enabled {
             guard.gamepad_study_mode = false;
@@ -470,7 +470,7 @@ pub fn set_gamepad_chord(
     chord: String,
 ) -> OverlayRuntimeState {
     let snapshot = {
-        let mut guard = store.0.lock().unwrap();
+        let mut guard = store.0.lock().unwrap_or_else(|e| e.into_inner());
         guard.gamepad_bindings.toggle_study = if chord == "back_start" {
             "Back+Start".to_string()
         } else {
@@ -491,7 +491,7 @@ pub fn set_gamepad_bindings(
     bindings: GamepadBindings,
 ) -> OverlayRuntimeState {
     let snapshot = {
-        let mut guard = store.0.lock().unwrap();
+        let mut guard = store.0.lock().unwrap_or_else(|e| e.into_inner());
         guard.gamepad_chord = if bindings.toggle_study.eq_ignore_ascii_case("Back+Start") {
             "back_start".to_string()
         } else {
@@ -512,7 +512,7 @@ pub fn set_gamepad_study_mode(
     enabled: bool,
 ) -> OverlayRuntimeState {
     let snapshot = {
-        let mut guard = store.0.lock().unwrap();
+        let mut guard = store.0.lock().unwrap_or_else(|e| e.into_inner());
         guard.gamepad_study_mode = enabled;
         guard.clone()
     };
@@ -611,7 +611,7 @@ pub fn notify_card_reviewed(
     store: State<'_, OverlayStore>,
 ) -> OverlayRuntimeState {
     let (should_resume, snapshot) = {
-        let mut guard = store.0.lock().unwrap();
+        let mut guard = store.0.lock().unwrap_or_else(|e| e.into_inner());
         if guard.gamepad_study_mode && guard.auto_pause_remaining_cards > 0 {
             guard.auto_pause_remaining_cards = guard.auto_pause_remaining_cards.saturating_sub(1);
             if guard.auto_pause_remaining_cards == 0 {

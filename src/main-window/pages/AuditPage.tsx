@@ -9,7 +9,6 @@ import {
   Eye,
   FileText,
   FileUp,
-  Grid2x2Check,
   Loader2,
   ScanEye,
   SearchCheck,
@@ -77,8 +76,7 @@ function doesCardMatchDocument(
 }
 
 export function AuditPage({ decks, selectedDeckId, onRefreshDecks }: AuditPageProps) {
-  const { i18n } = useTranslation();
-  const isZh = i18n.language === "zh-CN";
+  const { t } = useTranslation();
 
   const [targetDeckId, setTargetDeckId] = useState(selectedDeckId || "starter_deck");
   const [documents, setDocuments] = useState<DocumentRecord[]>([]);
@@ -197,9 +195,7 @@ export function AuditPage({ decks, selectedDeckId, onRefreshDecks }: AuditPagePr
 
   const handleDeleteDocument = async (doc: DocumentRecord) => {
     const confirmed = window.confirm(
-      isZh
-        ? `确定删除课件「${doc.filename}」？\n将清理该课件的原页图片缓存与考点清单（已生成的复习卡片仍保留在牌组中）。`
-        : `Delete courseware "${doc.filename}"?\nThis removes its cached slide images and knowledge points (existing cards stay in the deck).`,
+      t("auditPage.confirmDeleteDoc", { name: doc.filename }),
     );
     if (!confirmed) return;
     setErrorMessage(null);
@@ -211,9 +207,7 @@ export function AuditPage({ decks, selectedDeckId, onRefreshDecks }: AuditPagePr
       }
       await refreshDocuments();
       await onRefreshDecks();
-      setSuccessMessage(
-        isZh ? `已删除课件「${doc.filename}」。` : `Deleted "${doc.filename}".`,
-      );
+      setSuccessMessage(t("auditPage.deletedDoc", { name: doc.filename }));
     } catch (err) {
       setErrorMessage(err instanceof Error ? err.message : String(err));
     }
@@ -326,20 +320,16 @@ export function AuditPage({ decks, selectedDeckId, onRefreshDecks }: AuditPagePr
     setErrorMessage(null);
     setSuccessMessage(null);
     try {
-      setBusyMessage(isZh ? `正在本地解析 ${file.name}...` : `Parsing ${file.name}...`);
+      setBusyMessage(t("auditPage.parsingFile", { name: file.name }));
       const aiSettings = await getAiSettings();
       const parsed = await parseCoursewareFile(
         file,
         (cur, total) => {
-          setBusyMessage(
-            isZh
-              ? `正在逐页提取与渲染原页缓存 (${cur}/${total})...`
-              : `Extracting & caching slides (${cur}/${total})...`,
-          );
+          setBusyMessage(t("auditPage.extractingSlides", { cur, total }));
         },
         aiSettings,
       );
-      setBusyMessage(isZh ? "正在保存原页缓存到本地 SQLite..." : "Saving pages to SQLite...");
+      setBusyMessage(t("auditPage.savingPages"));
       const doc = await createDocumentWithPages({
         deckId: targetDeckId,
         filename: file.name,
@@ -350,11 +340,7 @@ export function AuditPage({ decks, selectedDeckId, onRefreshDecks }: AuditPagePr
       setActiveDocId(doc.id);
       setSelectedPageNum(1);
       await refreshActiveDoc(doc.id);
-      setSuccessMessage(
-        isZh
-          ? `已解析 ${doc.totalPages} 页并缓存原页截图！接下来点击「阶段一：分片盘点考点」。`
-          : `Parsed & cached ${doc.totalPages} pages! Click Stage 1 to run inventory.`,
-      );
+      setSuccessMessage(t("auditPage.parsedSuccess", { count: doc.totalPages }));
     } catch (err) {
       setErrorMessage(err instanceof Error ? err.message : String(err));
     } finally {
@@ -374,11 +360,7 @@ export function AuditPage({ decks, selectedDeckId, onRefreshDecks }: AuditPagePr
         !settings.textBaseUrl.includes("127.0.0.1") &&
         !settings.textBaseUrl.startsWith("manual://")
       ) {
-        throw new Error(
-          isZh
-            ? "请先在左侧「模型与设置」中填写 API Key（或配置本地 Ollama）。"
-            : "Please configure your API Key in AI & Settings first.",
-        );
+        throw new Error(t("auditPage.missingApiKey"));
       }
 
       const pending = pages.filter((p) => !p.audited);
@@ -389,9 +371,7 @@ export function AuditPage({ decks, selectedDeckId, onRefreshDecks }: AuditPagePr
           : pages;
 
       if (targets.length === 0) {
-        setSuccessMessage(
-          isZh ? "所有页面均已盘点或已有卡片覆盖！" : "All pages are already audited or card-covered!",
-        );
+        setSuccessMessage(t("auditPage.allAuditedNotice"));
         return;
       }
 
@@ -401,26 +381,38 @@ export function AuditPage({ decks, selectedDeckId, onRefreshDecks }: AuditPagePr
 
       for (let i = 0; i < targets.length; i += chunkSize) {
         if (cancelPipelineRef.current) {
-          setSuccessMessage(
-            isZh
-              ? "已手动停止盘点，已完成批次进度已安全保存到 SQLite（支持断点续传）。"
-              : "Audit stopped. Completed batches are saved in SQLite and can resume anytime.",
-          );
+          setSuccessMessage(t("auditPage.auditStopped"));
           return;
         }
         const batchIndex = Math.floor(i / chunkSize) + 1;
         const chunk = targets.slice(i, i + chunkSize);
         const startP = chunk[0].pageNumber;
         const endP = chunk[chunk.length - 1].pageNumber;
-        const stageLabel = onlyUncovered ? "① 仅盘点未覆盖页" : "① 全量逐页盘点";
+        const stageLabel = onlyUncovered
+          ? t("auditPage.stage1UncoveredLabel")
+          : t("auditPage.stage1FullLabel");
         const bridgeTitle =
           totalBatches > 1
-            ? `${stageLabel} · 第 ${batchIndex}/${totalBatches} 批（P.${startP}–P.${endP}）`
-            : `${stageLabel}（P.${startP}–P.${endP}）`;
+            ? t("auditPage.stage1BatchBridge", {
+                label: stageLabel,
+                batch: batchIndex,
+                total: totalBatches,
+                start: startP,
+                end: endP,
+              })
+            : t("auditPage.stage1SingleBridge", {
+                label: stageLabel,
+                start: startP,
+                end: endP,
+              });
         setBusyMessage(
-          isZh
-            ? `阶段一分片盘点中：第 ${batchIndex}/${totalBatches} 批（P.${startP}–P.${endP}，共 ${targets.length} 页）...`
-            : `Stage 1 auditing batch ${batchIndex}/${totalBatches} (P.${startP}–P.${endP})...`,
+          t("auditPage.stage1Busy", {
+            batch: batchIndex,
+            total: totalBatches,
+            start: startP,
+            end: endP,
+            count: targets.length,
+          }),
         );
 
         const result = await runStage1ChunkAudit(settings, chunk, false, bridgeTitle);
@@ -434,11 +426,7 @@ export function AuditPage({ decks, selectedDeckId, onRefreshDecks }: AuditPagePr
         await refreshActiveDoc(activeDoc.id);
       }
 
-      setSuccessMessage(
-        isZh
-          ? "阶段一逐页盘点完成！请检查热力表中标红的 0 考点页（可一键视觉重扫），确认无误后点击阶段二生成双轨卡。"
-          : "Stage 1 complete! Check any red 0-KP pages, then run Stage 2 to generate dual-track cards.",
-      );
+      setSuccessMessage(t("auditPage.stage1Complete"));
     } catch (err) {
       setErrorMessage(err instanceof Error ? err.message : String(err));
     } finally {
@@ -451,11 +439,7 @@ export function AuditPage({ decks, selectedDeckId, onRefreshDecks }: AuditPagePr
     setErrorMessage(null);
     try {
       const settings = await getAiSettings();
-      setBusyMessage(
-        isZh
-          ? `正在用视觉模型重扫第 ${page.pageNumber} 页原图...`
-          : `Vision rescanning slide P.${page.pageNumber}...`,
-      );
+      setBusyMessage(t("auditPage.visionRescanBusy", { page: page.pageNumber }));
       const result = await runStage1ChunkAudit(settings, [page], true);
       await saveChunkAuditResult({
         deckId: activeDoc.deckId,
@@ -466,9 +450,10 @@ export function AuditPage({ decks, selectedDeckId, onRefreshDecks }: AuditPagePr
       });
       await refreshActiveDoc(activeDoc.id);
       setSuccessMessage(
-        isZh
-          ? `第 ${page.pageNumber} 页视觉重扫完成，提取到 ${result.knowledgePoints.length} 个考点。`
-          : `Vision rescan of P.${page.pageNumber} extracted ${result.knowledgePoints.length} KPs.`,
+        t("auditPage.visionRescanDone", {
+          page: page.pageNumber,
+          count: result.knowledgePoints.length,
+        }),
       );
     } catch (err) {
       setErrorMessage(err instanceof Error ? err.message : String(err));
@@ -479,11 +464,7 @@ export function AuditPage({ decks, selectedDeckId, onRefreshDecks }: AuditPagePr
 
   const handleSaveExamContext = async () => {
     await saveDeckExamContext({ ...examContext, deckId: effectiveDeckId });
-    setSuccessMessage(
-      isZh
-        ? "已保存本课程的教师重点、历年真题与复习深度配置！"
-        : "Saved exam evidence context & study depth!",
-    );
+    setSuccessMessage(t("auditPage.examContextSaved"));
   };
 
   const handleRunReverseAudit = async () => {
@@ -494,9 +475,7 @@ export function AuditPage({ decks, selectedDeckId, onRefreshDecks }: AuditPagePr
       const settings = await getAiSettings();
       const contentPages = pages.filter((p) => p.audited && p.pageRole === "content");
       if (contentPages.length === 0) {
-        throw new Error(
-          isZh ? "请先完成阶段一逐页盘点，再执行独立反向审计。" : "Run Stage 1 before Reverse Audit.",
-        );
+        throw new Error(t("auditPage.reverseAuditNeedStage1"));
       }
       const chunkSize = Math.max(5, Math.min(20, settings.chunkSize || 12));
       const totalBatches = Math.ceil(contentPages.length / chunkSize);
@@ -507,14 +486,24 @@ export function AuditPage({ decks, selectedDeckId, onRefreshDecks }: AuditPagePr
         const chunk = contentPages.slice(i, i + chunkSize);
         const pageSet = new Set(chunk.map((c) => c.pageNumber));
         const chunkExisting = points.filter((kp) => pageSet.has(kp.pageNumber));
+        const startP = chunk[0].pageNumber;
+        const endP = chunk[chunk.length - 1].pageNumber;
         const bridgeTitle =
           totalBatches > 1
-            ? `② 独立反向审计 · 第 ${batchIndex}/${totalBatches} 批（P.${chunk[0].pageNumber}–P.${chunk[chunk.length - 1].pageNumber}）`
-            : `② 独立反向审计（P.${chunk[0].pageNumber}–P.${chunk[chunk.length - 1].pageNumber}）`;
+            ? t("auditPage.reverseAuditBridgeBatch", {
+                batch: batchIndex,
+                total: totalBatches,
+                start: startP,
+                end: endP,
+              })
+            : t("auditPage.reverseAuditBridgeSingle", { start: startP, end: endP });
         setBusyMessage(
-          isZh
-            ? `独立反向审计查漏中：第 ${batchIndex}/${totalBatches} 批（P.${chunk[0].pageNumber}–P.${chunk[chunk.length - 1].pageNumber}）...`
-            : `Reverse auditing pages ${chunk[0].pageNumber}–${chunk[chunk.length - 1].pageNumber}...`,
+          t("auditPage.reverseAuditBusy", {
+            batch: batchIndex,
+            total: totalBatches,
+            start: startP,
+            end: endP,
+          }),
         );
         const missing = await runIndependentReverseAudit(
           settings,
@@ -534,11 +523,9 @@ export function AuditPage({ decks, selectedDeckId, onRefreshDecks }: AuditPagePr
 
       await refreshActiveDoc(activeDoc.id);
       setSuccessMessage(
-        isZh
-          ? totalAdded > 0
-            ? `独立反向审计完成！额外补漏 ${totalAdded} 个易忽略知识点（条件/例外/细节），已无损追加至清单。`
-            : "独立反向审计完成！未发现明显遗漏的实质性知识点。"
-          : `Reverse audit complete! Added ${totalAdded} missed KPs.`,
+        totalAdded > 0
+          ? t("auditPage.reverseAuditAdded", { count: totalAdded })
+          : t("auditPage.reverseAuditNone"),
       );
     } catch (err) {
       setErrorMessage(err instanceof Error ? err.message : String(err));
@@ -560,9 +547,10 @@ export function AuditPage({ decks, selectedDeckId, onRefreshDecks }: AuditPagePr
       for (let i = 0; i < activePoints.length; i += batchSize) {
         const batch = activePoints.slice(i, i + batchSize);
         setBusyMessage(
-          isZh
-            ? `应试证据 S–D 分级中 (${Math.min(i + batchSize, activePoints.length)}/${activePoints.length} 考点)...`
-            : `Ranking KPs (${Math.min(i + batchSize, activePoints.length)}/${activePoints.length})...`,
+          t("auditPage.rankingBusy", {
+            done: Math.min(i + batchSize, activePoints.length),
+            total: activePoints.length,
+          }),
         );
         const rankings = await runExamEvidenceRanking(settings, batch, savedCtx);
         if (rankings.length > 0) {
@@ -572,11 +560,7 @@ export function AuditPage({ decks, selectedDeckId, onRefreshDecks }: AuditPagePr
 
       await refreshActiveDoc(activeDoc.id);
       await onRefreshDecks();
-      setSuccessMessage(
-        isZh
-          ? `已完成 ${totalRanked} 个考点的 S/A/B/C/D 应试证据分级，并同步更新 FSRS 考试优先级权重！`
-          : `Ranked ${totalRanked} KPs across S/A/B/C/D tiers and synced FSRS priority weights!`,
-      );
+      setSuccessMessage(t("auditPage.rankingDone", { count: totalRanked }));
     } catch (err) {
       setErrorMessage(err instanceof Error ? err.message : String(err));
     } finally {
@@ -599,11 +583,7 @@ export function AuditPage({ decks, selectedDeckId, onRefreshDecks }: AuditPagePr
 
     const targetKps = pool;
     if (targetKps.length === 0) {
-      setErrorMessage(
-        isZh
-          ? "当前深度模式下没有匹配的考点（建议切回 Full 全量模式，或先运行「应试证据分级」）。"
-          : "No KPs match the current study depth filter.",
-      );
+      setErrorMessage(t("auditPage.stage2NoMatchingKps"));
       return;
     }
 
@@ -622,12 +602,13 @@ export function AuditPage({ decks, selectedDeckId, onRefreshDecks }: AuditPagePr
         const batch = targetKps.slice(i, i + batchSize);
         const bridgeTitle =
           totalBatches > 1
-            ? `④ 深度应试制卡 · 第 ${batchIndex}/${totalBatches} 批`
-            : `④ 深度应试制卡`;
+            ? t("auditPage.stage2BridgeBatch", { batch: batchIndex, total: totalBatches })
+            : t("auditPage.stage2BridgeSingle");
         setBusyMessage(
-          isZh
-            ? `阶段二深度应试制卡中 (${Math.min(i + batchSize, targetKps.length)}/${targetKps.length} 考点，S/A 级附带场景应用卡)...`
-            : `Stage 2 generating exam cards (${Math.min(i + batchSize, targetKps.length)}/${targetKps.length} KPs)...`,
+          t("auditPage.stage2Busy", {
+            done: Math.min(i + batchSize, targetKps.length),
+            total: targetKps.length,
+          }),
         );
         const res = await runStage2DualCardGeneration(
           settings,
@@ -646,10 +627,18 @@ export function AuditPage({ decks, selectedDeckId, onRefreshDecks }: AuditPagePr
 
       await refreshActiveDoc(activeDoc.id);
       await onRefreshDecks();
+      const fixesText =
+        totalFixes > 0 ? t("auditPage.stage2FixesText", { count: totalFixes }) : "";
+      const missingText =
+        totalMissing > 0
+          ? t("auditPage.stage2MissingRemaining", { count: totalMissing })
+          : t("auditPage.stage2MissingAllDone");
       setSuccessMessage(
-        isZh
-          ? `已入库/无损更新 ${totalInserted} 张应试卡片（保留历史 FSRS 进度）${totalFixes > 0 ? `，自动修复格式 ${totalFixes} 处` : ""}${totalMissing > 0 ? `，仍有 ${totalMissing} 个考点待补齐` : "，目标考点 100% 出卡"}！`
-          : `Saved/updated ${totalInserted} exam cards (FSRS history preserved).`,
+        t("auditPage.stage2Done", {
+          inserted: totalInserted,
+          fixesText,
+          missingText,
+        }),
       );
     } catch (err) {
       setErrorMessage(err instanceof Error ? err.message : String(err));
@@ -662,24 +651,17 @@ export function AuditPage({ decks, selectedDeckId, onRefreshDecks }: AuditPagePr
     <div className="space-y-6">
       <header className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <div className="flex items-center gap-2">
-            <Grid2x2Check className="h-5 w-5 text-indigo-400" />
-            <h1 className="text-xl font-semibold text-white">
-              {isZh ? "100% 考点覆盖核对表与 AI 制卡" : "100% Coverage Audit & AI Card Pipeline"}
-            </h1>
-          </div>
-          <p className="mt-0.5 text-xs text-zinc-400">
-            {isZh
-              ? "上传 PDF / PPTX → 本地零 Python 提取与原页缓存 → 阶段一逐页盘点核对 → 阶段二双轨卡片直出入库。"
-              : "Upload PDF/PPTX → Local slide cache → Stage 1 page-by-page audit → Stage 2 dual-track card generation."}
-          </p>
+          <h1 className="text-[20px] font-semibold tracking-tight text-[var(--ps-text)]">
+            {t("auditPage.title")}
+          </h1>
+          <p className="mt-0.5 text-xs text-[var(--ps-text-muted)]">{t("auditPage.subtitle")}</p>
         </div>
 
         <div className="flex items-center gap-2">
           <select
             value={targetDeckId}
             onChange={(e) => setTargetDeckId(e.target.value)}
-            className="rounded-lg border border-zinc-800 bg-zinc-900 px-2.5 py-1.5 text-xs text-zinc-200"
+            className="rounded-lg border border-zinc-800 bg-zinc-900 px-2.5 py-1.5 text-xs text-zinc-200 focus:border-[var(--ps-accent)] focus-visible:outline-none"
           >
             {decks.map((d) => (
               <option key={d.id} value={d.id}>
@@ -688,9 +670,9 @@ export function AuditPage({ decks, selectedDeckId, onRefreshDecks }: AuditPagePr
             ))}
           </select>
 
-          <label className="flex cursor-pointer items-center gap-1.5 rounded-lg bg-indigo-500 px-3 py-1.5 text-xs font-medium text-white hover:bg-indigo-400">
+          <label className="ps-btn-primary flex cursor-pointer items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium">
             <FileUp className="h-3.5 w-3.5" />
-            <span>{isZh ? "上传 PDF / PPTX" : "Upload PDF / PPTX"}</span>
+            <span>{t("auditPage.uploadBtn")}</span>
             <input
               type="file"
               accept=".pdf,.pptx"
@@ -704,65 +686,57 @@ export function AuditPage({ decks, selectedDeckId, onRefreshDecks }: AuditPagePr
 
       {/* Status Banners */}
       {busyMessage && (
-        <div className="flex items-center justify-between gap-2 rounded-xl border border-indigo-500/30 bg-indigo-500/10 px-4 py-3 text-xs text-indigo-200">
+        <div className="flex items-center justify-between gap-2 rounded-xl border border-[var(--ps-hairline-strong)] bg-[var(--ps-accent-soft)] px-4 py-3 text-xs text-[var(--ps-text)]">
           <div className="flex items-center gap-2">
-            <Loader2 className="h-4 w-4 animate-spin text-indigo-400" />
+            <Loader2 className="h-4 w-4 animate-spin text-[var(--ps-accent)]" />
             <span>{busyMessage}</span>
           </div>
           <button
             type="button"
             onClick={() => {
               cancelPipelineRef.current = true;
-              setBusyMessage(isZh ? "正在等待当前批次完成后停止..." : "Stopping after current batch...");
+              setBusyMessage(t("auditPage.stoppingTask"));
             }}
-            className="rounded-md border border-rose-500/40 bg-rose-500/15 px-2.5 py-1 text-[11px] font-medium text-rose-200 hover:bg-rose-500/25"
+            className="rounded-md border border-[var(--ps-hairline-strong)] bg-[var(--ps-negative-soft)] px-2.5 py-1 text-[11px] font-medium text-[var(--ps-negative)]"
           >
-            {isZh ? "停止任务" : "Stop"}
+            {t("auditPage.stopTask")}
           </button>
         </div>
       )}
       {errorMessage && (
-        <div className="flex items-center gap-2 rounded-xl border border-rose-500/30 bg-rose-500/10 px-4 py-3 text-xs text-rose-200">
-          <AlertCircle className="h-4 w-4 shrink-0 text-rose-400" />
+        <div className="flex items-center gap-2 rounded-xl border border-[var(--ps-hairline-strong)] bg-[var(--ps-negative-soft)] px-4 py-3 text-xs text-[var(--ps-text)]">
+          <AlertCircle className="h-4 w-4 shrink-0 text-[var(--ps-negative)]" />
           <span>{errorMessage}</span>
         </div>
       )}
       {successMessage && (
-        <div className="flex items-center gap-2 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-4 py-3 text-xs text-emerald-200">
-          <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-400" />
+        <div className="flex items-center gap-2 rounded-xl border border-[var(--ps-hairline-strong)] bg-[var(--ps-positive-soft)] px-4 py-3 text-xs text-[var(--ps-text)]">
+          <CheckCircle2 className="h-4 w-4 shrink-0 text-[var(--ps-positive)]" />
           <span>{successMessage}</span>
         </div>
       )}
 
       {/* Collapsible Exam Evidence Context Panel (Teacher Notes + Syllabus + Past Exams + Study Depth) */}
-      <section className="rounded-xl border border-indigo-500/25 bg-indigo-500/5">
+      <section className="rounded-xl border border-[var(--ps-hairline-strong)] bg-[var(--ps-card)]">
         <button
           onClick={() => setShowExamContext((v) => !v)}
           className="flex w-full items-center justify-between px-4 py-3 text-left text-xs"
         >
           <div className="flex flex-wrap items-center gap-2">
-            <FileText className="h-4 w-4 text-indigo-400" />
-            <span className="font-medium text-white">
-              {isZh
-                ? "应试证据上下文（老师强调重点 / 考试大纲 / 历年真题 / 复习深度）"
-                : "Exam Evidence Context (Teacher Hints / Syllabus / Past Exams / Depth)"}
+            <FileText className="h-4 w-4 text-[var(--ps-accent)]" />
+            <span className="font-medium text-[var(--ps-text)]">
+              {t("auditPage.examContextTitle")}
             </span>
-            <span className="rounded bg-indigo-500/20 px-1.5 py-0.5 text-[10px] text-indigo-200">
+            <span className="rounded border border-[var(--ps-hairline)] bg-[var(--ps-raised)] px-1.5 py-0.5 text-[10px] text-[var(--ps-text-secondary)]">
               {examContext.studyDepth === "full"
-                ? isZh
-                  ? "Full 全量不删减（推荐）"
-                  : "Full (Recommended)"
+                ? t("auditPage.depthFullShort")
                 : examContext.studyDepth === "exam"
-                  ? isZh
-                    ? "Exam 仅 S/A/B 级"
-                    : "Exam (S/A/B)"
-                  : isZh
-                    ? "Cram 仅 S/A 突击"
-                    : "Cram (S/A)"}
+                  ? t("auditPage.depthExamShort")
+                  : t("auditPage.depthCramShort")}
             </span>
             {(examContext.teacherNotes.trim() || examContext.pastExams.trim()) && (
-              <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] text-emerald-300">
-                {isZh ? "已录入应试证据" : "Evidence Added"}
+              <span className="rounded bg-[var(--ps-positive-soft)] px-1.5 py-0.5 text-[10px] text-[var(--ps-positive)]">
+                {t("auditPage.evidenceAdded")}
               </span>
             )}
           </div>
@@ -774,13 +748,11 @@ export function AuditPage({ decks, selectedDeckId, onRefreshDecks }: AuditPagePr
         </button>
 
         {showExamContext && (
-          <div className="space-y-3 border-t border-indigo-500/20 px-4 py-3.5 text-xs">
+          <div className="space-y-3 border-t border-[var(--ps-hairline)] px-4 py-3.5 text-xs">
             <div className="grid grid-cols-2 gap-3">
               <div>
                 <label className="mb-1 block text-[11px] text-zinc-300">
-                  {isZh
-                    ? "教师强调重点 / 课堂录音转写 / 官方考试大纲"
-                    : "Teacher Emphasis / Lecture Transcript / Syllabus"}
+                  {t("auditPage.teacherNotesLabel")}
                 </label>
                 <textarea
                   rows={4}
@@ -788,19 +760,13 @@ export function AuditPage({ decks, selectedDeckId, onRefreshDecks }: AuditPagePr
                   onChange={(e) =>
                     setExamContext({ ...examContext, teacherNotes: e.target.value })
                   }
-                  placeholder={
-                    isZh
-                      ? "粘贴老师口头强调会考的章节、复习范围、课堂录音重点..."
-                      : "Paste teacher emphasis, exam scope, or syllabus..."
-                  }
-                  className="w-full rounded-lg border border-zinc-800 bg-zinc-950 p-2.5 text-xs text-zinc-100 focus:border-indigo-500 focus:outline-none"
+                  placeholder={t("auditPage.teacherNotesPlaceholder")}
+                  className="w-full rounded-lg border border-zinc-800 bg-zinc-950 p-2.5 text-xs text-zinc-100 focus:border-[var(--ps-accent)] focus-visible:outline-none"
                 />
               </div>
               <div>
                 <label className="mb-1 block text-[11px] text-zinc-300">
-                  {isZh
-                    ? "历年真题 / 作业题 / 课堂例题与评分标准"
-                    : "Past Exams / Homework / Grading Rubric"}
+                  {t("auditPage.pastExamsLabel")}
                 </label>
                 <textarea
                   rows={4}
@@ -808,12 +774,8 @@ export function AuditPage({ decks, selectedDeckId, onRefreshDecks }: AuditPagePr
                   onChange={(e) =>
                     setExamContext({ ...examContext, pastExams: e.target.value })
                   }
-                  placeholder={
-                    isZh
-                      ? "粘贴往年试题、平时作业题干或高频题型，供 AI 判断 A 级高频考点与贴合真题难度出题..."
-                      : "Paste past exam questions or homework to rank high-frequency topics..."
-                  }
-                  className="w-full rounded-lg border border-zinc-800 bg-zinc-950 p-2.5 text-xs text-zinc-100 focus:border-indigo-500 focus:outline-none"
+                  placeholder={t("auditPage.pastExamsPlaceholder")}
+                  className="w-full rounded-lg border border-zinc-800 bg-zinc-950 p-2.5 text-xs text-zinc-100 focus:border-[var(--ps-accent)] focus-visible:outline-none"
                 />
               </div>
             </div>
@@ -821,13 +783,13 @@ export function AuditPage({ decks, selectedDeckId, onRefreshDecks }: AuditPagePr
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <span className="text-[11px] text-zinc-400">
-                  {isZh ? "阶段二出题深度：" : "Stage 2 Depth:"}
+                  {t("auditPage.stage2DepthLabel")}
                 </span>
                 {(
                   [
-                    ["full", isZh ? "Full 全量（不提前删减，强烈推荐）" : "Full (Recommended)"],
-                    ["exam", isZh ? "Exam 应试（S/A/B 级）" : "Exam (S/A/B)"],
-                    ["cram", isZh ? "Cram 突击（仅 S/A 级）" : "Cram (S/A only)"],
+                    ["full", t("auditPage.depthFullOption")],
+                    ["exam", t("auditPage.depthExamOption")],
+                    ["cram", t("auditPage.depthCramOption")],
                   ] as [StudyDepthMode, string][]
                 ).map(([mode, label]) => (
                   <button
@@ -835,8 +797,8 @@ export function AuditPage({ decks, selectedDeckId, onRefreshDecks }: AuditPagePr
                     onClick={() => setExamContext({ ...examContext, studyDepth: mode })}
                     className={`rounded-md border px-2.5 py-1 text-[11px] transition ${
                       examContext.studyDepth === mode
-                        ? "border-indigo-500 bg-indigo-500/20 font-medium text-white"
-                        : "border-zinc-800 bg-zinc-900 text-zinc-400 hover:border-zinc-700"
+                        ? "border-[var(--ps-accent)] bg-[var(--ps-accent-soft)] font-medium text-[var(--ps-text)]"
+                        : "border-[var(--ps-hairline)] bg-[var(--ps-raised)] text-[var(--ps-text-secondary)] hover:border-[var(--ps-hairline-strong)]"
                     }`}
                   >
                     {label}
@@ -845,9 +807,9 @@ export function AuditPage({ decks, selectedDeckId, onRefreshDecks }: AuditPagePr
               </div>
               <button
                 onClick={() => void handleSaveExamContext()}
-                className="rounded-lg bg-indigo-500 px-3 py-1.5 text-xs font-medium text-white hover:bg-indigo-400"
+                className="ps-btn-primary rounded-lg px-3 py-1.5 text-xs font-medium"
               >
-                {isZh ? "保存应试证据" : "Save Evidence"}
+                {t("auditPage.saveEvidence")}
               </button>
             </div>
           </div>
@@ -857,9 +819,7 @@ export function AuditPage({ decks, selectedDeckId, onRefreshDecks }: AuditPagePr
       {/* Document Tabs (scoped to selected deck) */}
       {deckDocuments.length === 0 ? (
         <div className="rounded-2xl border border-dashed border-zinc-800 bg-zinc-900/20 p-12 text-center text-xs text-zinc-500">
-          {isZh
-            ? "当前所选牌组尚未上传课件。点击右上角「上传 PDF / PPTX」即可关联到该牌组并开始 100% 考点制卡。"
-            : "No courseware uploaded for this deck yet. Upload a PDF or PPTX to start."}
+          {t("auditPage.noDocs")}
         </div>
       ) : (
         <>
@@ -868,10 +828,10 @@ export function AuditPage({ decks, selectedDeckId, onRefreshDecks }: AuditPagePr
               {deckDocuments.map((doc) => (
                 <div
                   key={doc.id}
-                  className={`inline-flex items-center gap-1 rounded-lg border pl-3 pr-1.5 py-1.5 text-xs transition ${
+                  className={`inline-flex items-center gap-1 rounded-lg border py-1.5 pr-1.5 pl-3 text-xs transition ${
                     doc.id === activeDocId
-                      ? "border-indigo-500 bg-indigo-500/15 font-medium text-white"
-                      : "border-zinc-800 bg-zinc-900/50 text-zinc-400 hover:border-zinc-700"
+                      ? "border-[var(--ps-accent)] bg-[var(--ps-raised)] font-medium text-[var(--ps-text)]"
+                      : "border-[var(--ps-hairline)] bg-[var(--ps-card)] text-[var(--ps-text-secondary)] hover:border-[var(--ps-hairline-strong)]"
                   }`}
                 >
                   <button
@@ -882,7 +842,9 @@ export function AuditPage({ decks, selectedDeckId, onRefreshDecks }: AuditPagePr
                     className="flex items-center text-left"
                   >
                     <span>{doc.filename}</span>
-                    <span className="ml-2 text-[10px] text-zinc-400">{doc.totalPages}p</span>
+                    <span className="ml-2 text-[10px] text-[var(--ps-text-muted)] tabular-nums">
+                      {doc.totalPages}p
+                    </span>
                   </button>
                   <button
                     type="button"
@@ -891,8 +853,8 @@ export function AuditPage({ decks, selectedDeckId, onRefreshDecks }: AuditPagePr
                       void handleDeleteDocument(doc);
                     }}
                     disabled={Boolean(busyMessage)}
-                    title={isZh ? "删除此课件" : "Delete courseware"}
-                    className="ml-1 rounded p-0.5 text-zinc-400 hover:bg-rose-500/20 hover:text-rose-400 disabled:opacity-40"
+                    title={t("auditPage.deleteDocTitle")}
+                    className="ml-1 rounded p-0.5 text-[var(--ps-text-muted)] hover:bg-[var(--ps-negative-soft)] hover:text-[var(--ps-negative)] disabled:opacity-40"
                   >
                     <Trash2 className="h-3.5 w-3.5" />
                   </button>
@@ -904,72 +866,62 @@ export function AuditPage({ decks, selectedDeckId, onRefreshDecks }: AuditPagePr
               <button
                 disabled={Boolean(busyMessage) || !activeDoc}
                 onClick={() => void handleRunStage1(false)}
-                className="flex items-center gap-1.5 rounded-lg border border-indigo-500/50 bg-indigo-500/15 px-3 py-1.5 text-xs font-medium text-indigo-200 hover:bg-indigo-500/25 disabled:opacity-40"
+                className="ps-btn-secondary flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium disabled:opacity-40"
               >
-                <Eye className="h-3.5 w-3.5" />
-                <span>{isZh ? "① 全量逐页盘点" : "1. Full Page Audit"}</span>
+                <Eye className="h-3.5 w-3.5 text-[var(--ps-accent)]" />
+                <span>{t("auditPage.stage1FullLabel")}</span>
               </button>
               {uncoveredPagesByCards.length > 0 && auditMetrics.cardCoveredPages > 0 && (
                 <button
                   disabled={Boolean(busyMessage) || !activeDoc}
                   onClick={() => void handleRunStage1(true)}
-                  className="flex items-center gap-1.5 rounded-lg border border-emerald-500/50 bg-emerald-500/15 px-3 py-1.5 text-xs font-medium text-emerald-200 hover:bg-emerald-500/25 disabled:opacity-40"
-                  title={
-                    isZh
-                      ? "仅对尚未有导入卡片覆盖且未盘点的页码运行盘点"
-                      : "Audit only pages without imported cards"
-                  }
+                  className="ps-btn-secondary flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium disabled:opacity-40"
+                  title={t("auditPage.btnAuditUncoveredTitle")}
                 >
-                  <Eye className="h-3.5 w-3.5" />
-                  <span>
-                    {isZh
-                      ? `① 仅盘点未覆盖页 (${uncoveredPagesByCards.length})`
-                      : `1. Audit Uncovered (${uncoveredPagesByCards.length})`}
+                  <Eye className="h-3.5 w-3.5 text-[var(--ps-positive)]" />
+                  <span className="tabular-nums">
+                    {t("auditPage.btnAuditUncovered", { count: uncoveredPagesByCards.length })}
                   </span>
                 </button>
               )}
               <button
                 disabled={Boolean(busyMessage) || !activeDoc || auditMetrics.auditedPages === 0}
                 onClick={() => void handleRunReverseAudit()}
-                className="flex items-center gap-1.5 rounded-lg border border-amber-500/50 bg-amber-500/15 px-3 py-1.5 text-xs font-medium text-amber-200 hover:bg-amber-500/25 disabled:opacity-40"
-                title={isZh ? "拿原始课件文本反向审查已提取清单，补齐遗漏的公式条件、例外与细节" : "Cross-check raw slides to catch missed concepts"}
+                className="ps-btn-secondary flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium disabled:opacity-40"
+                title={t("auditPage.btnReverseAuditTitle")}
               >
-                <SearchCheck className="h-3.5 w-3.5" />
-                <span>{isZh ? "② 独立反向审计(查漏)" : "2. Reverse Audit"}</span>
+                <SearchCheck className="h-3.5 w-3.5 text-[var(--ps-warning)]" />
+                <span>{t("auditPage.btnReverseAudit")}</span>
               </button>
               <button
                 disabled={Boolean(busyMessage) || activePointsCount === 0}
                 onClick={() => void handleRunEvidenceRanking()}
-                className="flex items-center gap-1.5 rounded-lg border border-fuchsia-500/50 bg-fuchsia-500/15 px-3 py-1.5 text-xs font-medium text-fuchsia-200 hover:bg-fuchsia-500/25 disabled:opacity-40"
-                title={isZh ? "结合教师重点、大纲与历年真题进行 S/A/B/C/D 分级并同步 FSRS 权重" : "Rank KPs S-D using exam evidence"}
+                className="ps-btn-secondary flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium disabled:opacity-40"
+                title={t("auditPage.btnRankingTitle")}
               >
-                <Award className="h-3.5 w-3.5" />
-                <span>{isZh ? "③ 应试证据分级(S-D)" : "3. S-D Ranking"}</span>
+                <Award className="h-3.5 w-3.5 text-[var(--ps-info)]" />
+                <span>{t("auditPage.btnRanking")}</span>
               </button>
               {auditMetrics.uncoveredKps > 0 && auditMetrics.coveredKps > 0 && (
                 <button
                   disabled={Boolean(busyMessage)}
                   onClick={() => void handleRunStage2(true)}
-                  className="flex items-center gap-1.5 rounded-lg border border-sky-500/50 bg-sky-500/15 px-3 py-1.5 text-xs font-medium text-sky-200 hover:bg-sky-500/25 disabled:opacity-40"
+                  className="ps-btn-secondary flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium disabled:opacity-40"
                 >
-                  <Sparkles className="h-3.5 w-3.5" />
-                  <span>
-                    {isZh
-                      ? `补齐未出卡 (${auditMetrics.uncoveredKps})`
-                      : `Backfill Missing (${auditMetrics.uncoveredKps})`}
+                  <Sparkles className="h-3.5 w-3.5 text-[var(--ps-info)]" />
+                  <span className="tabular-nums">
+                    {t("auditPage.btnBackfill", { count: auditMetrics.uncoveredKps })}
                   </span>
                 </button>
               )}
               <button
                 disabled={Boolean(busyMessage) || activePointsCount === 0}
                 onClick={() => void handleRunStage2(false)}
-                className="flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-emerald-500 disabled:opacity-40"
+                className="ps-btn-primary flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium disabled:opacity-40"
               >
                 <Sparkles className="h-3.5 w-3.5" />
-                <span>
-                  {isZh
-                    ? `④ 深度应试制卡 (${activePointsCount} 考点)`
-                    : `4. Generate Cards (${activePointsCount} KPs)`}
+                <span className="tabular-nums">
+                  {t("auditPage.btnGenerateCards", { count: activePointsCount })}
                 </span>
               </button>
             </div>
@@ -980,20 +932,16 @@ export function AuditPage({ decks, selectedDeckId, onRefreshDecks }: AuditPagePr
             <div className="rounded-xl border border-zinc-800/80 bg-zinc-900/40 p-3.5">
               <div className="text-[11px] text-zinc-400">
                 {auditMetrics.auditedPages === 0 && auditMetrics.cardCoveredPages > 0
-                  ? isZh
-                    ? "已关联卡片覆盖页数"
-                    : "Card-Covered Pages"
-                  : isZh
-                    ? "页面盘点覆盖率"
-                    : "Page Audit Coverage"}
+                  ? t("auditPage.metricCardCoveredPages")
+                  : t("auditPage.metricPageAuditCoverage")}
               </div>
               <div className="mt-1 flex items-baseline gap-2">
-                <span className="text-lg font-semibold text-white">
+                <span className="text-lg font-semibold text-white tabular-nums">
                   {auditMetrics.auditedPages === 0 && auditMetrics.cardCoveredPages > 0
                     ? `${auditMetrics.cardCoveredPages}/${auditMetrics.totalPages}`
                     : `${auditMetrics.auditedPages}/${auditMetrics.totalPages}`}
                 </span>
-                <span className="text-xs text-indigo-300">
+                <span className="text-xs text-[var(--ps-accent)] tabular-nums">
                   {auditMetrics.auditedPages === 0 && auditMetrics.cardCoveredPages > 0
                     ? `${auditMetrics.effectivePagePct}%`
                     : `${auditMetrics.pagePct}%`}
@@ -1003,46 +951,40 @@ export function AuditPage({ decks, selectedDeckId, onRefreshDecks }: AuditPagePr
             <div className="rounded-xl border border-zinc-800/80 bg-zinc-900/40 p-3.5">
               <div className="text-[11px] text-zinc-400">
                 {activePointsCount === 0 && totalMatchedCards > 0
-                  ? isZh
-                    ? "已关联导入卡片"
-                    : "Linked Imported Cards"
-                  : isZh
-                    ? "知识点出卡覆盖率"
-                    : "KP Card Coverage"}
+                  ? t("auditPage.metricLinkedCards")
+                  : t("auditPage.metricKpCoverage")}
               </div>
               <div className="mt-1 flex items-baseline gap-2">
-                <span className="text-lg font-semibold text-white">
+                <span className="text-lg font-semibold text-white tabular-nums">
                   {activePointsCount === 0 && totalMatchedCards > 0
-                    ? isZh
-                      ? `${totalMatchedCards} 张`
-                      : `${totalMatchedCards} cards`
+                    ? t("auditPage.metricLinkedCardsUnit", { count: totalMatchedCards })
                     : `${auditMetrics.coveredKps}/${activePointsCount}`}
                 </span>
                 <span
-                  className={`text-xs ${
+                  className={`text-xs tabular-nums ${
                     auditMetrics.kpCoveragePct === 100 || (activePointsCount === 0 && totalMatchedCards > 0)
-                      ? "text-emerald-400"
-                      : "text-amber-300"
+                      ? "text-[var(--ps-positive)]"
+                      : "text-[var(--ps-warning)]"
                   }`}
                 >
                   {activePointsCount === 0 && totalMatchedCards > 0
-                    ? isZh
-                      ? `覆盖 ${auditMetrics.cardCoveredPages} 页`
-                      : `${auditMetrics.cardCoveredPages} pages`
+                    ? t("auditPage.metricLinkedPagesCount", { count: auditMetrics.cardCoveredPages })
                     : `${auditMetrics.kpCoveragePct}%`}
                 </span>
               </div>
             </div>
             <div className="rounded-xl border border-zinc-800/80 bg-zinc-900/40 p-3.5">
               <div className="flex items-center gap-1 text-[11px] text-zinc-400">
-                <ShieldCheck className="h-3.5 w-3.5 text-emerald-400" />
-                <span>{isZh ? "原文证据核验通过率" : "Evidence Grounding Pass"}</span>
+                <ShieldCheck className="h-3.5 w-3.5 text-[var(--ps-positive)]" />
+                <span>{t("auditPage.metricGroundingPass")}</span>
               </div>
               <div className="mt-1 flex items-baseline gap-2">
-                <span className="text-lg font-semibold text-white">
+                <span className="text-lg font-semibold text-white tabular-nums">
                   {auditMetrics.verifiedKps}/{activePointsCount}
                 </span>
-                <span className="text-xs text-emerald-300">{auditMetrics.groundingPct}%</span>
+                <span className="text-xs text-[var(--ps-positive)] tabular-nums">
+                  {auditMetrics.groundingPct}%
+                </span>
               </div>
             </div>
           </section>
@@ -1050,25 +992,23 @@ export function AuditPage({ decks, selectedDeckId, onRefreshDecks }: AuditPagePr
           {/* Page Coverage Heatmap Grid */}
           <section className="space-y-2.5 rounded-xl border border-zinc-800/80 bg-zinc-900/40 p-4">
             <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-              <span className="font-medium text-zinc-200">
-                {isZh ? "逐页覆盖热力表（点击任意页查看原图与考点）" : "Page Coverage Heatmap"}
-              </span>
+              <span className="font-medium text-zinc-200">{t("auditPage.heatmapTitle")}</span>
               <div className="flex items-center gap-3 text-[11px] text-zinc-400">
                 <span className="flex items-center gap-1">
                   <span className="h-2.5 w-2.5 rounded-sm bg-emerald-500/60" />
-                  {isZh ? "已覆盖" : "Covered"}
+                  {t("auditPage.legendCovered")}
                 </span>
-                <span className="flex items-center gap-1">
+                <span className="flex items-center gap-1 tabular-nums">
                   <span className="h-2.5 w-2.5 rounded-sm bg-rose-500/70" />
-                  {isZh ? `0 考点告警 (${redAlertCount})` : `0-KP Alert (${redAlertCount})`}
+                  {t("auditPage.legendAlert", { count: redAlertCount })}
                 </span>
                 <span className="flex items-center gap-1">
                   <span className="h-2.5 w-2.5 rounded-sm bg-zinc-700" />
-                  {isZh ? "封面/目录/空白" : "Cover/TOC"}
+                  {t("auditPage.legendNonContent")}
                 </span>
                 <span className="flex items-center gap-1">
                   <span className="h-2.5 w-2.5 rounded-sm border border-zinc-700 bg-zinc-900" />
-                  {isZh ? "待盘点" : "Pending"}
+                  {t("auditPage.legendPending")}
                 </span>
               </div>
             </div>
@@ -1093,25 +1033,23 @@ export function AuditPage({ decks, selectedDeckId, onRefreshDecks }: AuditPagePr
                   <button
                     key={p.id}
                     onClick={() => setSelectedPageNum(p.pageNumber)}
-                    className={`flex flex-col items-center justify-center rounded-md border py-1.5 text-[11px] transition ${style} ${
-                      isSelected ? "ring-2 ring-indigo-400" : "hover:brightness-125"
+                    className={`flex flex-col items-center justify-center rounded-md border py-1.5 text-[11px] tabular-nums transition ${style} ${
+                      isSelected ? "ring-2 ring-[var(--ps-accent)]" : "hover:brightness-125"
                     }`}
                   >
                     <span>P.{p.pageNumber}</span>
-                    <span className="text-[9px] opacity-80">
+                    <span className="text-[9px] text-[var(--ps-text-secondary)]">
                       {!p.audited
                         ? pageCardCount > 0
-                          ? isZh
-                            ? `${pageCardCount}卡`
-                            : `${pageCardCount}c`
+                          ? t("auditPage.cellCards", { count: pageCardCount })
                           : p.needsVision
                             ? "VL"
                             : "—"
                         : p.pageRole !== "content"
                           ? p.pageRole
                           : pageCardCount > 0
-                            ? `${p.kpCount}点·${pageCardCount}卡`
-                            : `${p.kpCount}点`}
+                            ? t("auditPage.cellKpsAndCards", { kps: p.kpCount, cards: pageCardCount })
+                            : t("auditPage.cellKps", { kps: p.kpCount })}
                     </span>
                   </button>
                 );
@@ -1124,16 +1062,16 @@ export function AuditPage({ decks, selectedDeckId, onRefreshDecks }: AuditPagePr
             <div className="grid grid-cols-12 gap-5">
               <div className="col-span-6 space-y-2.5 rounded-xl border border-zinc-800/80 bg-zinc-900/40 p-4">
                 <div className="flex items-center justify-between">
-                  <span className="text-xs font-medium text-zinc-200">
-                    {isZh ? `第 ${selectedPage.pageNumber} 页原件` : `Slide P.${selectedPage.pageNumber}`}
+                  <span className="text-xs font-medium text-zinc-200 tabular-nums">
+                    {t("auditPage.slideTitle", { page: selectedPage.pageNumber })}
                   </span>
                   <button
                     disabled={Boolean(busyMessage)}
                     onClick={() => void handleVisionRescanPage(selectedPage)}
-                    className="flex items-center gap-1 rounded-md border border-amber-500/40 bg-amber-500/10 px-2.5 py-1 text-[11px] text-amber-200 hover:bg-amber-500/20 disabled:opacity-40"
+                    className="ps-btn-secondary flex items-center gap-1 rounded-md px-2.5 py-1 text-[11px] disabled:opacity-40"
                   >
-                    <ScanEye className="h-3.5 w-3.5" />
-                    <span>{isZh ? "视觉模型重扫此页" : "Vision Rescan Page"}</span>
+                    <ScanEye className="h-3.5 w-3.5 text-[var(--ps-warning)]" />
+                    <span>{t("auditPage.visionRescanBtn")}</span>
                   </button>
                 </div>
 
@@ -1145,104 +1083,90 @@ export function AuditPage({ decks, selectedDeckId, onRefreshDecks }: AuditPagePr
                   />
                 ) : (
                   <div className="rounded-lg border border-dashed border-zinc-800 p-8 text-center text-xs text-zinc-500">
-                    No cached preview image
+                    {t("auditPage.noCachedImage")}
                   </div>
                 )}
               </div>
 
               <div className="col-span-6 space-y-2.5 rounded-xl border border-zinc-800/80 bg-zinc-900/40 p-4">
                 <div className="flex items-center justify-between text-xs">
-                  <span className="font-medium text-zinc-200">
-                    {isZh
-                      ? `本页提取考点 (${selectedPagePoints.length})`
-                      : `Extracted KPs (${selectedPagePoints.length})`}
+                  <span className="font-medium text-zinc-200 tabular-nums">
+                    {t("auditPage.extractedKpsTitle", { count: selectedPagePoints.length })}
                   </span>
                   <span className="text-[11px] text-zinc-500">
-                    Role: {selectedPage.pageRole}
+                    {t("auditPage.pageRoleLabel", { role: selectedPage.pageRole })}
                   </span>
                 </div>
 
                 {selectedPagePoints.length === 0 ? (
                   <div className="rounded-lg border border-dashed border-zinc-800 p-6 text-center text-xs text-zinc-500">
                     {selectedPage.audited
-                      ? isZh
-                        ? "本页当前 0 考点。如果画面含图表/公式，请点左侧「视觉模型重扫此页」。"
-                        : "0 KPs on this slide. Click Vision Rescan if it has diagrams or formulas."
+                      ? t("auditPage.zeroKpHint")
                       : selectedPageCards.length > 0
-                        ? isZh
-                          ? `本页尚未跑 AI 盘点，但已关联 ${selectedPageCards.length} 张导入卡片（见下方）。`
-                          : `Not AI-audited yet, but ${selectedPageCards.length} imported card(s) cover this page.`
-                        : isZh
-                          ? "尚未盘点，请点击上方「① 全量逐页盘点」。"
-                          : "Not audited yet. Run Stage 1 above."}
+                        ? t("auditPage.linkedCardsNotAudited", { count: selectedPageCards.length })
+                        : t("auditPage.notAuditedYet")}
                   </div>
                 ) : (
                   <div className="max-h-96 space-y-2 overflow-y-auto pr-1">
                     {selectedPagePoints.map((kp) => {
                       const active = kp.status === "active";
+                      const tierColor =
+                        kp.priorityTier === "S"
+                          ? "text-[var(--ps-negative)]"
+                          : kp.priorityTier === "A"
+                            ? "text-[var(--ps-warning)]"
+                            : "text-[var(--ps-text-secondary)]";
+                      const groundingColor =
+                        kp.groundingStatus === "verified"
+                          ? "text-[var(--ps-positive)]"
+                          : kp.groundingStatus === "vision"
+                            ? "text-[var(--ps-info)]"
+                            : kp.groundingStatus === "weak"
+                              ? "text-[var(--ps-warning)]"
+                              : "text-[var(--ps-text-muted)]";
+                      const groundingLabel =
+                        kp.groundingStatus === "verified"
+                          ? t("auditPage.groundingVerified")
+                          : kp.groundingStatus === "vision"
+                            ? t("auditPage.groundingVision")
+                            : kp.groundingStatus === "weak"
+                              ? t("auditPage.groundingWeak")
+                              : t("auditPage.groundingUnverified");
+
                       return (
                         <div
                           key={kp.id}
                           className={`rounded-lg border p-3 text-xs transition ${
                             active
-                              ? "border-zinc-700 bg-zinc-950/70"
-                              : "border-zinc-800/60 bg-zinc-950/30 opacity-50"
+                              ? "border-[var(--ps-hairline-strong)] bg-[var(--ps-card)]"
+                              : "border-[var(--ps-hairline)] bg-[var(--ps-card)] opacity-50"
                           }`}
                         >
-                          <div className="flex items-center justify-between gap-2">
-                            <div className="flex flex-wrap items-center gap-1.5">
-                              <span
-                                className={`rounded px-1.5 py-0.5 font-mono text-[10px] font-bold ${
-                                  kp.priorityTier === "S"
-                                    ? "bg-rose-500/25 text-rose-200 ring-1 ring-rose-500/40"
-                                    : kp.priorityTier === "A"
-                                      ? "bg-amber-500/25 text-amber-200 ring-1 ring-amber-500/40"
-                                      : kp.priorityTier === "B"
-                                        ? "bg-indigo-500/20 text-indigo-200"
-                                        : kp.priorityTier === "C"
-                                          ? "bg-sky-500/15 text-sky-200"
-                                          : "bg-zinc-800 text-zinc-400"
-                                }`}
-                              >
-                                {kp.priorityTier || "B"}
-                              </span>
-                              <span className="font-medium text-indigo-300">{kp.title}</span>
-                              <span
-                                className={`rounded px-1.5 py-0.5 text-[10px] ${
-                                  kp.groundingStatus === "verified"
-                                    ? "bg-emerald-500/15 text-emerald-300"
-                                    : kp.groundingStatus === "vision"
-                                      ? "bg-sky-500/15 text-sky-300"
-                                      : kp.groundingStatus === "weak"
-                                        ? "bg-amber-500/15 text-amber-300"
-                                        : "bg-zinc-800 text-zinc-400"
-                                }`}
-                              >
-                                {kp.groundingStatus === "verified"
-                                  ? isZh
-                                    ? "原文已核验"
-                                    : "Verified"
-                                  : kp.groundingStatus === "vision"
-                                    ? isZh
-                                      ? "视觉提取"
-                                      : "Vision"
-                                    : kp.groundingStatus === "weak"
-                                      ? isZh
-                                        ? "弱匹配"
-                                        : "Weak"
-                                      : isZh
-                                        ? "待复核"
-                                        : "Unverified"}
-                              </span>
-                              {kp.cardCount > 0 && (
-                                <span className="rounded bg-indigo-500/15 px-1.5 py-0.5 text-[10px] text-indigo-300">
-                                  {isZh ? `已出 ${kp.cardCount} 卡` : `${kp.cardCount} cards`}
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="min-w-0 space-y-1">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span
+                                  className={`rounded border border-[var(--ps-hairline-strong)] bg-[var(--ps-raised)] px-1.5 py-0.5 font-mono text-[10px] font-semibold tabular-nums ${tierColor}`}
+                                >
+                                  {kp.priorityTier || "B"}
                                 </span>
-                              )}
+                                <span className="font-medium text-[var(--ps-text)]">{kp.title}</span>
+                              </div>
+                              <div className="flex flex-wrap items-center gap-2 text-[11px] text-[var(--ps-text-muted)] tabular-nums">
+                                <span className={groundingColor}>{groundingLabel}</span>
+                                {kp.cardCount > 0 && (
+                                  <>
+                                    <span>·</span>
+                                    <span className="text-[var(--ps-text-secondary)]">
+                                      {t("auditPage.kpCardCount", { count: kp.cardCount })}
+                                    </span>
+                                  </>
+                                )}
+                              </div>
                             </div>
                             <div className="flex shrink-0 items-center gap-1">
                               <button
-                                title={isZh ? "切换考点重要度（影响考试优先级队列）" : "Cycle exam importance"}
+                                title={t("auditPage.cycleImportanceTitle")}
                                 onClick={async () => {
                                   const nextImp = kp.importance >= 3 ? 1 : kp.importance + 1;
                                   await setKpImportance(kp.id, nextImp);
@@ -1250,12 +1174,18 @@ export function AuditPage({ decks, selectedDeckId, onRefreshDecks }: AuditPagePr
                                 }}
                                 className={`flex items-center gap-0.5 rounded border px-1.5 py-0.5 text-[10px] transition ${
                                   kp.importance >= 2
-                                    ? "border-amber-500/50 bg-amber-500/15 text-amber-300"
-                                    : "border-zinc-700 text-zinc-400 hover:border-amber-500/40"
+                                    ? "border-[var(--ps-warning)] bg-[var(--ps-warning-soft)] text-[var(--ps-warning)]"
+                                    : "border-[var(--ps-hairline)] text-[var(--ps-text-secondary)] hover:border-[var(--ps-hairline-strong)]"
                                 }`}
                               >
                                 <Star className="h-3 w-3" />
-                                <span>{kp.importance === 3 ? "核心" : kp.importance === 2 ? "重点" : "普通"}</span>
+                                <span>
+                                  {kp.importance === 3
+                                    ? t("auditPage.impCore")
+                                    : kp.importance === 2
+                                      ? t("auditPage.impKey")
+                                      : t("auditPage.impNormal")}
+                                </span>
                               </button>
                               <button
                                 onClick={async () => {
@@ -1265,18 +1195,18 @@ export function AuditPage({ decks, selectedDeckId, onRefreshDecks }: AuditPagePr
                                   );
                                   if (activeDocId) await refreshActiveDoc(activeDocId);
                                 }}
-                                className="rounded border border-zinc-700 px-1.5 py-0.5 text-[10px] text-zinc-300 hover:border-indigo-500"
+                                className="rounded border border-[var(--ps-hairline)] px-1.5 py-0.5 text-[10px] text-[var(--ps-text-secondary)] hover:border-[var(--ps-accent)]"
                               >
-                                {active ? (isZh ? "保留" : "Keep") : isZh ? "已忽略" : "Ignored"}
+                                {active ? t("auditPage.kpKeep") : t("auditPage.kpIgnored")}
                               </button>
                             </div>
                           </div>
-                          <div className="mt-1 text-zinc-200">
+                          <div className="mt-1.5 text-zinc-200">
                             <RichText text={kp.summary} revealCloze />
                           </div>
                           {kp.priorityReason && (
                             <div className="mt-1.5 text-[10px] text-zinc-400">
-                              {isZh ? "分级依据：" : "Evidence: "}
+                              {t("auditPage.evidencePrefix")}
                               <span className="text-zinc-300">{kp.priorityReason}</span>
                             </div>
                           )}
@@ -1288,10 +1218,11 @@ export function AuditPage({ decks, selectedDeckId, onRefreshDecks }: AuditPagePr
 
                 {selectedPageCards.length > 0 && (
                   <div className="space-y-1.5 border-t border-zinc-800 pt-3">
-                    <div className="text-[11px] font-medium text-zinc-300">
-                      {isZh
-                        ? `本页已关联卡片 (${selectedPageCards.length})`
-                        : `Linked Cards on P.${selectedPage.pageNumber} (${selectedPageCards.length})`}
+                    <div className="text-[11px] font-medium text-zinc-300 tabular-nums">
+                      {t("auditPage.linkedCardsOnPage", {
+                        page: selectedPage.pageNumber,
+                        count: selectedPageCards.length,
+                      })}
                     </div>
                     <div className="max-h-48 space-y-1.5 overflow-y-auto pr-1">
                       {selectedPageCards.map((card) => (
@@ -1300,7 +1231,7 @@ export function AuditPage({ decks, selectedDeckId, onRefreshDecks }: AuditPagePr
                           className="rounded-lg border border-zinc-800 bg-zinc-950/60 px-2.5 py-2 text-[11px]"
                         >
                           <div className="mb-1 flex items-center gap-1.5 text-[10px] text-zinc-400">
-                            <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 font-mono text-emerald-300">
+                            <span className="rounded border border-[var(--ps-hairline)] bg-[var(--ps-raised)] px-1.5 py-0.5 font-mono text-[var(--ps-text-secondary)]">
                               {card.cardType.toUpperCase()}
                             </span>
                             <span>{card.sourceTitle}</span>

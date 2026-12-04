@@ -307,7 +307,7 @@ pub fn init_documents_tables(conn: &Connection) -> Result<(), String> {
 }
 
 #[cfg(target_os = "windows")]
-fn protect_secret(plain: &str) -> String {
+pub(crate) fn protect_secret(plain: &str) -> String {
     use windows::Win32::Foundation::LocalFree;
     use windows::Win32::Security::Cryptography::{
         CryptProtectData, CRYPTPROTECT_UI_FORBIDDEN, CRYPT_INTEGER_BLOB,
@@ -346,7 +346,7 @@ fn protect_secret(plain: &str) -> String {
 }
 
 #[cfg(target_os = "windows")]
-fn unprotect_secret(stored: &str) -> String {
+pub(crate) fn unprotect_secret(stored: &str) -> String {
     use windows::Win32::Foundation::LocalFree;
     use windows::Win32::Security::Cryptography::{
         CryptUnprotectData, CRYPTPROTECT_UI_FORBIDDEN, CRYPT_INTEGER_BLOB,
@@ -387,12 +387,12 @@ fn unprotect_secret(stored: &str) -> String {
 }
 
 #[cfg(not(target_os = "windows"))]
-fn protect_secret(plain: &str) -> String {
+pub(crate) fn protect_secret(plain: &str) -> String {
     plain.to_string()
 }
 
 #[cfg(not(target_os = "windows"))]
-fn unprotect_secret(stored: &str) -> String {
+pub(crate) fn unprotect_secret(stored: &str) -> String {
     stored.to_string()
 }
 
@@ -457,7 +457,7 @@ pub fn create_document_with_pages(
     let total_pages = pages.len() as i64;
     let img_dir = pages_dir_for_doc(&app, &doc_id)?;
 
-    let mut conn = db.0.lock().unwrap();
+    let mut conn = db.0.lock().unwrap_or_else(|e| e.into_inner());
     let tx = conn.transaction().map_err(|e| e.to_string())?;
 
     tx.execute(
@@ -515,7 +515,7 @@ pub fn create_document_with_pages(
 
 #[tauri::command]
 pub fn list_documents(db: State<'_, DbState>) -> Result<Vec<DocumentRecord>, String> {
-    let conn = db.0.lock().unwrap();
+    let conn = db.0.lock().unwrap_or_else(|e| e.into_inner());
     let mut stmt = conn
         .prepare(
             "SELECT id, deck_id, filename, file_type, total_pages, parse_status, created_at
@@ -573,7 +573,7 @@ pub fn delete_document(
     delete_cards: Option<bool>,
 ) -> Result<(), String> {
     {
-        let mut conn = db.0.lock().unwrap();
+        let mut conn = db.0.lock().unwrap_or_else(|e| e.into_inner());
         let tx = conn.transaction().map_err(|e| e.to_string())?;
         if delete_cards.unwrap_or(false) {
             tx.execute(
@@ -609,7 +609,7 @@ pub fn list_document_pages(
     db: State<'_, DbState>,
     document_id: String,
 ) -> Result<Vec<DocumentPageRecord>, String> {
-    let conn = db.0.lock().unwrap();
+    let conn = db.0.lock().unwrap_or_else(|e| e.into_inner());
     let mut stmt = conn
         .prepare(
             "SELECT id, document_id, page_number, raw_text, image_path, page_role, needs_vision, audited, kp_count
@@ -644,7 +644,7 @@ pub fn list_knowledge_points(
     db: State<'_, DbState>,
     document_id: String,
 ) -> Result<Vec<KnowledgePointRecord>, String> {
-    let conn = db.0.lock().unwrap();
+    let conn = db.0.lock().unwrap_or_else(|e| e.into_inner());
     let mut stmt = conn
         .prepare(
             "SELECT
@@ -699,7 +699,7 @@ pub fn save_chunk_audit_result(
     knowledge_points: Vec<SaveKnowledgePointInput>,
     replace_pages: Vec<i64>,
 ) -> Result<(), String> {
-    let mut conn = db.0.lock().unwrap();
+    let mut conn = db.0.lock().unwrap_or_else(|e| e.into_inner());
     let tx = conn.transaction().map_err(|e| e.to_string())?;
 
     // Collect existing KPs on replaced pages so matching titles preserve their stable ID & importance
@@ -839,7 +839,7 @@ pub fn set_kp_importance(
     importance: i64,
 ) -> Result<(), String> {
     let clamped = importance.clamp(1, 3);
-    let conn = db.0.lock().unwrap();
+    let conn = db.0.lock().unwrap_or_else(|e| e.into_inner());
     conn.execute(
         "UPDATE knowledge_points SET importance = ?1 WHERE id = ?2",
         params![clamped, &kp_id],
@@ -859,7 +859,7 @@ pub fn get_deck_exam_context(
     db: State<'_, DbState>,
     deck_id: String,
 ) -> Result<DeckExamContext, String> {
-    let conn = db.0.lock().unwrap();
+    let conn = db.0.lock().unwrap_or_else(|e| e.into_inner());
     let row = conn
         .query_row(
             "SELECT deck_id, teacher_notes, past_exams, study_depth
@@ -890,7 +890,7 @@ pub fn save_deck_exam_context(
     db: State<'_, DbState>,
     context: DeckExamContext,
 ) -> Result<DeckExamContext, String> {
-    let conn = db.0.lock().unwrap();
+    let conn = db.0.lock().unwrap_or_else(|e| e.into_inner());
     let now = Utc::now().to_rfc3339();
     conn.execute(
         "INSERT INTO deck_exam_contexts (deck_id, teacher_notes, past_exams, study_depth, updated_at)
@@ -918,7 +918,7 @@ pub fn update_kp_priorities(
     db: State<'_, DbState>,
     updates: Vec<KpPriorityUpdateInput>,
 ) -> Result<usize, String> {
-    let mut conn = db.0.lock().unwrap();
+    let mut conn = db.0.lock().unwrap_or_else(|e| e.into_inner());
     let tx = conn.transaction().map_err(|e| e.to_string())?;
     let mut updated = 0usize;
 
@@ -964,7 +964,7 @@ pub fn append_missing_knowledge_points(
     document_id: String,
     knowledge_points: Vec<SaveKnowledgePointInput>,
 ) -> Result<usize, String> {
-    let mut conn = db.0.lock().unwrap();
+    let mut conn = db.0.lock().unwrap_or_else(|e| e.into_inner());
     let tx = conn.transaction().map_err(|e| e.to_string())?;
     let ts = Utc::now().timestamp_nanos_opt().unwrap_or_default();
     let mut added = 0usize;
@@ -1077,7 +1077,7 @@ pub fn get_page_image_data_url(
     document_id: String,
     page_number: i64,
 ) -> Result<Option<String>, String> {
-    let conn = db.0.lock().unwrap();
+    let conn = db.0.lock().unwrap_or_else(|e| e.into_inner());
     let path_str: Option<String> = conn
         .query_row(
             "SELECT image_path FROM document_pages WHERE document_id = ?1 AND page_number = ?2",

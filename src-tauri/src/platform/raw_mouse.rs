@@ -34,6 +34,7 @@ mod imp {
 
     static APP_HANDLE: OnceLock<AppHandle> = OnceLock::new();
     static DEBOUNCE: OnceLock<Mutex<DebounceState>> = OnceLock::new();
+    static LAST_MOVE_APM: OnceLock<Mutex<Instant>> = OnceLock::new();
 
     unsafe extern "system" fn wnd_proc(
         hwnd: HWND,
@@ -81,7 +82,23 @@ mod imp {
 
         let mouse = raw.data.mouse;
         let flags = mouse.Anonymous.Anonymous.usButtonFlags as u32;
-        if flags == 0 {
+        if flags != 0 {
+            crate::smart_trigger::record_input_activity();
+        } else {
+            let move_delta = mouse.lLastX.abs().saturating_add(mouse.lLastY.abs());
+            if move_delta >= 40 {
+                let now = Instant::now();
+                let last_move = LAST_MOVE_APM.get_or_init(|| {
+                    Mutex::new(now - Duration::from_secs(1))
+                });
+                if let Ok(mut guard) = last_move.try_lock() {
+                    if now.duration_since(*guard) >= Duration::from_millis(150) {
+                        *guard = now;
+                        drop(guard);
+                        crate::smart_trigger::record_input_activity();
+                    }
+                }
+            }
             return;
         }
 
@@ -102,6 +119,7 @@ mod imp {
             || hk.peek_source.starts_with("Mouse")
             || hk.flag_review.starts_with("Mouse")
             || hk.replay_voice.starts_with("Mouse")
+            || hk.undo.starts_with("Mouse")
             || hk.choices.iter().any(|c| c.starts_with("Mouse"));
 
         if !has_mouse_binding && !state.wheel_mode_enabled && state.mouse_side_mode == "off" {
@@ -118,7 +136,7 @@ mod imp {
                 last_xb2: past,
             })
         });
-        let mut db = debounce.lock().unwrap();
+        let mut db = debounce.lock().unwrap_or_else(|e| e.into_inner());
 
         let wheel_token: Option<&'static str> = if (flags & RI_MOUSE_WHEEL) != 0
             && now.duration_since(db.last_wheel) >= Duration::from_millis(90)
@@ -178,7 +196,7 @@ mod imp {
         }
         if hk.toggle_lock.eq_ignore_ascii_case(token) {
             let store = app.state::<OverlayStore>();
-            let currently_locked = store.0.lock().unwrap().click_through;
+            let currently_locked = store.0.lock().unwrap_or_else(|e| e.into_inner()).click_through;
             let _ = set_overlay_click_through(app.clone(), store, !currently_locked);
             return;
         }
@@ -198,6 +216,8 @@ mod imp {
             Some("flagReview")
         } else if hk.replay_voice.eq_ignore_ascii_case(token) {
             Some("replayVoice")
+        } else if hk.undo.eq_ignore_ascii_case(token) {
+            Some("undoReview")
         } else if hk.choices[0].eq_ignore_ascii_case(token) {
             Some("choice0")
         } else if hk.choices[1].eq_ignore_ascii_case(token) {

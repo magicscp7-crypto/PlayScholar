@@ -492,51 +492,56 @@ export function selectNextKnowledgeUnits(params: {
   return selected;
 }
 
-export function getProbeAngleLabel(angle: ProbeAngle, isZh: boolean): string {
-  switch (angle) {
-    case "scenario_mcq":
-      return isZh ? "情景应用" : "Scenario";
-    case "contrast_trap":
-      return isZh ? "辨析排雷" : "Trap & Contrast";
-    case "variant_cloze":
-      return isZh ? "变式挖空" : "Variant Cloze";
+import i18n from "../i18n";
+
+const PROBE_ANGLE_KEY_MAP: Record<ProbeAngle, string> = {
+  scenario_mcq: "dynamicQuizPage.probeAngles.scenario_mcq",
+  contrast_trap: "dynamicQuizPage.probeAngles.contrast_trap",
+  variant_cloze: "dynamicQuizPage.probeAngles.variant_cloze",
+};
+
+export function getProbeAngleLabel(angle: ProbeAngle, isZh?: boolean): string {
+  if (typeof isZh === "boolean") {
+    return i18n.t(PROBE_ANGLE_KEY_MAP[angle], { lng: isZh ? "zh-CN" : "en-US" });
   }
+  return i18n.t(PROBE_ANGLE_KEY_MAP[angle]);
 }
 
 export function getMasteryLevelMeta(
   level: MasteryLevel,
-  isZh: boolean,
+  isZh?: boolean,
 ): { label: string; colorClass: string; badgeStyle: string } {
+  const lngOpt = typeof isZh === "boolean" ? { lng: isZh ? "zh-CN" : "en-US" } : undefined;
   switch (level) {
     case "mastered":
       return {
-        label: isZh ? "真正掌握" : "Mastered",
-        colorClass: "text-emerald-400",
-        badgeStyle: "border-emerald-500/35 bg-emerald-500/15 text-emerald-300",
+        label: i18n.t("dynamicQuizPage.mastery.mastered", lngOpt),
+        colorClass: "text-[var(--ps-positive)]",
+        badgeStyle: "border-[var(--ps-positive)]/35 bg-[var(--ps-positive-soft)] text-[var(--ps-positive)]",
       };
     case "verified":
       return {
-        label: isZh ? "已验证" : "Verified",
-        colorClass: "text-sky-400",
-        badgeStyle: "border-sky-500/35 bg-sky-500/15 text-sky-300",
+        label: i18n.t("dynamicQuizPage.mastery.verified", lngOpt),
+        colorClass: "text-[var(--ps-info)]",
+        badgeStyle: "border-[var(--ps-info)]/35 bg-[var(--ps-info-soft)] text-[var(--ps-info)]",
       };
     case "developing":
       return {
-        label: isZh ? "发展中" : "Developing",
-        colorClass: "text-indigo-400",
-        badgeStyle: "border-indigo-500/35 bg-indigo-500/15 text-indigo-300",
+        label: i18n.t("dynamicQuizPage.mastery.developing", lngOpt),
+        colorClass: "text-[var(--ps-accent)]",
+        badgeStyle: "border-[var(--ps-accent)]/35 bg-[var(--ps-accent-soft)] text-[var(--ps-accent)]",
       };
     case "fragile":
       return {
-        label: isZh ? "薄弱待固" : "Fragile",
-        colorClass: "text-amber-400",
-        badgeStyle: "border-amber-500/35 bg-amber-500/15 text-amber-300",
+        label: i18n.t("dynamicQuizPage.mastery.fragile", lngOpt),
+        colorClass: "text-[var(--ps-warning)]",
+        badgeStyle: "border-[var(--ps-warning)]/35 bg-[var(--ps-warning-soft)] text-[var(--ps-warning)]",
       };
     default:
       return {
-        label: isZh ? "未测" : "Unseen",
-        colorClass: "text-zinc-400",
-        badgeStyle: "border-zinc-500/30 bg-zinc-500/10 text-zinc-400",
+        label: i18n.t("dynamicQuizPage.mastery.unseen", lngOpt),
+        colorClass: "text-[var(--ps-text-muted)]",
+        badgeStyle: "border-[var(--ps-hairline)] bg-[var(--ps-raised)] text-[var(--ps-text-muted)]",
       };
   }
 }

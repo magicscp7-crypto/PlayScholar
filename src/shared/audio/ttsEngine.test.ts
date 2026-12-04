@@ -1,5 +1,11 @@
-import { describe, expect, it } from "vitest";
-import { cleanSpeechText } from "./ttsEngine";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  buildShadowingSequence,
+  cleanSpeechText,
+  DEFAULT_VOICE_SETTINGS,
+  loadVoiceSettings,
+  type VoiceSettings,
+} from "./ttsEngine";
 
 describe("cleanSpeechText strict EN / ZH language isolation", () => {
   it("strips space-separated ' 中文：...' from Cloze stems in EN mode (never leaks Chinese)", () => {
@@ -75,5 +81,133 @@ describe("cleanSpeechText strict EN / ZH language isolation", () => {
     expect(zh).toContain("处理器管理器协调活动");
     expect(zh).not.toContain("simultaneously");
     expect(zh).not.toContain("Processor Manager");
+  });
+});
+
+describe("buildShadowingSequence and shadowing settings", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("builds default 1 normal + 1 slow + shadow_cue + translation sequence", () => {
+    const steps = buildShadowingSequence({
+      primaryText: "Symmetric multiprocessing shares a single OS kernel.",
+      translationText: "对称多处理系统共享同一个操作系统内核。",
+      settings: { ...DEFAULT_VOICE_SETTINGS, voiceStyle: "shadowing" },
+    });
+
+    expect(steps).toEqual([
+      {
+        phase: "normal",
+        text: "Symmetric multiprocessing shares a single OS kernel.",
+        ratePercent: DEFAULT_VOICE_SETTINGS.ratePercent,
+        repeatIndex: 1,
+        totalRepeats: 1,
+      },
+      {
+        phase: "slow",
+        text: "Symmetric multiprocessing shares a single OS kernel.",
+        ratePercent: -20,
+        repeatIndex: 1,
+        totalRepeats: 1,
+      },
+      {
+        phase: "shadow_cue",
+        pauseSec: 4,
+      },
+      {
+        phase: "translation",
+        text: "对称多处理系统共享同一个操作系统内核。",
+        ratePercent: DEFAULT_VOICE_SETTINGS.ratePercent,
+      },
+    ]);
+  });
+
+  it("skips slow steps when shadowingSlowRepeats is 0", () => {
+    const settings: VoiceSettings = {
+      ...DEFAULT_VOICE_SETTINGS,
+      voiceStyle: "shadowing",
+      shadowingNormalRepeats: 2,
+      shadowingSlowRepeats: 0,
+      shadowingPauseSec: 6,
+    };
+    const steps = buildShadowingSequence({
+      primaryText: "Deadlock requires four Coffman conditions.",
+      translationText: "死锁需要四个科夫曼条件。",
+      settings,
+    });
+
+    expect(steps.map((s) => s.phase)).toEqual([
+      "normal",
+      "normal",
+      "shadow_cue",
+      "translation",
+    ]);
+    expect(steps[0].repeatIndex).toBe(1);
+    expect(steps[1].repeatIndex).toBe(2);
+    expect(steps[1].totalRepeats).toBe(2);
+    expect(steps[2].pauseSec).toBe(6);
+  });
+
+  it("skips translation when shadowingSpeakTranslation is false or translationText is empty", () => {
+    const disabledSteps = buildShadowingSequence({
+      primaryText: "Cache coherence keeps shared data consistent.",
+      translationText: "缓存一致性保证共享数据一致。",
+      settings: {
+        ...DEFAULT_VOICE_SETTINGS,
+        shadowingSpeakTranslation: false,
+      },
+    });
+    expect(disabledSteps.some((s) => s.phase === "translation")).toBe(false);
+
+    const blankSteps = buildShadowingSequence({
+      primaryText: "Cache coherence keeps shared data consistent.",
+      translationText: "   ",
+      settings: {
+        ...DEFAULT_VOICE_SETTINGS,
+        shadowingSpeakTranslation: true,
+      },
+    });
+    expect(blankSteps.some((s) => s.phase === "translation")).toBe(false);
+  });
+
+  it("defaults voiceStyle to 'quiz' and clamps out-of-range shadowing settings", () => {
+    expect(DEFAULT_VOICE_SETTINGS.voiceStyle).toBe("quiz");
+
+    const rawStored = JSON.stringify({
+      voiceStyle: "invalid_mode",
+      shadowingNormalRepeats: 10,
+      shadowingSlowRepeats: -3,
+      shadowingSlowRatePercent: -90,
+      shadowingPauseSec: 42,
+    });
+    vi.stubGlobal("localStorage", {
+      getItem: () => rawStored,
+    });
+
+    const loaded = loadVoiceSettings();
+    expect(loaded.voiceStyle).toBe("quiz");
+    expect(loaded.shadowingNormalRepeats).toBe(3);
+    expect(loaded.shadowingSlowRepeats).toBe(0);
+    expect(loaded.shadowingSlowRatePercent).toBe(-35);
+    expect(loaded.shadowingPauseSec).toBe(10);
+
+    const clampedSteps = buildShadowingSequence({
+      primaryText: "Pipelining overlaps instruction stages.",
+      settings: {
+        ...DEFAULT_VOICE_SETTINGS,
+        shadowingNormalRepeats: 0,
+        shadowingSlowRepeats: 5,
+        shadowingSlowRatePercent: 10,
+        shadowingPauseSec: 1,
+      },
+    });
+    const normalSteps = clampedSteps.filter((s) => s.phase === "normal");
+    const slowSteps = clampedSteps.filter((s) => s.phase === "slow");
+    const cueStep = clampedSteps.find((s) => s.phase === "shadow_cue");
+    expect(normalSteps).toHaveLength(1);
+    expect(slowSteps).toHaveLength(3);
+    expect(slowSteps[0].ratePercent).toBe(-5);
+    expect(cueStep?.pauseSec).toBe(2);
   });
 });

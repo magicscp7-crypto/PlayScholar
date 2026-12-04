@@ -51,6 +51,9 @@
     "shortDescription": "Learn While Playing — Floating Study Overlay & FSRS Companion",
     "longDescription": "PlayScholar combines 100% courseware exam coverage with an anti-cheat-safe non-activating floating HUD, FSRS spaced repetition, and hands-free Edge-TTS voice study.",
     "licenseFile": "../LICENSE",
+    "externalBin": [
+      "binaries/playscholar-mcp"
+    ],
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",

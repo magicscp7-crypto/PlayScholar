@@ -19,6 +19,10 @@ fn default_replay_voice() -> String {
     "MouseX1".to_string()
 }
 
+fn default_undo_hotkey() -> String {
+    "Ctrl+Alt+Z".to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProfileHotkeys {
@@ -33,6 +37,8 @@ pub struct ProfileHotkeys {
     pub prev_option: String,
     #[serde(default = "default_next_option")]
     pub next_option: String,
+    #[serde(default = "default_undo_hotkey")]
+    pub undo: String,
     pub choices: [String; 4],
 }
 
@@ -47,6 +53,7 @@ impl Default for ProfileHotkeys {
             replay_voice: "MouseX1".to_string(),
             prev_option: "MouseWheelUp".to_string(),
             next_option: "MouseWheelDown".to_string(),
+            undo: default_undo_hotkey(),
             choices: ["".to_string(), "".to_string(), "".to_string(), "".to_string()],
         }
     }
@@ -243,6 +250,7 @@ fn default_profiles() -> Vec<GameProfileRecord> {
                 replay_voice: "MouseX1".to_string(),
                 prev_option: "Alt+Q".to_string(),
                 next_option: "Alt+E".to_string(),
+                undo: default_undo_hotkey(),
                 choices: [
                     "Alt+1".to_string(),
                     "Alt+2".to_string(),
@@ -280,6 +288,7 @@ fn default_profiles() -> Vec<GameProfileRecord> {
                 replay_voice: "MouseX1".to_string(),
                 prev_option: "Alt+Q".to_string(),
                 next_option: "Alt+E".to_string(),
+                undo: default_undo_hotkey(),
                 choices: [
                     "Alt+1".to_string(),
                     "Alt+2".to_string(),
@@ -323,6 +332,7 @@ fn default_profiles() -> Vec<GameProfileRecord> {
                 replay_voice: "MouseX1".to_string(),
                 prev_option: "Alt+Q".to_string(),
                 next_option: "Alt+E".to_string(),
+                undo: default_undo_hotkey(),
                 choices: [
                     "Alt+1".to_string(),
                     "Alt+2".to_string(),
@@ -360,6 +370,7 @@ fn default_profiles() -> Vec<GameProfileRecord> {
                 replay_voice: "MouseX1".to_string(),
                 prev_option: "Alt+Q".to_string(),
                 next_option: "Alt+E".to_string(),
+                undo: default_undo_hotkey(),
                 choices: [
                     "Alt+1".to_string(),
                     "Alt+2".to_string(),
@@ -423,7 +434,7 @@ fn row_to_profile(row: &rusqlite::Row<'_>) -> rusqlite::Result<GameProfileRecord
     let procs_json: String = row.get(4)?;
     let hotkeys_json: String = row.get(13)?;
     let process_names = serde_json::from_str::<Vec<String>>(&procs_json).unwrap_or_default();
-    let hotkeys = serde_json::from_str::<ProfileHotkeys>(&hotkeys_json).unwrap_or(ProfileHotkeys {
+    let hotkeys = serde_json::from_str::<ProfileHotkeys>(&hotkeys_json).unwrap_or_else(|_| ProfileHotkeys {
         panic: "Alt+Backquote".into(),
         toggle_lock: "Ctrl+Shift+L".into(),
         flip: "Alt+Space".into(),
@@ -432,6 +443,7 @@ fn row_to_profile(row: &rusqlite::Row<'_>) -> rusqlite::Result<GameProfileRecord
         replay_voice: "MouseX1".into(),
         prev_option: "Alt+Q".into(),
         next_option: "Alt+E".into(),
+        undo: default_undo_hotkey(),
         choices: ["Alt+1".into(), "Alt+2".into(), "Alt+3".into(), "Alt+4".into()],
     });
 
@@ -506,7 +518,7 @@ pub fn find_profile_by_id(
 
 #[tauri::command]
 pub fn list_game_profiles(db: State<'_, DbState>) -> Result<Vec<GameProfileRecord>, String> {
-    let conn = db.0.lock().unwrap();
+    let conn = db.0.lock().unwrap_or_else(|e| e.into_inner());
     query_all_profiles(&conn)
 }
 
@@ -516,7 +528,7 @@ pub fn upsert_game_profile(
     db: State<'_, DbState>,
     profile: GameProfileRecord,
 ) -> Result<GameProfileRecord, String> {
-    let conn = db.0.lock().unwrap();
+    let conn = db.0.lock().unwrap_or_else(|e| e.into_inner());
     let now = Utc::now().to_rfc3339();
     let id = if profile.id.trim().is_empty() {
         format!(
@@ -616,7 +628,7 @@ pub fn upsert_game_profile(
         .state::<crate::overlay::OverlayStore>()
         .0
         .lock()
-        .unwrap()
+        .unwrap_or_else(|e| e.into_inner())
         .active_profile_id
         .clone();
     if saved.id == active_id {
@@ -633,7 +645,7 @@ pub fn delete_game_profile(
     db: State<'_, DbState>,
     profile_id: String,
 ) -> Result<(), String> {
-    let conn = db.0.lock().unwrap();
+    let conn = db.0.lock().unwrap_or_else(|e| e.into_inner());
     conn.execute(
         "DELETE FROM game_profiles WHERE id = ?1 AND is_builtin = 0",
         params![&profile_id],
@@ -670,7 +682,7 @@ pub fn persist_overlay_geometry_if_changed(
     }
 
     let db = app.state::<DbState>();
-    let conn = db.0.lock().unwrap();
+    let conn = db.0.lock().unwrap_or_else(|e| e.into_inner());
     let existing = find_profile_by_id(&conn, profile_id)?;
     if let Some(ref rec) = existing {
         if rec.x == logical_x
@@ -712,7 +724,7 @@ pub fn save_overlay_geometry(
     let logical_w = (size.width as f64 / scale).round() as i64;
     let logical_h = (size.height as f64 / scale).round() as i64;
 
-    let conn = db.0.lock().unwrap();
+    let conn = db.0.lock().unwrap_or_else(|e| e.into_inner());
     conn.execute(
         "UPDATE game_profiles SET x = ?1, y = ?2, width = ?3, height = ?4 WHERE id = ?5",
         params![logical_x, logical_y, logical_w, logical_h, &profile_id],

@@ -1,15 +1,39 @@
 import i18n from "i18next";
 import { initReactI18next } from "react-i18next";
+import coreLocale from "./locales/core";
+import decksAuditLocale from "./locales/decksAudit";
+import quizExamLocale from "./locales/quizExam";
+import profilesSettingsLocale from "./locales/profilesSettings";
+import overlayLocale from "./locales/overlay";
 
-const resources = {
-  "zh-CN": {
-    translation: {
+type TranslationRecord = Record<string, unknown>;
+
+function isPlainObject(value: unknown): value is TranslationRecord {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function deepMerge(target: TranslationRecord, source: TranslationRecord): TranslationRecord {
+  const result: TranslationRecord = { ...target };
+  for (const [key, value] of Object.entries(source)) {
+    const existing = result[key];
+    if (isPlainObject(existing) && isPlainObject(value)) {
+      result[key] = deepMerge(existing, value);
+    } else {
+      result[key] = value;
+    }
+  }
+  return result;
+}
+
+const baseZhCN: TranslationRecord = {
       appName: "PlayScholar",
       tagline: "边玩边学 · 零遗漏悬浮刷题与记忆工具",
       nav: {
         dashboard: "学习总览",
         decks: "课件与卡组",
         audit: "覆盖核对表",
+        dynamicQuiz: "动态考官",
+        mockExam: "模拟考",
         postMatch: "赛后复盘",
         profiles: "游戏预设",
         settings: "模型与设置",
@@ -19,6 +43,18 @@ const resources = {
         hide: "隐藏悬浮窗",
         locked: "穿透已锁（防误触）",
         unlocked: "已解锁（可点击/拖拽）",
+        unlockedPill: "已解锁 · 可拖拽",
+        more: "更多",
+        studyModeStatic: "静态",
+        studyModeMixed: "混合",
+        studyModeDynamic: "AI实时",
+        studyModeTitle: "点击切换：静态卡库 / 混合穿插 / AI 实时",
+        orderSmart: "智能",
+        orderSeq: "顺序",
+        orderShuf: "乱序",
+        orderTitle: "点击切换出题顺序：智能 / 顺序(按页码) / 乱序",
+        replayVoice: "重播语音",
+        voiceLoop: "语音磨耳朵模式 (Voice Loop)",
         panic: "一键隐身 + 静音",
         panicRestored: "恢复悬浮窗",
         opacity: "透明度",
@@ -53,6 +89,15 @@ const resources = {
         confidenceGuess: "蒙",
         confidenceToggleTitle: "作答把握（稳/蒙）：蒙对将自动降为 Hard，高信心答错重点标记",
         highConfidenceMiss: "高信心误选 · 已重点标记",
+        undoLabel: "撤销",
+        undoHint: "撤销 {{hotkey}}",
+        undoTooltip: "撤销上一题评分（5 秒内有效）",
+        sessionGoalLabel: "本局微目标",
+        sessionGoalDesc:
+          "单局达到指定题数时静默轻提示；设为「关闭」时顶部进度条按今日总进度显示",
+        sessionGoalCount: "{{count}} 题",
+        sessionGoalOff: "关闭",
+        sessionGoalReached: "本局目标达成 {{done}}/{{goal}}",
       },
       ratings: {
         again: "重来 (Again)",
@@ -67,6 +112,7 @@ const resources = {
         action_bar_desc: "顶部防遮挡横条 · 全穿透锁 + 小键盘隔离 · 适合《第五人格》等",
         desktop_card: "通用桌面 / 摸鱼伴学",
         desktop_card_desc: "标准磨砂卡片 · 自由停靠 · 适合日常学习与观影伴学",
+        hotkeyUndo: "撤销上一题评分",
       },
       dashboard: {
         readyTitle: "学习总览",
@@ -80,6 +126,8 @@ const resources = {
         newCards: "新学",
         learningCards: "学习中",
         masteredCards: "已精通",
+        streakFreezeTooltip:
+          "连胜冻结卡 {{count}}/{{max}}：每连续复习 7 天自动获得 1 张（最多 2 张），漏刷 1 天时自动消耗以保住连胜",
         borderlessTip:
           "使用外部置顶窗口（零 DLL 注入 / 零内存读取），游戏内请设为无边框窗口化以保持置顶",
       },
@@ -126,16 +174,67 @@ const resources = {
         delete: "删除",
         edit: "编辑",
       },
-    },
-  },
-  "en-US": {
-    translation: {
+      errorBoundary: {
+        title: "界面出现异常",
+        unknownError: "发生未知错误",
+        reload: "重新加载窗口",
+      },
+      fonts: {
+        sectionTitle: "外观与字体",
+        sectionDesc:
+          "自定义界面无衬线字体、代码等宽字体与中文回退字体；支持下载开源字体包或导入本地 .ttf / .otf / .woff2 文件，实时同步至主窗口与游戏悬浮窗。",
+        resetDefaults: "恢复系统默认",
+        uiFontLabel: "界面主字体 (UI Sans)",
+        monoFontLabel: "等宽字体 (Code / Monospace)",
+        cjkFallbackLabel: "中文回退字体（可选，搭配西文字体包）",
+        systemDefault: "系统默认栈",
+        noneOption: "无（跟随系统回退）",
+        groupSystem: "系统内置字体",
+        groupPacks: "已安装官方字体包",
+        groupCustom: "已导入自定义字体",
+        customSystemPlaceholder: "或输入本机已安装字体名，如 HarmonyOS Sans SC",
+        customMonoPlaceholder: "或输入本机等宽字体名，如 Fira Code",
+        previewTitle: "实时排版预览",
+        previewSampleText: "边玩边学 · PlayScholar 实时记忆引擎确保每个知识点清晰易读、零遗漏覆盖。",
+        previewDigitsLabel: "等宽数字 (.tnum)：",
+        previewCodeLabel: "代码片段：",
+        packsTitle: "官方开源字体包目录",
+        packsSubtitle: "从固定 GitHub Releases 安全下载至本地应用目录（仅限官方域名 HTTPS）",
+        roleSans: "界面",
+        roleMono: "等宽",
+        roleCjk: "中文",
+        installedBadge: "已安装",
+        activeBadge: "使用中",
+        download: "下载",
+        downloading: "下载中 {{pct}}%",
+        apply: "应用",
+        delete: "删除",
+        customFontsTitle: "本地自定义字体导入",
+        customFontsHint: "支持 .ttf、.otf、.woff2 格式（单文件上限 40 MB）",
+        importButton: "导入本地字体文件",
+        importing: "导入中...",
+        noCustomFonts: "尚未导入自定义字体文件。",
+        applyAsUi: "设为界面",
+        applyAsMono: "设为等宽",
+        applyAsCjk: "设为中文回退",
+        sizeMb: "{{mb}} MB",
+        statusApplied: "已应用字体「{{name}}」",
+        statusDownloaded: "字体包「{{name}}」下载安装完成",
+        statusImported: "已导入自定义字体「{{name}}」",
+        statusDeleted: "已移除字体资源",
+        statusReset: "已恢复系统默认字体栈",
+      },
+  };
+
+const baseEnUS: TranslationRecord = {
       appName: "PlayScholar",
       tagline: "Learn While Playing · Zero-Omission Floating Study Overlay",
       nav: {
         dashboard: "Dashboard",
         decks: "Decks & Cards",
         audit: "Coverage Audit",
+        dynamicQuiz: "Dynamic Quiz",
+        mockExam: "Mock Exam",
         postMatch: "Post-Match Review",
         profiles: "Game Profiles",
         settings: "AI & Settings",
@@ -145,6 +244,18 @@ const resources = {
         hide: "Hide Overlay",
         locked: "Click-Through Locked",
         unlocked: "Unlocked (Click / Drag)",
+        unlockedPill: "Unlocked · drag",
+        more: "More",
+        studyModeStatic: "Static",
+        studyModeMixed: "Mixed",
+        studyModeDynamic: "Live AI",
+        studyModeTitle: "Switch: Static / Mixed / Live AI",
+        orderSmart: "Smart",
+        orderSeq: "Seq",
+        orderShuf: "Shuf",
+        orderTitle: "Switch order: Smart / Sequential / Shuffle",
+        replayVoice: "Replay Voice",
+        voiceLoop: "Voice Loop Mode",
         panic: "Panic Hide + Mute",
         panicRestored: "Restore Overlay",
         opacity: "Opacity",
@@ -179,6 +290,15 @@ const resources = {
         confidenceGuess: "Guess",
         confidenceToggleTitle: "Confidence (Sure/Guess): guessed-right auto-grades Hard",
         highConfidenceMiss: "Confident miss · Flagged",
+        undoLabel: "Undo",
+        undoHint: "Undo {{hotkey}}",
+        undoTooltip: "Undo last review (within 5s)",
+        sessionGoalLabel: "Session micro-goal",
+        sessionGoalDesc:
+          "Quietly notes when you reach N cards in one session; when Off, the top bar tracks daily progress",
+        sessionGoalCount: "{{count}}",
+        sessionGoalOff: "Off",
+        sessionGoalReached: "Session goal {{done}}/{{goal}}",
       },
       ratings: {
         again: "Again",
@@ -193,6 +313,7 @@ const resources = {
         action_bar_desc: "Top anti-occlusion bar · Full click-through + Numpad · e.g. Identity V",
         desktop_card: "Desktop Companion",
         desktop_card_desc: "Standard frosted card · Free docking · Study & browsing",
+        hotkeyUndo: "Undo Last Review",
       },
       dashboard: {
         readyTitle: "PlayScholar Dashboard",
@@ -207,6 +328,8 @@ const resources = {
         newCards: "New",
         learningCards: "Learning",
         masteredCards: "Mastered",
+        streakFreezeTooltip:
+          "Streak Freezes {{count}}/{{max}}: earn 1 every 7 consecutive study days (max 2); automatically protects your streak if you miss a day",
         borderlessTip:
           "Anti-Cheat Safe: PlayScholar uses a pure external Windows topmost overlay (zero DLL injection, zero memory reads). Set your game to Borderless Windowed mode for best overlay visibility.",
       },
@@ -253,7 +376,80 @@ const resources = {
         delete: "Delete",
         edit: "Edit",
       },
-    },
+      errorBoundary: {
+        title: "Something went wrong",
+        unknownError: "An unexpected error occurred",
+        reload: "Reload window",
+      },
+      fonts: {
+        sectionTitle: "Appearance & Fonts",
+        sectionDesc:
+          "Customize UI sans, monospace, and CJK fallback fonts. Download official open-source packs or import local .ttf / .otf / .woff2 files with live sync across main and overlay windows.",
+        resetDefaults: "Reset to Defaults",
+        uiFontLabel: "UI Font (Sans)",
+        monoFontLabel: "Monospace Font",
+        cjkFallbackLabel: "CJK Fallback Font (Optional)",
+        systemDefault: "System Default Stack",
+        noneOption: "None (System fallback)",
+        groupSystem: "System Fonts",
+        groupPacks: "Installed Official Packs",
+        groupCustom: "Imported Custom Fonts",
+        customSystemPlaceholder: "Or type any installed OS font family...",
+        customMonoPlaceholder: "Or type any OS monospace font...",
+        previewTitle: "Live Typography Preview",
+        previewSampleText: "Learn While Playing · PlayScholar keeps every slide concept crisp and legible.",
+        previewDigitsLabel: "Tabular Digits (.tnum):",
+        previewCodeLabel: "Code Snippet:",
+        packsTitle: "Official Font Packs",
+        packsSubtitle: "Downloaded securely from pinned GitHub Releases into local app data (HTTPS allowlisted).",
+        roleSans: "Sans",
+        roleMono: "Mono",
+        roleCjk: "CJK",
+        installedBadge: "Installed",
+        activeBadge: "Active",
+        download: "Download",
+        downloading: "Downloading {{pct}}%",
+        apply: "Apply",
+        delete: "Delete",
+        customFontsTitle: "Custom Local Fonts",
+        customFontsHint: "Supports .ttf, .otf, and .woff2 files (up to 40 MB each).",
+        importButton: "Import Local Font File",
+        importing: "Importing...",
+        noCustomFonts: "No custom font files imported yet.",
+        applyAsUi: "Set UI",
+        applyAsMono: "Set Mono",
+        applyAsCjk: "Set CJK",
+        sizeMb: "{{mb}} MB",
+        statusApplied: "Applied font \"{{name}}\"",
+        statusDownloaded: "Downloaded & installed \"{{name}}\"",
+        statusImported: "Imported custom font \"{{name}}\"",
+        statusDeleted: "Removed font resource",
+        statusReset: "Reset fonts to system defaults",
+      },
+};
+
+const localeModules = [
+  coreLocale,
+  decksAuditLocale,
+  quizExamLocale,
+  profilesSettingsLocale,
+  overlayLocale,
+];
+
+let zhCN: TranslationRecord = baseZhCN;
+let enUS: TranslationRecord = baseEnUS;
+
+for (const mod of localeModules) {
+  zhCN = deepMerge(zhCN, mod.zh);
+  enUS = deepMerge(enUS, mod.en);
+}
+
+const resources = {
+  "zh-CN": {
+    translation: zhCN,
+  },
+  "en-US": {
+    translation: enUS,
   },
 };
 
