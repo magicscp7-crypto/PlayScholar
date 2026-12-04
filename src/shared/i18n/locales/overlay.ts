@@ -57,6 +57,9 @@ const zh: Record<string, unknown> = {
     uipiAdminGame: "管理员游戏：热键受限",
     smartTriggerActive: "场景感知运行中 · APM {{apm}}",
     smartTriggerHushed: "高 APM 专注静默中",
+    toggleHotkeysTitle: "查看所有快捷键",
+    hotkeysSheetTitle: "当前生效快捷键",
+    hotkeysGotIt: "知道了",
     probeAngles: {
       scenario_mcq: "情景应用",
       contrast_trap: "辨析排雷",
@@ -146,6 +149,9 @@ const en: Record<string, unknown> = {
     uipiAdminGame: "Admin Game: UIPI",
     smartTriggerActive: "Smart Trigger ON · APM {{apm}}",
     smartTriggerHushed: "High-APM Hush Active",
+    toggleHotkeysTitle: "View all shortcuts",
+    hotkeysSheetTitle: "Active shortcuts",
+    hotkeysGotIt: "Got it",
     probeAngles: {
       scenario_mcq: "Scenario",
       contrast_trap: "Trap & Contrast",

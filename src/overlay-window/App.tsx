@@ -13,6 +13,7 @@ import {
   GripVertical,
   Headphones,
   Hourglass,
+  Keyboard,
   Lock,
   Mic,
   MoreHorizontal,
@@ -20,6 +21,7 @@ import {
   Timer,
   Unlock,
   Volume2,
+  X,
 } from "lucide-react";
 import {
   buildShadowingSequence,
@@ -182,6 +184,7 @@ function loadHideMcqOptions(): boolean {
 }
 
 const VOICE_LOOP_STORAGE_KEY = "playscholar_overlay_voice_enabled_v1";
+const OVERLAY_HOTKEY_LEGEND_SEEN_KEY = "playscholar_overlay_hotkey_legend_seen_v1";
 
 function loadVoiceLoopActive(): boolean {
   try {
@@ -261,6 +264,21 @@ export function OverlayApp() {
   const [shadowPhaseLabel, setShadowPhaseLabel] = useState<string | null>(null);
   const [capsuleCollapsed, setCapsuleCollapsed] = useState(false);
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
+  const [showHotkeySheet, setShowHotkeySheet] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(OVERLAY_HOTKEY_LEGEND_SEEN_KEY) !== "1";
+    } catch {
+      return true;
+    }
+  });
+  const dismissHotkeySheet = () => {
+    setShowHotkeySheet(false);
+    try {
+      localStorage.setItem(OVERLAY_HOTKEY_LEGEND_SEEN_KEY, "1");
+    } catch {
+      // ignore storage failures
+    }
+  };
   const [cardStartedAt, setCardStartedAt] = useState(() => Date.now());
   const [overlay, setOverlay] = useState<OverlayRuntimeState>({
     visible: false,
@@ -1846,6 +1864,7 @@ export function OverlayApp() {
     overlayTheme,
     capsuleCollapsed,
     moreMenuOpen,
+    showHotkeySheet,
     revealed,
     supportRevealed,
     mcqOptionsRevealed,
@@ -2092,20 +2111,42 @@ export function OverlayApp() {
               )}
             </button>
             {effectivelyUnlocked && (
-              <button
-                type="button"
-                onClick={() => setMoreMenuOpen((v) => !v)}
-                aria-expanded={moreMenuOpen}
-                aria-label={t("overlay.more")}
-                title={t("overlay.more")}
-                className={`rounded p-1 transition ${
-                  moreMenuOpen
-                    ? "bg-white/15 text-[#F3F5F8]"
-                    : "text-zinc-300 hover:bg-white/10"
-                }`}
-              >
-                <MoreHorizontal className="h-3.5 w-3.5" />
-              </button>
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (showHotkeySheet) {
+                      dismissHotkeySheet();
+                    } else {
+                      setShowHotkeySheet(true);
+                    }
+                  }}
+                  aria-expanded={showHotkeySheet}
+                  aria-label={t("overlayExtra.toggleHotkeysTitle")}
+                  title={t("overlayExtra.toggleHotkeysTitle")}
+                  className={`rounded p-1 transition ${
+                    showHotkeySheet
+                      ? "bg-white/15 text-[#F3F5F8]"
+                      : "text-zinc-300 hover:bg-white/10"
+                  }`}
+                >
+                  <Keyboard className="h-3.5 w-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setMoreMenuOpen((v) => !v)}
+                  aria-expanded={moreMenuOpen}
+                  aria-label={t("overlay.more")}
+                  title={t("overlay.more")}
+                  className={`rounded p-1 transition ${
+                    moreMenuOpen
+                      ? "bg-white/15 text-[#F3F5F8]"
+                      : "text-zinc-300 hover:bg-white/10"
+                  }`}
+                >
+                  <MoreHorizontal className="h-3.5 w-3.5" />
+                </button>
+              </>
             )}
           </div>
         </div>
@@ -3016,81 +3057,9 @@ export function OverlayApp() {
         )}
         </div>
 
-        {/* Compact Bottom Hotkey Legend (Reflects Exact Active Bindings) */}
-        <div className="mt-2 flex shrink-0 flex-wrap items-center justify-between gap-x-2 gap-y-1 border-t border-white/10 pt-1.5 text-[11px] text-zinc-400">
-          <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1">
-            {overlay.gamepadEnabled && overlay.gamepadStudyMode ? (() => {
-              const gb = overlay.gamepadBindings ?? DEFAULT_GAMEPAD_BINDINGS;
-              const confirmText = formatGamepadToken(gamepadType, gb.flip);
-              const peekText = formatGamepadToken(gamepadType, gb.peekSource);
-              const chordText = formatGamepadToken(gamepadType, gb.toggleStudy);
-              const directChoices = gb.choices
-                .map((tok) => formatGamepadToken(gamepadType, tok))
-                .filter(Boolean);
-              const navLabel = gb.stickNavEnabled
-                ? t("overlayExtra.stickDpadNav")
-                : gb.prevOption || gb.nextOption
-                  ? t("overlayExtra.gamepadNavSuffix", {
-                      keys: `${formatGamepadToken(gamepadType, gb.prevOption)}/${formatGamepadToken(gamepadType, gb.nextOption)}`,
-                    })
-                  : "";
-              return (
-                <span className="inline-flex flex-wrap items-center gap-1 text-amber-200/95">
-                  <Gamepad2 className="h-3 w-3 shrink-0" strokeWidth={1.5} />
-                  {confirmText && (
-                    <Keycap
-                      label={t("overlayExtra.gamepadConfirmLabel", { key: confirmText })}
-                      highlight
-                    />
-                  )}
-                  {directChoices.length > 0 && (
-                    <Keycap
-                      label={t("overlayExtra.gamepadOptLabel", {
-                        keys: directChoices.join("/"),
-                      })}
-                    />
-                  )}
-                  {navLabel && <Keycap label={navLabel} />}
-                  {peekText && (
-                    <Keycap label={t("overlayExtra.gamepadPeekLabel", { key: peekText })} />
-                  )}
-                  {chordText && (
-                    <Keycap label={t("overlayExtra.gamepadExitLabel", { key: chordText })} />
-                  )}
-                </span>
-              );
-            })() : (
-              <>
-                {overlay.activeSafetyTier === "offline_emulator" &&
-                  overlay.gamepadEnabled &&
-                  overlay.dpadRealtimeEnabled && (
-                    <span className="inline-flex items-center gap-1 text-emerald-300/90">
-                      <Gamepad2 className="h-3 w-3 shrink-0" strokeWidth={1.5} />
-                      <Keycap label={t("overlayExtra.dpadNav")} />
-                      <Keycap label={t("overlayExtra.dpadConfirm")} highlight />
-                      <Keycap label={t("overlayExtra.dpadReplay")} />
-                    </span>
-                  )}
-                {cycleLegend && (
-                  <span className="inline-flex items-center gap-1">
-                    <span className="text-[11px] text-zinc-400">{t("overlayExtra.legendNav")}</span>
-                    <Keycap label={cycleLegend} />
-                  </span>
-                )}
-                {flipLabel && (
-                  <span className="inline-flex items-center gap-1">
-                    <span className="text-[11px] text-zinc-400">{t("overlayExtra.legendOk")}</span>
-                    <Keycap label={flipLabel} highlight />
-                  </span>
-                )}
-                {replayLabel && (
-                  <span className="inline-flex items-center gap-1">
-                    <span className="text-[11px] text-zinc-400">{t("overlayExtra.legendReplay")}</span>
-                    <Keycap label={replayLabel} />
-                  </span>
-                )}
-              </>
-            )}
+        {/* Slim Action / Status Footer (Steady State) & Optional On-Demand Hotkey Cheat-Sheet */}
+        {(lastReview || overlay.uipiBlocked) && (
+          <div className="mt-2 flex shrink-0 flex-wrap items-center gap-1.5 border-t border-white/10 pt-1.5 text-[11px] text-zinc-400">
             {lastReview && (
               <button
                 type="button"
@@ -3106,38 +3075,131 @@ export function OverlayApp() {
                 </span>
               </button>
             )}
-            {overlay.clickThrough && !overlay.tempUnlocked && !isNarrowSidebar && (
-              <span className="text-[11px] text-[#C9D1DC]">{t("overlay.altUnlockHint")}</span>
-            )}
             {overlay.uipiBlocked && (
               <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[11px] text-amber-300">
                 {t("overlayExtra.uipiAdminGame")}
               </span>
             )}
           </div>
-          {!isNarrowSidebar && !isSubtitleTicker && (
+        )}
+
+        {showHotkeySheet && (
+          <div className="mt-2 shrink-0 space-y-1.5 rounded-lg border border-white/15 bg-black/45 p-2 text-[11px] text-zinc-400">
+            <div className="flex items-center justify-between gap-2">
+              <span className="inline-flex items-center gap-1 font-medium text-zinc-200">
+                <Keyboard className="h-3 w-3 shrink-0 text-[#E5A93C]" />
+                <span>{t("overlayExtra.hotkeysSheetTitle")}</span>
+              </span>
+              <button
+                type="button"
+                onClick={dismissHotkeySheet}
+                className="inline-flex items-center gap-1 rounded border border-white/15 bg-white/10 px-1.5 py-0.5 text-[10px] font-medium text-zinc-200 transition hover:bg-white/20"
+              >
+                <X className="h-3 w-3 shrink-0" />
+                <span>{t("overlayExtra.hotkeysGotIt")}</span>
+              </button>
+            </div>
             <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+              {overlay.gamepadEnabled && overlay.gamepadStudyMode ? (() => {
+                const gb = overlay.gamepadBindings ?? DEFAULT_GAMEPAD_BINDINGS;
+                const confirmText = formatGamepadToken(gamepadType, gb.flip);
+                const peekText = formatGamepadToken(gamepadType, gb.peekSource);
+                const chordText = formatGamepadToken(gamepadType, gb.toggleStudy);
+                const directChoices = gb.choices
+                  .map((tok) => formatGamepadToken(gamepadType, tok))
+                  .filter(Boolean);
+                const navLabel = gb.stickNavEnabled
+                  ? t("overlayExtra.stickDpadNav")
+                  : gb.prevOption || gb.nextOption
+                    ? t("overlayExtra.gamepadNavSuffix", {
+                        keys: `${formatGamepadToken(gamepadType, gb.prevOption)}/${formatGamepadToken(gamepadType, gb.nextOption)}`,
+                      })
+                    : "";
+                return (
+                  <span className="inline-flex flex-wrap items-center gap-1 text-amber-200/95">
+                    <Gamepad2 className="h-3 w-3 shrink-0" strokeWidth={1.5} />
+                    {confirmText && (
+                      <Keycap
+                        label={t("overlayExtra.gamepadConfirmLabel", { key: confirmText })}
+                        highlight
+                      />
+                    )}
+                    {directChoices.length > 0 && (
+                      <Keycap
+                        label={t("overlayExtra.gamepadOptLabel", {
+                          keys: directChoices.join("/"),
+                        })}
+                      />
+                    )}
+                    {navLabel && <Keycap label={navLabel} />}
+                    {peekText && (
+                      <Keycap label={t("overlayExtra.gamepadPeekLabel", { key: peekText })} />
+                    )}
+                    {chordText && (
+                      <Keycap label={t("overlayExtra.gamepadExitLabel", { key: chordText })} />
+                    )}
+                  </span>
+                );
+              })() : (
+                <>
+                  {overlay.activeSafetyTier === "offline_emulator" &&
+                    overlay.gamepadEnabled &&
+                    overlay.dpadRealtimeEnabled && (
+                      <span className="inline-flex items-center gap-1 text-emerald-300/90">
+                        <Gamepad2 className="h-3 w-3 shrink-0" strokeWidth={1.5} />
+                        <Keycap label={t("overlayExtra.dpadNav")} />
+                        <Keycap label={t("overlayExtra.dpadConfirm")} highlight />
+                        <Keycap label={t("overlayExtra.dpadReplay")} />
+                      </span>
+                    )}
+                  {cycleLegend && (
+                    <span className="inline-flex items-center gap-1">
+                      <span className="text-[11px] text-zinc-400">{t("overlayExtra.legendNav")}</span>
+                      <Keycap label={cycleLegend} />
+                    </span>
+                  )}
+                  {flipLabel && (
+                    <span className="inline-flex items-center gap-1">
+                      <span className="text-[11px] text-zinc-400">{t("overlayExtra.legendOk")}</span>
+                      <Keycap label={flipLabel} highlight />
+                    </span>
+                  )}
+                  {replayLabel && (
+                    <span className="inline-flex items-center gap-1">
+                      <span className="text-[11px] text-zinc-400">{t("overlayExtra.legendReplay")}</span>
+                      <Keycap label={replayLabel} />
+                    </span>
+                  )}
+                </>
+              )}
+              <span className="text-[11px] text-[#C9D1DC]">{t("overlay.altUnlockHint")}</span>
               {lockLabel && (
-                <div className="flex items-center gap-1">
+                <span className="inline-flex items-center gap-1">
                   <span>{t("overlay.lockShort")}</span>
                   <Keycap label={lockLabel} />
-                </div>
+                </span>
               )}
               {peekLabel && (
-                <div className="flex items-center gap-1">
+                <span className="inline-flex items-center gap-1">
                   <span>{t("overlay.peekShort")}</span>
                   <Keycap label={peekLabel} />
-                </div>
+                </span>
               )}
               {panicLabel && (
-                <div className="flex items-center gap-1">
+                <span className="inline-flex items-center gap-1">
                   <span>{t("overlay.panicShort")}</span>
                   <Keycap label={panicLabel} />
-                </div>
+                </span>
+              )}
+              {undoLabel && (
+                <span className="inline-flex items-center gap-1">
+                  <span>{t("overlay.undoLabel")}</span>
+                  <Keycap label={undoLabel} />
+                </span>
               )}
             </div>
-          )}
-        </div>
+          </div>
+        )}
       </div>
     </div>
   );

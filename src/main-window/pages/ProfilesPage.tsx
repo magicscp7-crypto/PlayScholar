@@ -1839,12 +1839,24 @@ export function ProfilesPage({
                     {(() => {
                       const isProfileActive = overlay.activeProfileId === draft.id;
                       const fgExe = liveFgExe || overlay.lastDetectedExe || null;
+                      const isSelfForeground =
+                        Boolean(fgExe && fgExe.trim().toLowerCase() === "playscholar.exe");
                       const fgMatched = Boolean(
                         fgExe &&
+                          !isSelfForeground &&
                           draft.processNames.some(
                             (p) => p.trim().toLowerCase() === fgExe.trim().toLowerCase(),
                           ),
                       );
+                      const savedProcList = (selectedProfile?.processNames ?? [])
+                        .map((p) => p.trim().toLowerCase())
+                        .sort()
+                        .join(",");
+                      const draftProcList = draft.processNames
+                        .map((p) => p.trim().toLowerCase())
+                        .sort()
+                        .join(",");
+                      const targetsUnsaved = savedProcList !== draftProcList;
                       const intervalUnsaved =
                         isProfileActive &&
                         draft.autoPauseIntervalSec !== overlay.autoPauseIntervalSec;
@@ -1863,28 +1875,40 @@ export function ProfilesPage({
                           : null;
 
                       return (
-                        <div className="space-y-1.5 rounded-lg border border-[var(--ps-hairline)] bg-[var(--ps-raised)] px-3 py-2 text-[11px]">
+                        <div className="space-y-2 rounded-lg border border-[var(--ps-hairline)] bg-[var(--ps-raised)] px-3 py-2.5 text-[11px]">
+                          {/* Row 1: Bound Target Processes */}
                           <div className="flex flex-wrap items-center justify-between gap-1.5">
-                            <div className="flex items-center gap-1.5 text-[var(--ps-text-secondary)]">
-                              <span>{t("profilesPage.foregroundLabel")}</span>
-                              <span className="font-mono text-[var(--ps-text)]">
-                                {fgExe ?? t("profilesPage.detecting")}
-                              </span>
-                              <span
-                                className="rounded px-1.5 py-0.5 text-[10px] font-medium"
-                                style={{
-                                  backgroundColor: fgMatched
-                                    ? "var(--ps-positive-soft)"
-                                    : "var(--ps-card)",
-                                  color: fgMatched
-                                    ? "var(--ps-positive)"
-                                    : "var(--ps-text-muted)",
-                                }}
-                              >
-                                {fgMatched
-                                  ? t("profilesPage.matched")
-                                  : t("profilesPage.notMatched")}
-                              </span>
+                            <div className="flex flex-wrap items-center gap-1.5 text-[var(--ps-text-secondary)]">
+                              <span>{t("profilesPage.boundTargetsLabel")}</span>
+                              {draft.processNames.length === 0 ? (
+                                <span className="text-[var(--ps-text-muted)]">
+                                  {t("profilesPage.noBoundTargets")}
+                                </span>
+                              ) : (
+                                draft.processNames.map((exe) => (
+                                  <span
+                                    key={exe}
+                                    className="rounded px-1.5 py-0.5 font-mono text-[10.5px] font-medium"
+                                    style={{
+                                      backgroundColor: "var(--ps-positive-soft)",
+                                      color: "var(--ps-positive)",
+                                    }}
+                                  >
+                                    {exe}
+                                  </span>
+                                ))
+                              )}
+                              {targetsUnsaved && (
+                                <span
+                                  className="rounded px-1.5 py-0.5 text-[10px] font-medium"
+                                  style={{
+                                    backgroundColor: "var(--ps-warning-soft)",
+                                    color: "var(--ps-warning)",
+                                  }}
+                                >
+                                  {t("profilesPage.unsavedTargetsHint")}
+                                </span>
+                              )}
                             </div>
                             <div className="flex flex-wrap items-center gap-1.5">
                               {canQuickAddExternal && lastExternalExe && (
@@ -1917,6 +1941,50 @@ export function ProfilesPage({
                           {pickerAnchor === "diagnostic" && (
                             <div className="pt-1">{renderRunningWindowPicker()}</div>
                           )}
+
+                          {/* Row 2: Live Foreground Focus Status */}
+                          <div className="flex flex-wrap items-center justify-between gap-1.5 border-t border-[var(--ps-hairline)] pt-1.5">
+                            <span className="text-[var(--ps-text-secondary)]">
+                              {t("profilesPage.foregroundLabel")}
+                            </span>
+                            {isSelfForeground ? (
+                              <div className="flex items-center gap-1.5">
+                                <span className="text-[var(--ps-text-muted)]">
+                                  {t("profilesPage.selfForegroundHint")}
+                                </span>
+                                <span
+                                  className="rounded px-1.5 py-0.5 text-[10px] font-medium"
+                                  style={{
+                                    backgroundColor: "var(--ps-card)",
+                                    color: "var(--ps-text-secondary)",
+                                  }}
+                                >
+                                  {t("profilesPage.waitingGameBadge")}
+                                </span>
+                              </div>
+                            ) : (
+                              <div className="flex items-center gap-1.5">
+                                <span className="font-mono text-[var(--ps-text)]">
+                                  {fgExe ?? t("profilesPage.detecting")}
+                                </span>
+                                <span
+                                  className="rounded px-1.5 py-0.5 text-[10px] font-medium"
+                                  style={{
+                                    backgroundColor: fgMatched
+                                      ? "var(--ps-positive-soft)"
+                                      : "var(--ps-card)",
+                                    color: fgMatched
+                                      ? "var(--ps-positive)"
+                                      : "var(--ps-text-muted)",
+                                  }}
+                                >
+                                  {fgMatched
+                                    ? t("profilesPage.matched")
+                                    : t("profilesPage.notMatched")}
+                                </span>
+                              </div>
+                            )}
+                          </div>
 
                           <div className="flex flex-wrap items-center justify-between gap-1.5 border-t border-[var(--ps-hairline)] pt-1.5">
                             <span className="text-[var(--ps-text-secondary)]">
