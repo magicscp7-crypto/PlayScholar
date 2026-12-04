@@ -4,17 +4,18 @@ import { listen } from "@tauri-apps/api/event";
 import {
   Activity,
   AlertTriangle,
+  AppWindow,
   Camera,
-  ChevronDown,
-  ChevronRight,
   Crosshair,
   Gamepad2,
   Keyboard,
   Plus,
+  RefreshCw,
   RotateCcw,
   Save,
   ScanSearch,
   ShieldCheck,
+  SlidersHorizontal,
   Timer,
   Trash2,
 } from "lucide-react";
@@ -33,6 +34,7 @@ import {
 import {
   DEFAULT_GAMEPAD_BINDINGS,
   getForegroundExe,
+  listRunningWindowProcesses,
   loadOverlayThemeId,
   OVERLAY_THEME_PRESETS,
   saveOverlayThemeId,
@@ -42,6 +44,7 @@ import {
   setOverlayProfile,
   subscribeOverlayThemeChanged,
   type OverlayThemeId,
+  type RunningWindowProcess,
 } from "../../shared/ipc/overlay";
 import {
   deleteGameProfile,
@@ -86,6 +89,14 @@ interface ProfilesPageProps {
   onRefreshProfiles: () => Promise<void>;
   onOverlayStateChange: (next: OverlayRuntimeState) => void;
 }
+
+type ProfileEditorTab = "overlay" | "controls" | "smart";
+
+const EDITOR_TABS: { id: ProfileEditorTab; icon: typeof SlidersHorizontal }[] = [
+  { id: "overlay", icon: SlidersHorizontal },
+  { id: "controls", icon: Keyboard },
+  { id: "smart", icon: ScanSearch },
+];
 
 type HotkeySlot =
   | "choice0"
@@ -282,7 +293,10 @@ const IGNORED_FOREGROUND_EXES = new Set([
   "explorer.exe",
   "searchhost.exe",
   "shellexperiencehost.exe",
+  "startmenuexperiencehost.exe",
   "applicationframehost.exe",
+  "textinputhost.exe",
+  "lockapp.exe",
   "taskmgr.exe",
 ]);
 
@@ -344,6 +358,7 @@ export function ProfilesPage({
   const [draft, setDraft] = useState<GameProfileRecord | null>(null);
   const [autoPauseIntervalInput, setAutoPauseIntervalInput] = useState("0");
   const [autoPauseQuotaInput, setAutoPauseQuotaInput] = useState("1");
+  const [editorTab, setEditorTab] = useState<ProfileEditorTab>("overlay");
   const [controlTab, setControlTab] = useState<"kbm" | "gamepad">("kbm");
   const [gamepadType, setGamepadType] = useState<GamepadTypeId>(loadGamepadTypeId);
   const [overlayTheme, setOverlayTheme] = useState<OverlayThemeId>(loadOverlayThemeId);
@@ -373,6 +388,9 @@ export function ProfilesPage({
   const [recordingSlot, setRecordingSlot] = useState<HotkeySlot | null>(null);
   const [recordingGamepadSlot, setRecordingGamepadSlot] = useState<GamepadSlot | null>(null);
   const [newExeInput, setNewExeInput] = useState("");
+  const [pickerAnchor, setPickerAnchor] = useState<"bound" | "diagnostic" | null>(null);
+  const [runningWindows, setRunningWindows] = useState<RunningWindowProcess[]>([]);
+  const [loadingWindows, setLoadingWindows] = useState(false);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [lastRawMouse, setLastRawMouse] = useState<string | null>(null);
   const [lastGamepad, setLastGamepad] = useState<string | null>(null);
@@ -405,7 +423,6 @@ export function ProfilesPage({
   const [smartTriggerSettings, setSmartTriggerSettings] = useState<SmartTriggerSettings>({
     profiles: {},
   });
-  const [smartTriggerExpanded, setSmartTriggerExpanded] = useState(false);
   const [smartTriggerStatus, setSmartTriggerStatus] = useState<SmartTriggerStatus | null>(null);
   const [ocrTesting, setOcrTesting] = useState(false);
   const [ocrTestResult, setOcrTestResult] = useState<OcrTestResult | null>(null);
@@ -452,7 +469,7 @@ export function ProfilesPage({
           if (cancelled || !exe) return;
           setLiveFgExe(exe);
           const lower = exe.toLowerCase();
-          if (lower !== "playscholar.exe" && lower !== "explorer.exe") {
+          if (!IGNORED_FOREGROUND_EXES.has(lower)) {
             setLastExternalExe(exe);
           }
         })
@@ -943,6 +960,119 @@ export function ProfilesPage({
     setNewExeInput("");
   };
 
+  const refreshRunningWindows = async () => {
+    setLoadingWindows(true);
+    try {
+      const list = await listRunningWindowProcesses();
+      setRunningWindows(list);
+    } catch {
+      setRunningWindows([]);
+    } finally {
+      setLoadingWindows(false);
+    }
+  };
+
+  const toggleProcessPicker = (anchor: "bound" | "diagnostic") => {
+    if (pickerAnchor === anchor) {
+      setPickerAnchor(null);
+      return;
+    }
+    setPickerAnchor(anchor);
+    void refreshRunningWindows();
+  };
+
+  const renderRunningWindowPicker = () => {
+    if (!draft) return null;
+    return (
+      <div className="ps-surface-card space-y-2 p-3">
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-[11px] font-medium text-[var(--ps-text)]">
+            {t("profilesPage.runningWindowsTitle")}
+          </span>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => void refreshRunningWindows()}
+              disabled={loadingWindows}
+              className="ps-btn-secondary inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px]"
+            >
+              <RefreshCw
+                className={`h-3 w-3 ${loadingWindows ? "animate-spin" : ""}`}
+              />
+              <span>{t("profilesPage.refreshWindowsBtn")}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setPickerAnchor(null)}
+              className="ps-btn-secondary rounded-md px-2 py-1 text-[11px]"
+            >
+              {t("profilesPage.closePickerBtn")}
+            </button>
+          </div>
+        </div>
+
+        {loadingWindows ? (
+          <div className="py-3 text-center text-[11px] text-[var(--ps-text-muted)]">
+            {t("profilesPage.loadingWindows")}
+          </div>
+        ) : runningWindows.length === 0 ? (
+          <div className="py-3 text-center text-[11px] text-[var(--ps-text-muted)]">
+            {t("profilesPage.noRunningWindows")}
+          </div>
+        ) : (
+          <div className="max-h-48 space-y-1 overflow-y-auto pr-0.5">
+            {runningWindows.map((proc) => {
+              const alreadyAdded = draft.processNames.some(
+                (p) => p.trim().toLowerCase() === proc.exeName.trim().toLowerCase(),
+              );
+              return (
+                <div
+                  key={proc.exeName.toLowerCase()}
+                  className="flex items-center justify-between gap-2 rounded-md border border-[var(--ps-hairline)] bg-[var(--ps-raised)] px-2.5 py-1.5"
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="truncate text-xs text-[var(--ps-text)]" title={proc.windowTitle}>
+                      {proc.windowTitle}
+                    </div>
+                    <div className="truncate font-mono text-[10.5px] text-[var(--ps-text-muted)]">
+                      {proc.exeName}
+                    </div>
+                  </div>
+                  {alreadyAdded ? (
+                    <span
+                      className="shrink-0 rounded-md px-2 py-0.5 text-[10.5px] font-medium"
+                      style={{
+                        backgroundColor: "var(--ps-positive-soft)",
+                        color: "var(--ps-positive)",
+                      }}
+                    >
+                      {t("profilesPage.addedWindowProcessBadge")}
+                    </span>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        addProcessName(proc.exeName);
+                        flashMessage(
+                          t("profilesPage.addedProcessToast", {
+                            exe: proc.exeName,
+                          }),
+                        );
+                      }}
+                      className="shrink-0 rounded-md border border-[var(--ps-accent)] bg-[var(--ps-accent-soft)] px-2 py-0.5 text-[10.5px] font-medium text-[var(--ps-accent)] transition hover:opacity-90"
+                    >
+                      {t("profilesPage.addWindowProcessBtn")}
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+    );
+  };
+
   if (!draft) return null;
 
   const hotkeyRows: { slot: HotkeySlot; label: string; value: string }[] = [
@@ -962,7 +1092,7 @@ export function ProfilesPage({
   ];
 
   return (
-    <div className="space-y-6">
+    <div className="mx-auto max-w-[1160px] space-y-6">
       <header className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-[20px] font-semibold tracking-tight text-[var(--ps-text)]">
@@ -975,21 +1105,30 @@ export function ProfilesPage({
 
         <div className="flex flex-wrap items-center gap-2">
           <button
+            type="button"
             onClick={async () => {
               const next = await setAutoSwitchEnabled(!overlay.autoSwitchEnabled);
               onOverlayStateChange(next);
             }}
-            className={`rounded-lg border px-3 py-1.5 text-xs font-medium transition ${
-              overlay.autoSwitchEnabled
-                ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-300"
-                : "border-zinc-800 bg-zinc-900 text-zinc-400"
-            }`}
+            className="rounded-lg border px-3 py-1.5 text-xs font-medium transition"
+            style={{
+              borderColor: overlay.autoSwitchEnabled
+                ? "color-mix(in srgb, var(--ps-positive) 45%, transparent)"
+                : "var(--ps-hairline-strong)",
+              backgroundColor: overlay.autoSwitchEnabled
+                ? "var(--ps-positive-soft)"
+                : "var(--ps-raised)",
+              color: overlay.autoSwitchEnabled
+                ? "var(--ps-positive)"
+                : "var(--ps-text-secondary)",
+            }}
           >
             {overlay.autoSwitchEnabled
               ? t("profilesPage.autoSwitchOn")
               : t("profilesPage.autoSwitchOff")}
           </button>
           <button
+            type="button"
             onClick={() => void handleCreateCustom()}
             className="ps-btn-primary flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium"
           >
@@ -1003,10 +1142,10 @@ export function ProfilesPage({
       <section className="ps-surface-card space-y-3 p-4">
         <div className="flex items-center justify-between gap-2">
           <div>
-            <div className="text-xs font-medium">
+            <div className="text-xs font-medium text-[var(--ps-text)]">
               {t("profilesPage.overlayLayoutTitle")}
             </div>
-            <div className="text-[11px]" style={{ color: "var(--ps-text-muted)" }}>
+            <div className="text-[11px] text-[var(--ps-text-muted)]">
               {t("profilesPage.overlayLayoutDesc")}
             </div>
           </div>
@@ -1114,7 +1253,7 @@ export function ProfilesPage({
                 </div>
                 <div>
                   <div className="flex items-center justify-between gap-1">
-                    <span className="text-xs font-medium">
+                    <span className="text-xs font-medium text-[var(--ps-text)]">
                       {t(`profilesPage.overlayPresets.${preset.id}.name`)}
                     </span>
                   </div>
@@ -1124,10 +1263,7 @@ export function ProfilesPage({
                   >
                     {t(`profilesPage.overlayPresets.${preset.id}.tag`)}
                   </div>
-                  <div
-                    className="mt-0.5 line-clamp-2 text-[10px] leading-snug"
-                    style={{ color: "var(--ps-text-muted)" }}
-                  >
+                  <div className="mt-0.5 line-clamp-2 text-[10px] leading-snug text-[var(--ps-text-muted)]">
                     {t(`profilesPage.overlayPresets.${preset.id}.desc`)}
                   </div>
                 </div>
@@ -1137,1183 +1273,1467 @@ export function ProfilesPage({
         </div>
       </section>
 
-      {/* Profile Selector Pills */}
-      <div className="flex flex-wrap items-center gap-2">
-        {profiles.map((p) => {
-          const isSelected = p.id === draft.id;
-          const isActive = p.id === overlay.activeProfileId;
-          return (
-            <button
-              key={p.id}
-              onClick={() => setSelectedId(p.id)}
-              className={`flex items-center gap-2 rounded-lg border px-3 py-1.5 text-xs transition ${
-                isSelected
-                  ? "border-[var(--ps-accent)] bg-[var(--ps-accent-soft)] font-medium text-[var(--ps-text)]"
-                  : "border-zinc-800 bg-zinc-900/50 text-zinc-400 hover:border-zinc-700 hover:text-zinc-200"
-              }`}
-            >
-              <span>{p.name}</span>
-              {isActive && (
-                <span className="rounded bg-emerald-500/20 px-1.5 py-0.5 text-[10px] text-emerald-300">
-                  {t("profilesPage.activeBadge")}
-                </span>
-              )}
-            </button>
-          );
-        })}
-      </div>
-
       {lastRawMouse && (
-        <div className="rounded-lg border border-sky-500/30 bg-sky-500/10 px-3 py-1.5 font-mono text-[11px] text-sky-200">
+        <div
+          className="rounded-lg border px-3 py-1.5 font-mono text-[11px]"
+          style={{
+            borderColor: "color-mix(in srgb, var(--ps-info) 35%, transparent)",
+            backgroundColor: "var(--ps-info-soft)",
+            color: "var(--ps-text)",
+          }}
+        >
           {t("profilesPage.liveRawMouse")}
-          <span className="font-semibold text-white">{lastRawMouse}</span>
+          <span className="font-semibold text-[var(--ps-info)]">{lastRawMouse}</span>
         </div>
       )}
 
       {statusMessage && (
-        <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-200">
+        <div
+          className="rounded-lg border px-3 py-2 text-xs"
+          style={{
+            borderColor: "color-mix(in srgb, var(--ps-positive) 40%, transparent)",
+            backgroundColor: "var(--ps-positive-soft)",
+            color: "var(--ps-positive)",
+          }}
+        >
           {statusMessage}
         </div>
       )}
 
-      <div className="grid grid-cols-12 gap-5">
-        {/* Left: General + Process Binding + Anti-Misclick */}
-        <div className="col-span-5 space-y-4 rounded-xl border border-zinc-800/80 bg-zinc-900/40 p-4">
-          <div className="space-y-3">
-            <div>
-              <label className="mb-1 block text-[11px] text-zinc-400">
-                {t("profilesPage.profileNameLabel")}
-              </label>
-              <input
-                value={draft.name}
-                onChange={(e) => setDraft({ ...draft, name: e.target.value })}
-                className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 text-xs text-zinc-100 focus:border-[var(--ps-accent)] focus-visible:outline-none"
-              />
-            </div>
-
-            <div className="grid grid-cols-2 gap-2.5">
-              <div>
-                <label className="mb-1 block text-[11px] text-zinc-400">
-                  {t("profilesPage.archetypeLabel")}
-                </label>
-                <select
-                  value={draft.archetype}
-                  onChange={(e) =>
-                    setDraft({ ...draft, archetype: e.target.value as ProfileArchetype })
-                  }
-                  className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-2 py-1.5 text-xs text-zinc-100 focus-visible:outline-none"
-                >
-                  <option value="turn_based">{t("profilesPage.archetypeTurnBased")}</option>
-                  <option value="action_bar">{t("profilesPage.archetypeActionBar")}</option>
-                  <option value="desktop_card">{t("profilesPage.archetypeDesktopCard")}</option>
-                </select>
-              </div>
-              <div>
-                <label className="mb-1 block text-[11px] text-zinc-400">
-                  {t("profilesPage.cardFilterLabel")}
-                </label>
-                <select
-                  value={draft.cardFilter}
-                  onChange={(e) =>
-                    setDraft({ ...draft, cardFilter: e.target.value as CardFilter })
-                  }
-                  className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-2 py-1.5 text-xs text-zinc-100 focus-visible:outline-none"
-                >
-                  <option value="all">{t("profilesPage.filterAll")}</option>
-                  <option value="mcq">{t("profilesPage.filterMcq")}</option>
-                  <option value="cloze">{t("profilesPage.filterCloze")}</option>
-                </select>
-              </div>
-            </div>
-
-            <div>
-              <div className="mb-1 flex justify-between text-[11px] text-zinc-400">
-                <span>{t("profilesPage.defaultOpacity")}</span>
-                <span>{Math.round(draft.opacity * 100)}%</span>
-              </div>
-              <input
-                type="range"
-                min={0.3}
-                max={1}
-                step={0.02}
-                value={draft.opacity}
-                onChange={(e) => setDraft({ ...draft, opacity: Number(e.target.value) })}
-                className="w-full"
-              />
-            </div>
-
-            <div className="flex items-center justify-between rounded-lg border border-[var(--ps-hairline)] px-3 py-2 text-xs">
-              <span className="text-zinc-300">
-                {t("profilesPage.lockClickThroughDefault")}
-              </span>
-              <input
-                type="checkbox"
-                checked={draft.clickThroughDefault}
-                onChange={(e) => setDraft({ ...draft, clickThroughDefault: e.target.checked })}
-              />
-            </div>
-
-            <div>
-              <div className="mb-1 flex justify-between text-[11px] text-zinc-400">
-                <span>{t("profilesPage.hoverWakeupDelay")}</span>
-                <span>{draft.hoverWakeupMs ? `${draft.hoverWakeupMs} ms` : "OFF"}</span>
-              </div>
-              <input
-                type="range"
-                min={0}
-                max={600}
-                step={50}
-                value={draft.hoverWakeupMs ?? 0}
-                onChange={(e) => {
-                  const v = Number(e.target.value);
-                  setDraft({ ...draft, hoverWakeupMs: v > 0 ? v : null });
+      <div className="grid grid-cols-12 items-start gap-5">
+        {/* Left: Profile Selector List */}
+        <aside className="ps-surface-card col-span-12 space-y-1 p-2 lg:col-span-4 xl:col-span-3">
+          {profiles.map((p) => {
+            const isSelected = p.id === draft.id;
+            const isActive = p.id === overlay.activeProfileId;
+            const archetypeLabel =
+              p.archetype === "turn_based"
+                ? t("profilesPage.archetypeTurnBased")
+                : p.archetype === "action_bar"
+                  ? t("profilesPage.archetypeActionBar")
+                  : t("profilesPage.archetypeDesktopCard");
+            return (
+              <button
+                key={p.id}
+                type="button"
+                onClick={() => setSelectedId(p.id)}
+                className="flex w-full flex-col gap-1 rounded-lg border px-3 py-2.5 text-left transition"
+                style={{
+                  borderColor: isSelected ? "var(--ps-accent)" : "transparent",
+                  backgroundColor: isSelected ? "var(--ps-accent-soft)" : "transparent",
                 }}
-                className="w-full"
-              />
-            </div>
-
-            {/* Process .exe Binding */}
-            <div className="space-y-2 border-t border-zinc-800 pt-3">
-              <div className="flex items-center justify-between text-[11px] text-zinc-400">
-                <span>{t("profilesPage.boundProcesses")}</span>
-                {overlay.lastDetectedExe && (
-                  <button
-                    onClick={() => addProcessName(overlay.lastDetectedExe!)}
-                    className="text-[var(--ps-accent)] hover:underline"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span
+                    className="truncate text-xs"
+                    style={{
+                      color: isSelected ? "var(--ps-text)" : "var(--ps-text-secondary)",
+                      fontWeight: isSelected ? 600 : 500,
+                    }}
                   >
-                    + {overlay.lastDetectedExe}
-                  </button>
+                    {p.name}
+                  </span>
+                  {isActive && (
+                    <span
+                      className="shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium"
+                      style={{
+                        backgroundColor: "var(--ps-positive-soft)",
+                        color: "var(--ps-positive)",
+                      }}
+                    >
+                      {t("profilesPage.activeBadge")}
+                    </span>
+                  )}
+                </div>
+                <div className="truncate text-[10.5px] text-[var(--ps-text-muted)]">
+                  <span>{archetypeLabel}</span>
+                  {p.processNames.length > 0 && (
+                    <span className="font-mono"> · {p.processNames.slice(0, 2).join(", ")}</span>
+                  )}
+                </div>
+              </button>
+            );
+          })}
+        </aside>
+
+        {/* Right: Tabbed Profile Editor */}
+        <section className="ps-surface-card col-span-12 space-y-5 p-5 lg:col-span-8 xl:col-span-9">
+          {/* Selected Profile Title & Action Header */}
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div className="min-w-0 space-y-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="truncate text-base font-semibold tracking-tight text-[var(--ps-text)]">
+                  {draft.name || t("profilesPage.customProfileDefaultName")}
+                </h2>
+                {draft.id === overlay.activeProfileId && (
+                  <span
+                    className="rounded px-1.5 py-0.5 text-[10px] font-medium"
+                    style={{
+                      backgroundColor: "var(--ps-positive-soft)",
+                      color: "var(--ps-positive)",
+                    }}
+                  >
+                    {t("profilesPage.activeBadge")}
+                  </span>
                 )}
               </div>
-              <div className="flex flex-wrap gap-1.5">
-                {draft.processNames.map((exe) => (
-                  <span
-                    key={exe}
-                    className="inline-flex items-center gap-1 rounded-md border border-zinc-700 bg-zinc-950 px-2 py-0.5 font-mono text-[11px] text-zinc-200"
-                  >
-                    {exe}
-                    <button
-                      onClick={() =>
-                        setDraft({
-                          ...draft,
-                          processNames: draft.processNames.filter((p) => p !== exe),
-                        })
-                      }
-                      className="text-zinc-500 hover:text-[var(--ps-negative)]"
-                    >
-                      ×
-                    </button>
-                  </span>
-                ))}
-              </div>
-              <div className="flex gap-1.5">
-                <input
-                  value={newExeInput}
-                  onChange={(e) => setNewExeInput(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter") addProcessName(newExeInput);
-                  }}
-                  placeholder="e.g. dwrg.exe"
-                  className="flex-1 rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1 text-xs text-zinc-200 focus-visible:outline-none"
-                />
-                <button
-                  onClick={() => addProcessName(newExeInput)}
-                  className="rounded-lg border border-zinc-700 px-2.5 py-1 text-xs text-zinc-300 hover:text-white"
-                >
-                  {t("profilesPage.addProcessBtn")}
-                </button>
+              <div className="flex flex-wrap items-center gap-2 text-[11px] text-[var(--ps-text-muted)]">
+                <span>
+                  {draft.archetype === "turn_based"
+                    ? t("profilesPage.archetypeTurnBased")
+                    : draft.archetype === "action_bar"
+                      ? t("profilesPage.archetypeActionBar")
+                      : t("profilesPage.archetypeDesktopCard")}
+                </span>
+                <span>·</span>
+                <span className="font-mono">
+                  X {draft.x} · Y {draft.y} · W {draft.width} × H {draft.height}
+                </span>
               </div>
             </div>
 
-            {/* Geometry Capture */}
-            <div className="flex items-center justify-between border-t border-zinc-800 pt-3 text-[11px] text-zinc-400">
-              <span>
-                ({draft.x}, {draft.y}) · {draft.width}×{draft.height}
-              </span>
+            <div className="flex flex-wrap items-center gap-2">
+              {draft.isBuiltin ? (
+                <button
+                  type="button"
+                  onClick={() => void handleResetBuiltin()}
+                  className="ps-btn-secondary flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium"
+                >
+                  <RotateCcw className="h-3.5 w-3.5" />
+                  <span>{t("profilesPage.resetDefault")}</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => void handleDelete()}
+                  className="flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition hover:opacity-90"
+                  style={{
+                    borderColor: "color-mix(in srgb, var(--ps-negative) 35%, transparent)",
+                    backgroundColor: "var(--ps-negative-soft)",
+                    color: "var(--ps-negative)",
+                  }}
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                  <span>{t("profilesPage.deleteProfile")}</span>
+                </button>
+              )}
+
               <button
-                onClick={() => void handleCaptureGeometry()}
-                className="flex items-center gap-1 rounded-md border border-[var(--ps-hairline-strong)] bg-[var(--ps-raised)] px-2 py-1 text-[var(--ps-text)] hover:border-[var(--ps-accent)]"
+                type="button"
+                onClick={async () => {
+                  await handleSave();
+                  const next = await setOverlayProfile(draft.id, draft.opacity);
+                  onOverlayStateChange(next);
+                }}
+                className="rounded-lg border px-3 py-1.5 text-xs font-medium transition hover:opacity-90"
+                style={{
+                  borderColor: "var(--ps-accent)",
+                  backgroundColor: "var(--ps-accent-soft)",
+                  color: "var(--ps-accent)",
+                }}
               >
-                <Crosshair className="h-3 w-3 text-[var(--ps-accent)]" />
-                <span>{t("profilesPage.captureOverlayPos")}</span>
+                {t("profilesPage.saveAndActivate")}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => void handleSave()}
+                className="ps-btn-primary flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-medium"
+              >
+                <Save className="h-3.5 w-3.5" />
+                <span>{t("profilesPage.saveChanges")}</span>
               </button>
             </div>
           </div>
 
-          {/* Safety Policy Tier & Offline Emulator Auto-Pause */}
-          <div className="space-y-2.5 border-t border-zinc-800/80 pt-3">
-            <div>
-              <label className="mb-1 block text-[11px] text-zinc-400">
-                {t("profilesPage.safetyTierLabel")}
-              </label>
-              <select
-                value={draft.safetyTier}
-                onChange={(e) => {
-                  const tier = e.target.value as SafetyTier;
-                  const nextInterval =
-                    tier === "offline_emulator" ? draft.autoPauseIntervalSec : 0;
-                  setAutoPauseIntervalInput(String(nextInterval));
-                  setDraft({
-                    ...draft,
-                    safetyTier: tier,
-                    autoPauseOnStudy: tier === "offline_emulator" ? draft.autoPauseOnStudy : false,
-                    dpadRealtimeEnabled:
-                      tier === "offline_emulator" ? draft.dpadRealtimeEnabled : false,
-                    autoPauseIntervalSec: nextInterval,
-                  });
-                }}
-                className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-2 py-1.5 text-xs text-zinc-100 focus-visible:outline-none"
-              >
-                <option value="online_strict">{t("profilesPage.safetyOnlineStrict")}</option>
-                <option value="offline_emulator">{t("profilesPage.safetyOfflineEmulator")}</option>
-              </select>
-            </div>
-
-            {draft.safetyTier === "offline_emulator" && (
-              <div className="space-y-2.5 rounded-lg border border-amber-500/25 bg-amber-500/5 p-2.5">
-                <label className="flex items-center justify-between gap-2 text-xs text-zinc-200">
-                  <div>
-                    <div>{t("profilesPage.dpadRealtimeTitle")}</div>
-                    <div className="text-[10px] text-zinc-400">
-                      {t("profilesPage.dpadRealtimeDesc")}
-                    </div>
-                  </div>
-                  <input
-                    type="checkbox"
-                    checked={draft.dpadRealtimeEnabled}
-                    onChange={(e) =>
-                      setDraft({ ...draft, dpadRealtimeEnabled: e.target.checked })
-                    }
-                  />
-                </label>
-
-                <label className="flex items-center justify-between gap-2 border-t border-amber-500/15 pt-2 text-xs text-zinc-200">
-                  <span>{t("profilesPage.autoPauseOnChord")}</span>
-                  <input
-                    type="checkbox"
-                    checked={draft.autoPauseOnStudy}
-                    onChange={(e) =>
-                      setDraft({ ...draft, autoPauseOnStudy: e.target.checked })
-                    }
-                  />
-                </label>
-
-                <div className="space-y-2 border-t border-amber-500/15 pt-2">
-                  <div className="flex items-center justify-between gap-2 text-[11px] text-zinc-300">
-                    <span>{t("profilesPage.periodicAutoPauseLabel")}</span>
-                    <div className="flex items-center gap-1.5">
-                      <input
-                        type="number"
-                        inputMode="numeric"
-                        min={0}
-                        step={1}
-                        value={autoPauseIntervalInput}
-                        onChange={(e) => {
-                          const raw = e.target.value;
-                          setAutoPauseIntervalInput(raw);
-                          if (raw.trim() === "") return;
-                          const parsed = Math.floor(Number(raw));
-                          if (Number.isFinite(parsed) && parsed >= 0) {
-                            setDraft({
-                              ...draft,
-                              autoPauseIntervalSec: parsed,
-                            });
-                          }
-                        }}
-                        onBlur={() => {
-                          const parsed = Math.max(
-                            0,
-                            Math.floor(Number(autoPauseIntervalInput) || 0),
-                          );
-                          setAutoPauseIntervalInput(String(parsed));
-                          if (parsed !== draft.autoPauseIntervalSec) {
-                            setDraft({
-                              ...draft,
-                              autoPauseIntervalSec: parsed,
-                            });
-                          }
-                        }}
-                        placeholder="0"
-                        className="w-24 rounded border border-zinc-700 bg-zinc-950 px-2 py-1 text-center font-mono text-[11px] text-zinc-100 focus-visible:outline-none"
+          {/* Linear-Style 1px Hairline Horizontal Sub-Tabs */}
+          <div className="border-b border-[var(--ps-hairline)]">
+            <nav
+              role="tablist"
+              aria-label={t("profilesPage.editorTabs.navAriaLabel")}
+              className="-mb-px flex items-center gap-6 overflow-x-auto"
+            >
+              {EDITOR_TABS.map((tab) => {
+                const active = editorTab === tab.id;
+                const Icon = tab.icon;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    role="tab"
+                    id={`profile-editor-tab-${tab.id}`}
+                    aria-selected={active}
+                    aria-controls={`profile-editor-tabpanel-${tab.id}`}
+                    onClick={() => {
+                      setRecordingSlot(null);
+                      setRecordingGamepadSlot(null);
+                      setEditorTab(tab.id);
+                    }}
+                    className="relative inline-flex shrink-0 items-center gap-2 bg-transparent pb-3 pt-1 text-[13px] transition-colors focus-visible:outline-none"
+                    style={{
+                      color: active ? "var(--ps-text)" : "var(--ps-text-secondary)",
+                      fontWeight: active ? 600 : 500,
+                    }}
+                  >
+                    <Icon
+                      className="h-3.5 w-3.5 shrink-0"
+                      style={{ color: active ? "var(--ps-accent)" : "var(--ps-text-muted)" }}
+                    />
+                    <span>{t(`profilesPage.editorTabs.${tab.id}`)}</span>
+                    {tab.id === "smart" && currentSmartCfg.enabled && (
+                      <span
+                        className="h-1.5 w-1.5 rounded-full"
+                        style={{ backgroundColor: "var(--ps-positive)" }}
                       />
-                      <span className="text-[10px] text-zinc-400">
-                        {t("profilesPage.secondsUnit")}
-                      </span>
-                    </div>
-                  </div>
-
-                  {draft.autoPauseIntervalSec > 0 && (
-                    <div className="flex items-center justify-between gap-2 text-[11px] text-zinc-400">
-                      <span>{t("profilesPage.cardsPerPauseLabel")}</span>
-                      <div className="flex items-center gap-1.5">
-                        <input
-                          type="number"
-                          inputMode="numeric"
-                          min={1}
-                          step={1}
-                          value={autoPauseQuotaInput}
-                          onChange={(e) => {
-                            const raw = e.target.value;
-                            setAutoPauseQuotaInput(raw);
-                            if (raw.trim() === "") return;
-                            const parsed = Math.floor(Number(raw));
-                            if (Number.isFinite(parsed) && parsed >= 1) {
-                              setDraft({
-                                ...draft,
-                                autoPauseCardQuota: parsed,
-                              });
-                            }
-                          }}
-                          onBlur={() => {
-                            const parsed = Math.max(
-                              1,
-                              Math.floor(Number(autoPauseQuotaInput) || 1),
-                            );
-                            setAutoPauseQuotaInput(String(parsed));
-                            if (parsed !== draft.autoPauseCardQuota) {
-                              setDraft({
-                                ...draft,
-                                autoPauseCardQuota: parsed,
-                              });
-                            }
-                          }}
-                          placeholder="1"
-                          className="w-24 rounded border border-zinc-700 bg-zinc-950 px-2 py-1 text-center font-mono text-[11px] text-zinc-100 focus-visible:outline-none"
-                        />
-                        <span className="text-[10px] text-zinc-400">
-                          {t("profilesPage.cardsUnit")}
-                        </span>
-                      </div>
-                    </div>
-                  )}
-
-                  {/* Live Auto-Pause Diagnostics Strip */}
-                  {(() => {
-                    const isProfileActive = overlay.activeProfileId === draft.id;
-                    const fgExe = liveFgExe || overlay.lastDetectedExe || null;
-                    const fgMatched = Boolean(
-                      fgExe &&
-                        draft.processNames.some(
-                          (p) => p.trim().toLowerCase() === fgExe.trim().toLowerCase(),
-                        ),
-                    );
-                    const intervalUnsaved =
-                      isProfileActive &&
-                      draft.autoPauseIntervalSec !== overlay.autoPauseIntervalSec;
-                    const canQuickAddExternal = Boolean(
-                      lastExternalExe &&
-                        !draft.processNames.some(
-                          (p) =>
-                            p.trim().toLowerCase() === lastExternalExe.trim().toLowerCase(),
-                        ),
-                    );
-                    const countdownText =
-                      overlay.autoPauseCountdownSec !== null
-                        ? `${Math.floor(overlay.autoPauseCountdownSec / 60)}:${String(
-                            overlay.autoPauseCountdownSec % 60,
-                          ).padStart(2, "0")}`
-                        : null;
-
-                    return (
-                      <div className="space-y-1.5 rounded-md border border-[var(--ps-hairline)] px-2.5 py-2 text-[10.5px]">
-                        <div className="flex flex-wrap items-center justify-between gap-1.5">
-                          <div className="flex items-center gap-1.5 text-zinc-400">
-                            <span>{t("profilesPage.foregroundLabel")}</span>
-                            <span className="font-mono text-zinc-100">
-                              {fgExe ?? t("profilesPage.detecting")}
-                            </span>
-                            <span
-                              className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${
-                                fgMatched
-                                  ? "bg-emerald-500/20 text-emerald-300"
-                                  : "bg-zinc-800 text-zinc-400"
-                              }`}
-                            >
-                              {fgMatched
-                                ? t("profilesPage.matched")
-                                : t("profilesPage.notMatched")}
-                            </span>
-                          </div>
-                          {canQuickAddExternal && lastExternalExe && (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                addProcessName(lastExternalExe);
-                                flashMessage(
-                                  t("profilesPage.addedProcessToast", {
-                                    exe: lastExternalExe,
-                                  }),
-                                );
-                              }}
-                              className="rounded border border-[var(--ps-accent)] bg-[var(--ps-accent-soft)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--ps-accent)] hover:opacity-90"
-                              title={t("profilesPage.addExternalProcessTitle")}
-                            >
-                              + {lastExternalExe}
-                            </button>
-                          )}
-                        </div>
-
-                        <div className="flex flex-wrap items-center justify-between gap-1.5 border-t border-zinc-800/70 pt-1.5">
-                          <span className="text-zinc-400">
-                            {t("profilesPage.timerStatusLabel")}
-                          </span>
-                          {!isProfileActive ? (
-                            <span className="text-amber-300">
-                              {t("profilesPage.profileNotActive")}
-                            </span>
-                          ) : intervalUnsaved ? (
-                            <span className="text-amber-300">
-                              {t("profilesPage.unsavedInterval")}
-                            </span>
-                          ) : overlay.autoPauseIntervalSec <= 0 ? (
-                            <span className="text-zinc-500">
-                              {t("profilesPage.timerOff")}
-                            </span>
-                          ) : overlay.gamepadStudyMode &&
-                            overlay.autoPauseRemainingCards > 0 ? (
-                            <span className="rounded bg-amber-500/20 px-1.5 py-0.5 font-medium text-amber-200">
-                              {t("profilesPage.pausedCardsLeft", {
-                                count: overlay.autoPauseRemainingCards,
-                              })}
-                            </span>
-                          ) : countdownText ? (
-                            <span className="flex items-center gap-1.5 font-mono text-sky-300">
-                              <Timer size={14} strokeWidth={1.75} className="shrink-0" />
-                              <span>{countdownText}</span>
-                              <span className="font-sans text-[10px] text-zinc-400">
-                                {fgMatched
-                                  ? t("profilesPage.timerRunning")
-                                  : t("profilesPage.timerPausedUntilFocus")}
-                              </span>
-                            </span>
-                          ) : (
-                            <span className="text-zinc-400">
-                              {t("profilesPage.waitingEmulatorFocus", {
-                                sec: overlay.autoPauseIntervalSec,
-                              })}
-                            </span>
-                          )}
-                        </div>
-                      </div>
-                    );
-                  })()}
-                </div>
-
-                <div className="flex items-center justify-between gap-2 border-t border-amber-500/15 pt-2 text-[11px] text-zinc-400">
-                  <span>{t("profilesPage.emulatorPauseKeyLabel")}</span>
-                  <input
-                    value={draft.emulatorPauseKey}
-                    onChange={(e) =>
-                      setDraft({ ...draft, emulatorPauseKey: e.target.value })
-                    }
-                    placeholder="F5"
-                    className="w-24 rounded border border-zinc-700 bg-zinc-950 px-2 py-1 text-center font-mono text-xs text-zinc-100 focus-visible:outline-none"
-                  />
-                </div>
-              </div>
-            )}
-          </div>
-        </div>
-
-        {/* Right: Separate Keyboard/Mouse & Gamepad Control Mappings */}
-        <div className="col-span-7 flex flex-col justify-between rounded-xl border border-zinc-800/80 bg-zinc-900/40 p-4">
-          <div className="space-y-3">
-            {/* Control Scheme Tabs (Keyboard & Mouse vs. Gamepad) */}
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-800/80 pb-2.5">
-              <div className="inline-flex items-center rounded-lg border border-zinc-800 bg-zinc-950/80 p-0.5">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setRecordingGamepadSlot(null);
-                    setControlTab("kbm");
-                  }}
-                  className={`flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition ${
-                    controlTab === "kbm"
-                      ? "bg-[var(--ps-accent-soft)] text-[var(--ps-text)] shadow-sm ring-1 ring-[var(--ps-accent)]"
-                      : "text-zinc-400 hover:text-zinc-200"
-                  }`}
-                >
-                  <Keyboard className="h-3.5 w-3.5 text-[var(--ps-accent)]" />
-                  <span>{t("profilesPage.tabKbm")}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setRecordingSlot(null);
-                    setControlTab("gamepad");
-                  }}
-                  className={`flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition ${
-                    controlTab === "gamepad"
-                      ? "bg-[var(--ps-accent-soft)] text-[var(--ps-text)] shadow-sm ring-1 ring-[var(--ps-accent)]"
-                      : "text-zinc-400 hover:text-zinc-200"
-                  }`}
-                >
-                  <Gamepad2 className="h-3.5 w-3.5 text-[var(--ps-accent)]" />
-                  <span>{t("profilesPage.tabGamepad")}</span>
-                  <span
-                    className={`h-1.5 w-1.5 rounded-full ${
-                      overlay.gamepadEnabled ? "bg-[var(--ps-positive)]" : "bg-zinc-600"
-                    }`}
-                  />
-                </button>
-              </div>
-
-              {controlTab === "kbm" ? (
-                duplicateKeys.size > 0 && (
-                  <span className="flex items-center gap-1 text-xs text-[var(--ps-warning)]">
-                    <AlertTriangle className="h-3.5 w-3.5" />
-                    <span>{t("profilesPage.duplicateHotkey")}</span>
-                  </span>
-                )
-              ) : (
-                <div className="flex items-center gap-2">
-                  {overlay.gamepadStudyMode && (
-                    <span className="rounded bg-emerald-500/20 px-1.5 py-0.5 text-[10px] font-medium text-emerald-300">
-                      {t("profilesPage.studyModeOn")}
-                    </span>
-                  )}
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      const next = await setGamepadEnabled(!overlay.gamepadEnabled);
-                      onOverlayStateChange(next);
-                    }}
-                    className={`rounded-lg border px-2.5 py-1 text-[11px] font-medium transition ${
-                      overlay.gamepadEnabled
-                        ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-300"
-                        : "border-zinc-800 bg-zinc-900 text-zinc-400"
-                    }`}
-                  >
-                    {overlay.gamepadEnabled
-                      ? t("profilesPage.gamepadListenOn")
-                      : t("profilesPage.gamepadListenOff")}
-                  </button>
-                </div>
-              )}
-            </div>
-
-            {controlTab === "kbm" ? (
-              <>
-                <div className="text-[11px] text-zinc-400">
-                  {t("profilesPage.kbmHint")}
-                </div>
-
-                {/* One-Click Hybrid & Keyboard Combo Templates */}
-                <div className="flex flex-wrap items-center gap-1.5 rounded-lg border border-[var(--ps-hairline)] p-2">
-                  <span className="mr-1 text-[11px] text-zinc-500">
-                    {t("profilesPage.kbmPresetsLabel")}
-                  </span>
-                  {KEYMAP_TEMPLATES.map((tpl) => {
-                    const tplLabel = t(`profilesPage.keymapTemplates.${tpl.id}`);
-                    return (
-                      <button
-                        key={tpl.id}
-                        onClick={() => {
-                          setDraft({
-                            ...draft,
-                            hotkeys: structuredClone(tpl.hotkeys),
-                          });
-                          flashMessage(t("profilesPage.appliedKbmToast", { name: tplLabel }));
-                        }}
-                        className="rounded-md border border-[var(--ps-hairline-strong)] bg-[var(--ps-raised)] px-2 py-1 text-[11px] text-[var(--ps-text)] transition hover:border-[var(--ps-accent)]"
-                      >
-                        {tplLabel}
-                      </button>
-                    );
-                  })}
-                  <button
-                    onClick={() => {
-                      setDraft({
-                        ...draft,
-                        hotkeys: { ...draft.hotkeys, choices: ["", "", "", ""] },
-                      });
-                    }}
-                    className="ml-auto rounded-md border border-zinc-800 px-2 py-1 text-[11px] text-zinc-400 hover:text-zinc-200"
-                    title={t("profilesPage.clearDirectKeysTitle")}
-                  >
-                    {t("profilesPage.clearDirectKeys")}
-                  </button>
-                </div>
-
-                <div className="space-y-1.5">
-                  {hotkeyRows.map((row) => {
-                    const isRecording = recordingSlot === row.slot;
-                    const isDup = Boolean(row.value) && duplicateKeys.has(row.value);
-                    const quickMouseOptions: { token: string; label: string }[] =
-                      row.slot === "prevOption"
-                        ? [
-                            { token: "MouseWheelUp", label: t("profilesPage.mouseWheelUp") },
-                            { token: "MouseX1", label: t("profilesPage.mouseBack") },
-                            { token: "MouseX2", label: t("profilesPage.mouseForward") },
-                          ]
-                        : row.slot === "nextOption"
-                          ? [
-                              { token: "MouseWheelDown", label: t("profilesPage.mouseWheelDown") },
-                              { token: "MouseX2", label: t("profilesPage.mouseForward") },
-                              { token: "MouseX1", label: t("profilesPage.mouseBack") },
-                            ]
-                          : row.slot === "flip" ||
-                              row.slot === "replayVoice" ||
-                              row.slot === "peekSource" ||
-                              row.slot === "flagReview" ||
-                              row.slot === "toggleLock" ||
-                              row.slot === "panic"
-                            ? [
-                                { token: "MouseX2", label: t("profilesPage.mouseForward") },
-                                { token: "MouseX1", label: t("profilesPage.mouseBack") },
-                                { token: "MouseMiddle", label: t("profilesPage.mouseMiddle") },
-                              ]
-                            : [];
-
-                    return (
-                      <div
-                        key={row.slot}
-                        className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--ps-hairline)] px-3 py-1.5"
-                      >
-                        <span className="text-xs text-zinc-200">{row.label}</span>
-                        <div className="flex items-center gap-1">
-                          {quickMouseOptions.map((opt) => {
-                            const isSelected = row.value === opt.token;
-                            return (
-                              <button
-                                key={opt.token}
-                                type="button"
-                                onClick={() => bindSlot(row.slot, opt.token)}
-                                className="rounded border px-1.5 py-0.5 text-[11px] font-medium transition"
-                                style={{
-                                  borderColor: isSelected ? "var(--ps-accent)" : "var(--ps-hairline-strong)",
-                                  backgroundColor: isSelected ? "var(--ps-accent-soft)" : "var(--ps-card)",
-                                  color: isSelected ? "var(--ps-accent)" : "var(--ps-text-secondary)",
-                                }}
-                              >
-                                {opt.label}
-                              </button>
-                            );
-                          })}
-                          <button
-                            type="button"
-                            onClick={() => setRecordingSlot(isRecording ? null : row.slot)}
-                            className="min-w-28 rounded-md border px-2.5 py-1 font-mono text-xs font-medium transition-colors duration-150"
-                            style={{
-                              borderColor: isRecording
-                                ? "var(--ps-accent)"
-                                : isDup
-                                  ? "var(--ps-negative)"
-                                  : row.value
-                                    ? "var(--ps-hairline-strong)"
-                                    : "var(--ps-hairline)",
-                              backgroundColor: isRecording
-                                ? "var(--ps-accent-soft)"
-                                : row.value
-                                  ? "var(--ps-card)"
-                                  : "var(--ps-raised)",
-                              color: isRecording
-                                ? "var(--ps-accent)"
-                                : isDup
-                                  ? "var(--ps-negative)"
-                                  : row.value
-                                    ? "var(--ps-text)"
-                                    : "var(--ps-text-muted)",
-                            }}
-                          >
-                            {isRecording
-                              ? t("profilesPage.pressKeyOrMouse")
-                              : row.value
-                                ? formatHotkeyLabel(row.value)
-                                : t("profilesPage.unbound")}
-                          </button>
-                          {row.value && (
-                            <button
-                              type="button"
-                              onClick={() => bindSlot(row.slot, "")}
-                              className="rounded px-1.5 py-1 text-[11px] text-zinc-500 hover:text-[var(--ps-negative)]"
-                              title={t("profilesPage.unbindTitle")}
-                            >
-                              ×
-                            </button>
-                          )}
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              </>
-            ) : (() => {
-              const activePad = getGamepadTypePreset(gamepadType);
-              const padLabels = activePad.labels;
-              const gamepadRows: {
-                slot: GamepadSlot;
-                label: string;
-                value: string;
-                hint?: string;
-                accent?: boolean;
-              }[] = [
-                {
-                  slot: "choice0",
-                  label: t("profilesPage.slots.choice0"),
-                  value: activeGamepadBindings.choices[0],
-                },
-                {
-                  slot: "choice1",
-                  label: t("profilesPage.slots.choice1"),
-                  value: activeGamepadBindings.choices[1],
-                },
-                {
-                  slot: "choice2",
-                  label: t("profilesPage.slots.choice2"),
-                  value: activeGamepadBindings.choices[2],
-                },
-                {
-                  slot: "choice3",
-                  label: t("profilesPage.slots.choice3"),
-                  value: activeGamepadBindings.choices[3],
-                },
-                {
-                  slot: "prevOption",
-                  label: t("profilesPage.slots.prevOptionPad"),
-                  value: activeGamepadBindings.prevOption,
-                  hint: activeGamepadBindings.stickNavEnabled
-                    ? t("profilesPage.slots.stickUpHint")
-                    : undefined,
-                },
-                {
-                  slot: "nextOption",
-                  label: t("profilesPage.slots.nextOptionPad"),
-                  value: activeGamepadBindings.nextOption,
-                  hint: activeGamepadBindings.stickNavEnabled
-                    ? t("profilesPage.slots.stickDownHint")
-                    : undefined,
-                },
-                {
-                  slot: "flip",
-                  label: t("profilesPage.slots.flip"),
-                  value: activeGamepadBindings.flip,
-                },
-                {
-                  slot: "replayVoice",
-                  label: t("profilesPage.slots.replayVoice"),
-                  value: activeGamepadBindings.replayVoice,
-                },
-                {
-                  slot: "peekSource",
-                  label: t("profilesPage.slots.peekSource"),
-                  value: activeGamepadBindings.peekSource,
-                },
-                {
-                  slot: "flagReview",
-                  label: t("profilesPage.slots.flagReview"),
-                  value: activeGamepadBindings.flagReview,
-                },
-                {
-                  slot: "toggleStudy",
-                  label: t("profilesPage.slots.toggleStudy"),
-                  value: activeGamepadBindings.toggleStudy,
-                  accent: true,
-                },
-                {
-                  slot: "panic",
-                  label: t("profilesPage.slots.panicPad"),
-                  value: activeGamepadBindings.panic,
-                },
-              ];
-              return (
-              <>
-                {/* Gamepad Hardware Layout Picker (Xbox / Switch / PlayStation) */}
-                <div className="space-y-2 rounded-lg border border-[var(--ps-hairline)] p-2.5">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="text-[11px] font-medium text-zinc-300">
-                      {t("profilesPage.gamepadTypeSection")}
-                    </span>
-                    {lastGamepad && (
-                      <span className="rounded border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 font-mono text-[10px] text-emerald-200">
-                        {t("profilesPage.gamepadLiveSignal", {
-                          signal: formatGamepadToken(gamepadType, lastGamepad),
-                        })}
-                      </span>
                     )}
-                  </div>
-                  <div className="grid grid-cols-3 gap-2">
-                    {GAMEPAD_TYPE_PRESETS.map((preset) => {
-                      const active = gamepadType === preset.id;
-                      const presetName = t(`profilesPage.gamepadTypes.${preset.id}.name`);
-                      return (
-                        <button
-                          key={preset.id}
-                          type="button"
-                          onClick={() => {
-                            setGamepadType(preset.id);
-                            void saveGamepadTypeId(preset.id);
-                            flashMessage(
-                              t("profilesPage.switchedGamepadTypeToast", { name: presetName }),
-                            );
-                          }}
-                          className={`flex flex-col items-start rounded-lg border px-2.5 py-2 text-left transition ${
-                            active
-                              ? "border-[var(--ps-accent)] bg-[var(--ps-accent-soft)] text-[var(--ps-text)]"
-                              : "border-zinc-800 bg-zinc-900/70 text-zinc-300 hover:border-zinc-700 hover:text-white"
-                          }`}
-                        >
-                          <span className="text-xs font-medium">{presetName}</span>
-                          <span className="mt-0.5 font-mono text-[10px] text-zinc-400">
-                            {preset.badge}
-                          </span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                  <div className="text-[11px] text-zinc-400">
-                    {t(`profilesPage.gamepadTypes.${activePad.id}.hint`)}
-                  </div>
-                </div>
-
-                {/* Gamepad Presets (Analogous to KBM Presets) */}
-                <div className="flex flex-wrap items-center gap-1.5 rounded-lg border border-[var(--ps-hairline)] p-2">
-                  <span className="mr-1 text-[11px] text-zinc-500">
-                    {t("profilesPage.gamepadPresetsLabel")}
-                  </span>
-                  {GAMEPAD_BINDING_TEMPLATES.map((tpl) => {
-                    const tplLabel = t(`profilesPage.gamepadTemplates.${tpl.id}`);
-                    return (
-                      <button
-                        key={tpl.id}
-                        type="button"
-                        onClick={() => {
-                          void commitGamepadBindings(
-                            structuredClone(tpl.bindings),
-                            t("profilesPage.appliedGamepadTemplateToast", { name: tplLabel }),
-                          );
-                        }}
-                        className="rounded-md border border-[var(--ps-hairline-strong)] bg-[var(--ps-raised)] px-2 py-1 text-[11px] text-[var(--ps-text)] transition hover:border-[var(--ps-accent)]"
-                      >
-                        {tplLabel}
-                      </button>
-                    );
-                  })}
-                  <button
-                    type="button"
-                    onClick={() => {
-                      void commitGamepadBindings(
-                        { ...activeGamepadBindings, choices: ["", "", "", ""] },
-                        t("profilesPage.clearedGamepadDirectToast"),
-                      );
-                    }}
-                    className="ml-auto rounded-md border border-zinc-800 px-2 py-1 text-[11px] text-zinc-400 hover:text-zinc-200"
-                  >
-                    {t("profilesPage.clearGamepadDirect")}
+                    {active && (
+                      <span
+                        aria-hidden="true"
+                        className="absolute inset-x-0 bottom-0 h-[2px] rounded-full"
+                        style={{ backgroundColor: "var(--ps-accent)" }}
+                      />
+                    )}
                   </button>
-                </div>
+                );
+              })}
+            </nav>
+          </div>
 
-                {/* Analog Stick Navigation Toggle + Recording Hint */}
-                <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--ps-hairline)] px-3 py-1.5 text-[11px]">
-                  <span className="text-zinc-400">
-                    {t("profilesPage.gamepadRecordHint")}
-                  </span>
-                  <label className="flex shrink-0 items-center gap-1.5 text-zinc-200">
+          {/* Tab 1: Overlay & Processes */}
+          {editorTab === "overlay" && (
+            <div
+              role="tabpanel"
+              id="profile-editor-tabpanel-overlay"
+              aria-labelledby="profile-editor-tab-overlay"
+              className="space-y-5"
+            >
+              {/* Core Profile & Overlay Appearance */}
+              <div className="space-y-4">
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <div>
+                    <label className="mb-1 block text-[11px] text-[var(--ps-text-secondary)]">
+                      {t("profilesPage.profileNameLabel")}
+                    </label>
                     <input
-                      type="checkbox"
-                      checked={activeGamepadBindings.stickNavEnabled}
+                      value={draft.name}
+                      onChange={(e) => setDraft({ ...draft, name: e.target.value })}
+                      className="w-full rounded-lg border border-[var(--ps-hairline-strong)] bg-[var(--ps-raised)] px-2.5 py-1.5 text-xs text-[var(--ps-text)] focus:border-[var(--ps-accent)] focus-visible:outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-[11px] text-[var(--ps-text-secondary)]">
+                      {t("profilesPage.safetyTierLabel")}
+                    </label>
+                    <select
+                      value={draft.safetyTier}
                       onChange={(e) => {
-                        void commitGamepadBindings({
-                          ...activeGamepadBindings,
-                          stickNavEnabled: e.target.checked,
+                        const tier = e.target.value as SafetyTier;
+                        const nextInterval =
+                          tier === "offline_emulator" ? draft.autoPauseIntervalSec : 0;
+                        setAutoPauseIntervalInput(String(nextInterval));
+                        setDraft({
+                          ...draft,
+                          safetyTier: tier,
+                          autoPauseOnStudy:
+                            tier === "offline_emulator" ? draft.autoPauseOnStudy : false,
+                          dpadRealtimeEnabled:
+                            tier === "offline_emulator" ? draft.dpadRealtimeEnabled : false,
+                          autoPauseIntervalSec: nextInterval,
                         });
                       }}
-                    />
-                    <span>{t("profilesPage.stickNavLabel")}</span>
-                  </label>
+                      className="w-full rounded-lg border border-[var(--ps-hairline-strong)] bg-[var(--ps-raised)] px-2.5 py-1.5 text-xs text-[var(--ps-text)] focus-visible:outline-none"
+                    >
+                      <option value="online_strict">{t("profilesPage.safetyOnlineStrict")}</option>
+                      <option value="offline_emulator">
+                        {t("profilesPage.safetyOfflineEmulator")}
+                      </option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-[11px] text-[var(--ps-text-secondary)]">
+                      {t("profilesPage.archetypeLabel")}
+                    </label>
+                    <select
+                      value={draft.archetype}
+                      onChange={(e) =>
+                        setDraft({ ...draft, archetype: e.target.value as ProfileArchetype })
+                      }
+                      className="w-full rounded-lg border border-[var(--ps-hairline-strong)] bg-[var(--ps-raised)] px-2.5 py-1.5 text-xs text-[var(--ps-text)] focus-visible:outline-none"
+                    >
+                      <option value="turn_based">{t("profilesPage.archetypeTurnBased")}</option>
+                      <option value="action_bar">{t("profilesPage.archetypeActionBar")}</option>
+                      <option value="desktop_card">
+                        {t("profilesPage.archetypeDesktopCard")}
+                      </option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-[11px] text-[var(--ps-text-secondary)]">
+                      {t("profilesPage.cardFilterLabel")}
+                    </label>
+                    <select
+                      value={draft.cardFilter}
+                      onChange={(e) =>
+                        setDraft({ ...draft, cardFilter: e.target.value as CardFilter })
+                      }
+                      className="w-full rounded-lg border border-[var(--ps-hairline-strong)] bg-[var(--ps-raised)] px-2.5 py-1.5 text-xs text-[var(--ps-text)] focus-visible:outline-none"
+                    >
+                      <option value="all">{t("profilesPage.filterAll")}</option>
+                      <option value="mcq">{t("profilesPage.filterMcq")}</option>
+                      <option value="cloze">{t("profilesPage.filterCloze")}</option>
+                    </select>
+                  </div>
                 </div>
 
-                {/* Independent Opt-In Gamepad Micro-Rumble Feedback */}
-                <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--ps-hairline)] px-3 py-2 text-[11px]">
-                  <div className="min-w-0 flex-1 space-y-0.5">
-                    <div className="flex items-center gap-2">
-                      <span className="font-medium text-[var(--ps-text)]">
-                        {t("profilesPage.feedback.title")}
-                      </span>
-                      <span
-                        className="rounded px-1.5 py-0.5 font-mono text-[10px]"
-                        style={{
-                          backgroundColor: feedbackSettings.gamepadRumbleEnabled
-                            ? "var(--ps-accent-soft)"
-                            : "var(--ps-card)",
-                          color: feedbackSettings.gamepadRumbleEnabled
-                            ? "var(--ps-accent)"
-                            : "var(--ps-text-muted)",
-                        }}
-                      >
-                        {feedbackSettings.gamepadRumbleEnabled
-                          ? t("profilesPage.feedback.badgeOn")
-                          : t("profilesPage.feedback.badgeOff")}
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                  <div>
+                    <div className="mb-1 flex justify-between text-[11px] text-[var(--ps-text-secondary)]">
+                      <span>{t("profilesPage.defaultOpacity")}</span>
+                      <span className="font-mono">{Math.round(draft.opacity * 100)}%</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0.3}
+                      max={1}
+                      step={0.02}
+                      value={draft.opacity}
+                      onChange={(e) => setDraft({ ...draft, opacity: Number(e.target.value) })}
+                      className="w-full"
+                    />
+                  </div>
+                  <div>
+                    <div className="mb-1 flex justify-between text-[11px] text-[var(--ps-text-secondary)]">
+                      <span>{t("profilesPage.hoverWakeupDelay")}</span>
+                      <span className="font-mono">
+                        {draft.hoverWakeupMs ? `${draft.hoverWakeupMs} ms` : "OFF"}
                       </span>
                     </div>
-                    <p className="text-[10.5px] text-[var(--ps-text-secondary)]">
-                      {t("profilesPage.feedback.desc")}
-                    </p>
+                    <input
+                      type="range"
+                      min={0}
+                      max={600}
+                      step={50}
+                      value={draft.hoverWakeupMs ?? 0}
+                      onChange={(e) => {
+                        const v = Number(e.target.value);
+                        setDraft({ ...draft, hoverWakeupMs: v > 0 ? v : null });
+                      }}
+                      className="w-full"
+                    />
                   </div>
-                  <div className="flex shrink-0 items-center gap-2">
-                    <label className="flex cursor-pointer items-center gap-1.5 text-[var(--ps-text)]">
-                      <input
-                        type="checkbox"
-                        checked={feedbackSettings.gamepadRumbleEnabled}
-                        onChange={(e) =>
-                          updateFeedbackSettings({
-                            ...feedbackSettings,
-                            gamepadRumbleEnabled: e.target.checked,
-                          })
-                        }
-                      />
-                      <span>{t("profilesPage.feedback.enableLabel")}</span>
-                    </label>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                  <label className="flex cursor-pointer items-center gap-2 text-xs text-[var(--ps-text)]">
+                    <input
+                      type="checkbox"
+                      checked={draft.clickThroughDefault}
+                      onChange={(e) =>
+                        setDraft({ ...draft, clickThroughDefault: e.target.checked })
+                      }
+                    />
+                    <span>{t("profilesPage.lockClickThroughDefault")}</span>
+                  </label>
+
+                  <div className="flex items-center gap-2.5 text-[11px] text-[var(--ps-text-secondary)]">
+                    <span className="font-mono">
+                      ({draft.x}, {draft.y}) · {draft.width}×{draft.height}
+                    </span>
                     <button
                       type="button"
-                      onClick={() => void triggerGamepadRumble("combo", true)}
-                      className="rounded-md border border-[var(--ps-hairline-strong)] bg-[var(--ps-raised)] px-2 py-1 text-[11px] text-[var(--ps-text)] transition hover:border-[var(--ps-accent)]"
+                      onClick={() => void handleCaptureGeometry()}
+                      className="ps-btn-secondary flex items-center gap-1 rounded-md px-2.5 py-1 text-xs"
                     >
-                      {t("profilesPage.feedback.testBtn")}
+                      <Crosshair className="h-3 w-3 text-[var(--ps-accent)]" />
+                      <span>{t("profilesPage.captureOverlayPos")}</span>
                     </button>
                   </div>
                 </div>
+              </div>
 
-                {/* Section 1: Editable Pause / Study Mode Bindings */}
-                <div className="space-y-1.5">
-                  <div className="flex items-center justify-between px-0.5">
-                    <span className="text-[11px] font-medium text-amber-300">
-                      {t("profilesPage.pauseStudyBindingsHeader", {
-                        name: t(`profilesPage.gamepadTypes.${activePad.id}.name`),
-                      })}
-                    </span>
-                  </div>
-                  {gamepadRows.map((row) => {
-                    const isRecording = recordingGamepadSlot === row.slot;
-                    const displayLabel = formatGamepadToken(gamepadType, row.value);
-                    return (
-                      <div
-                        key={row.slot}
-                        className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--ps-hairline)] px-3 py-1.5"
-                      >
-                        <div className="flex items-center gap-1.5">
-                          <span className="text-xs text-zinc-200">{row.label}</span>
-                          {row.hint && (
-                            <span className="rounded bg-zinc-800/80 px-1.5 py-0.5 text-[10px] text-zinc-400">
-                              {row.hint}
-                            </span>
-                          )}
-                        </div>
-                        <div className="flex items-center gap-1">
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setRecordingGamepadSlot(isRecording ? null : row.slot)
-                            }
-                            className="min-w-28 rounded-md border px-2.5 py-1 font-mono text-xs font-medium transition-colors duration-150"
-                            style={{
-                              borderColor: isRecording
-                                ? "var(--ps-accent)"
-                                : row.accent && row.value
-                                  ? "var(--ps-accent)"
-                                  : row.value
-                                    ? "var(--ps-hairline-strong)"
-                                    : "var(--ps-hairline)",
-                              backgroundColor: isRecording
-                                ? "var(--ps-accent-soft)"
-                                : row.accent && row.value
-                                  ? "var(--ps-accent-soft)"
-                                  : row.value
-                                    ? "var(--ps-card)"
-                                    : "var(--ps-raised)",
-                              color: isRecording
-                                ? "var(--ps-accent)"
-                                : row.value
-                                  ? "var(--ps-text)"
-                                  : "var(--ps-text-muted)",
-                            }}
-                          >
-                            {isRecording
-                              ? t("profilesPage.pressGamepadButton")
-                              : displayLabel || t("profilesPage.unbound")}
-                          </button>
-                          {row.value && (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                const next = assignGamepadSlotUnique(
-                                  activeGamepadBindings,
-                                  row.slot,
-                                  "",
-                                );
-                                void commitGamepadBindings(next);
-                              }}
-                              className="rounded px-1.5 py-1 text-[11px] text-zinc-500 hover:text-[var(--ps-negative)]"
-                              title={t("profilesPage.unbindTitle")}
-                            >
-                              ×
-                            </button>
-                          )}
-                        </div>
-                      </div>
-                    );
-                  })}
+              {/* Bound Game Processes (.exe) */}
+              <div className="space-y-2.5 border-t border-[var(--ps-hairline)] pt-5">
+                <div className="flex items-center justify-between text-[11px] text-[var(--ps-text-secondary)]">
+                  <span>{t("profilesPage.boundProcesses")}</span>
+                  {overlay.lastDetectedExe && (
+                    <button
+                      type="button"
+                      onClick={() => addProcessName(overlay.lastDetectedExe!)}
+                      className="font-mono text-[var(--ps-accent)] hover:underline"
+                    >
+                      + {overlay.lastDetectedExe}
+                    </button>
+                  )}
                 </div>
-
-                {/* Section 2: Real-Time D-Pad Bindings (No Pause) */}
-                <div className="space-y-1.5 border-t border-zinc-800/80 pt-2.5">
-                  <div className="flex flex-wrap items-center justify-between gap-2 px-0.5">
-                    <span className="text-[11px] font-medium text-emerald-300">
-                      {t("profilesPage.dpadSectionTitle")}
-                    </span>
-                    {draft.safetyTier === "offline_emulator" ? (
+                <div className="flex flex-wrap gap-1.5">
+                  {draft.processNames.map((exe) => (
+                    <span
+                      key={exe}
+                      className="inline-flex items-center gap-1 rounded-md border border-[var(--ps-hairline-strong)] bg-[var(--ps-raised)] px-2 py-0.5 font-mono text-[11px] text-[var(--ps-text)]"
+                    >
+                      {exe}
                       <button
                         type="button"
                         onClick={() =>
                           setDraft({
                             ...draft,
-                            dpadRealtimeEnabled: !draft.dpadRealtimeEnabled,
+                            processNames: draft.processNames.filter((p) => p !== exe),
                           })
                         }
-                        className={`rounded border px-2 py-0.5 text-[10px] font-medium transition ${
-                          draft.dpadRealtimeEnabled
-                            ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-300"
-                            : "border-zinc-700 bg-zinc-900 text-zinc-400 hover:text-zinc-200"
+                        className="text-[var(--ps-text-muted)] hover:text-[var(--ps-negative)]"
+                      >
+                        ×
+                      </button>
+                    </span>
+                  ))}
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  <input
+                    value={newExeInput}
+                    onChange={(e) => setNewExeInput(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") addProcessName(newExeInput);
+                    }}
+                    placeholder="e.g. dwrg.exe"
+                    className="min-w-[160px] flex-1 rounded-lg border border-[var(--ps-hairline-strong)] bg-[var(--ps-raised)] px-2.5 py-1.5 text-xs text-[var(--ps-text)] focus:border-[var(--ps-accent)] focus-visible:outline-none"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => addProcessName(newExeInput)}
+                    className="ps-btn-secondary rounded-lg px-3 py-1.5 text-xs font-medium"
+                  >
+                    {t("profilesPage.addProcessBtn")}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => toggleProcessPicker("bound")}
+                    className="ps-btn-secondary inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium"
+                  >
+                    <AppWindow className="h-3.5 w-3.5 text-[var(--ps-accent)]" />
+                    <span>{t("profilesPage.pickRunningWindowBtn")}</span>
+                  </button>
+                </div>
+                {pickerAnchor === "bound" && renderRunningWindowPicker()}
+              </div>
+
+              {/* Offline / Emulator Auto-Pause Settings */}
+              {draft.safetyTier === "offline_emulator" && (
+                <div className="space-y-3 border-t border-[var(--ps-hairline)] pt-5">
+                  <label className="flex cursor-pointer items-center justify-between gap-2 text-xs text-[var(--ps-text)]">
+                    <div>
+                      <div>{t("profilesPage.dpadRealtimeTitle")}</div>
+                      <div className="text-[10.5px] text-[var(--ps-text-muted)]">
+                        {t("profilesPage.dpadRealtimeDesc")}
+                      </div>
+                    </div>
+                    <input
+                      type="checkbox"
+                      checked={draft.dpadRealtimeEnabled}
+                      onChange={(e) =>
+                        setDraft({ ...draft, dpadRealtimeEnabled: e.target.checked })
+                      }
+                    />
+                  </label>
+
+                  <label className="flex cursor-pointer items-center justify-between gap-2 border-t border-[var(--ps-hairline)] pt-3 text-xs text-[var(--ps-text)]">
+                    <span>{t("profilesPage.autoPauseOnChord")}</span>
+                    <input
+                      type="checkbox"
+                      checked={draft.autoPauseOnStudy}
+                      onChange={(e) =>
+                        setDraft({ ...draft, autoPauseOnStudy: e.target.checked })
+                      }
+                    />
+                  </label>
+
+                  <div className="space-y-2.5 border-t border-[var(--ps-hairline)] pt-3">
+                    <div className="flex items-center justify-between gap-2 text-xs text-[var(--ps-text-secondary)]">
+                      <span>{t("profilesPage.periodicAutoPauseLabel")}</span>
+                      <div className="flex items-center gap-1.5">
+                        <input
+                          type="number"
+                          inputMode="numeric"
+                          min={0}
+                          step={1}
+                          value={autoPauseIntervalInput}
+                          onChange={(e) => {
+                            const raw = e.target.value;
+                            setAutoPauseIntervalInput(raw);
+                            if (raw.trim() === "") return;
+                            const parsed = Math.floor(Number(raw));
+                            if (Number.isFinite(parsed) && parsed >= 0) {
+                              setDraft({
+                                ...draft,
+                                autoPauseIntervalSec: parsed,
+                              });
+                            }
+                          }}
+                          onBlur={() => {
+                            const parsed = Math.max(
+                              0,
+                              Math.floor(Number(autoPauseIntervalInput) || 0),
+                            );
+                            setAutoPauseIntervalInput(String(parsed));
+                            if (parsed !== draft.autoPauseIntervalSec) {
+                              setDraft({
+                                ...draft,
+                                autoPauseIntervalSec: parsed,
+                              });
+                            }
+                          }}
+                          placeholder="0"
+                          className="w-24 rounded-md border border-[var(--ps-hairline-strong)] bg-[var(--ps-raised)] px-2 py-1 text-center font-mono text-xs text-[var(--ps-text)] focus-visible:outline-none"
+                        />
+                        <span className="text-[11px] text-[var(--ps-text-muted)]">
+                          {t("profilesPage.secondsUnit")}
+                        </span>
+                      </div>
+                    </div>
+
+                    {draft.autoPauseIntervalSec > 0 && (
+                      <div className="flex items-center justify-between gap-2 text-xs text-[var(--ps-text-secondary)]">
+                        <span>{t("profilesPage.cardsPerPauseLabel")}</span>
+                        <div className="flex items-center gap-1.5">
+                          <input
+                            type="number"
+                            inputMode="numeric"
+                            min={1}
+                            step={1}
+                            value={autoPauseQuotaInput}
+                            onChange={(e) => {
+                              const raw = e.target.value;
+                              setAutoPauseQuotaInput(raw);
+                              if (raw.trim() === "") return;
+                              const parsed = Math.floor(Number(raw));
+                              if (Number.isFinite(parsed) && parsed >= 1) {
+                                setDraft({
+                                  ...draft,
+                                  autoPauseCardQuota: parsed,
+                                });
+                              }
+                            }}
+                            onBlur={() => {
+                              const parsed = Math.max(
+                                1,
+                                Math.floor(Number(autoPauseQuotaInput) || 1),
+                              );
+                              setAutoPauseQuotaInput(String(parsed));
+                              if (parsed !== draft.autoPauseCardQuota) {
+                                setDraft({
+                                  ...draft,
+                                  autoPauseCardQuota: parsed,
+                                });
+                              }
+                            }}
+                            placeholder="1"
+                            className="w-24 rounded-md border border-[var(--ps-hairline-strong)] bg-[var(--ps-raised)] px-2 py-1 text-center font-mono text-xs text-[var(--ps-text)] focus-visible:outline-none"
+                          />
+                          <span className="text-[11px] text-[var(--ps-text-muted)]">
+                            {t("profilesPage.cardsUnit")}
+                          </span>
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Live Auto-Pause Diagnostics Strip */}
+                    {(() => {
+                      const isProfileActive = overlay.activeProfileId === draft.id;
+                      const fgExe = liveFgExe || overlay.lastDetectedExe || null;
+                      const fgMatched = Boolean(
+                        fgExe &&
+                          draft.processNames.some(
+                            (p) => p.trim().toLowerCase() === fgExe.trim().toLowerCase(),
+                          ),
+                      );
+                      const intervalUnsaved =
+                        isProfileActive &&
+                        draft.autoPauseIntervalSec !== overlay.autoPauseIntervalSec;
+                      const canQuickAddExternal = Boolean(
+                        lastExternalExe &&
+                          !draft.processNames.some(
+                            (p) =>
+                              p.trim().toLowerCase() === lastExternalExe.trim().toLowerCase(),
+                          ),
+                      );
+                      const countdownText =
+                        overlay.autoPauseCountdownSec !== null
+                          ? `${Math.floor(overlay.autoPauseCountdownSec / 60)}:${String(
+                              overlay.autoPauseCountdownSec % 60,
+                            ).padStart(2, "0")}`
+                          : null;
+
+                      return (
+                        <div className="space-y-1.5 rounded-lg border border-[var(--ps-hairline)] bg-[var(--ps-raised)] px-3 py-2 text-[11px]">
+                          <div className="flex flex-wrap items-center justify-between gap-1.5">
+                            <div className="flex items-center gap-1.5 text-[var(--ps-text-secondary)]">
+                              <span>{t("profilesPage.foregroundLabel")}</span>
+                              <span className="font-mono text-[var(--ps-text)]">
+                                {fgExe ?? t("profilesPage.detecting")}
+                              </span>
+                              <span
+                                className="rounded px-1.5 py-0.5 text-[10px] font-medium"
+                                style={{
+                                  backgroundColor: fgMatched
+                                    ? "var(--ps-positive-soft)"
+                                    : "var(--ps-card)",
+                                  color: fgMatched
+                                    ? "var(--ps-positive)"
+                                    : "var(--ps-text-muted)",
+                                }}
+                              >
+                                {fgMatched
+                                  ? t("profilesPage.matched")
+                                  : t("profilesPage.notMatched")}
+                              </span>
+                            </div>
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              {canQuickAddExternal && lastExternalExe && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    addProcessName(lastExternalExe);
+                                    flashMessage(
+                                      t("profilesPage.addedProcessToast", {
+                                        exe: lastExternalExe,
+                                      }),
+                                    );
+                                  }}
+                                  className="rounded border border-[var(--ps-accent)] bg-[var(--ps-accent-soft)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--ps-accent)] hover:opacity-90"
+                                  title={t("profilesPage.addExternalProcessTitle")}
+                                >
+                                  + {lastExternalExe}
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => toggleProcessPicker("diagnostic")}
+                                className="ps-btn-secondary inline-flex items-center gap-1 rounded px-2 py-0.5 text-[10.5px] font-medium"
+                              >
+                                <AppWindow className="h-3 w-3 text-[var(--ps-accent)]" />
+                                <span>{t("profilesPage.pickRunningWindowBtn")}</span>
+                              </button>
+                            </div>
+                          </div>
+                          {pickerAnchor === "diagnostic" && (
+                            <div className="pt-1">{renderRunningWindowPicker()}</div>
+                          )}
+
+                          <div className="flex flex-wrap items-center justify-between gap-1.5 border-t border-[var(--ps-hairline)] pt-1.5">
+                            <span className="text-[var(--ps-text-secondary)]">
+                              {t("profilesPage.timerStatusLabel")}
+                            </span>
+                            {!isProfileActive ? (
+                              <span className="text-[var(--ps-warning)]">
+                                {t("profilesPage.profileNotActive")}
+                              </span>
+                            ) : intervalUnsaved ? (
+                              <span className="text-[var(--ps-warning)]">
+                                {t("profilesPage.unsavedInterval")}
+                              </span>
+                            ) : overlay.autoPauseIntervalSec <= 0 ? (
+                              <span className="text-[var(--ps-text-muted)]">
+                                {t("profilesPage.timerOff")}
+                              </span>
+                            ) : overlay.gamepadStudyMode &&
+                              overlay.autoPauseRemainingCards > 0 ? (
+                              <span
+                                className="rounded px-1.5 py-0.5 font-medium"
+                                style={{
+                                  backgroundColor: "var(--ps-warning-soft)",
+                                  color: "var(--ps-warning)",
+                                }}
+                              >
+                                {t("profilesPage.pausedCardsLeft", {
+                                  count: overlay.autoPauseRemainingCards,
+                                })}
+                              </span>
+                            ) : countdownText ? (
+                              <span className="flex items-center gap-1.5 font-mono text-[var(--ps-info)]">
+                                <Timer size={14} strokeWidth={1.75} className="shrink-0" />
+                                <span>{countdownText}</span>
+                                <span className="font-sans text-[10px] text-[var(--ps-text-muted)]">
+                                  {fgMatched
+                                    ? t("profilesPage.timerRunning")
+                                    : t("profilesPage.timerPausedUntilFocus")}
+                                </span>
+                              </span>
+                            ) : (
+                              <span className="text-[var(--ps-text-secondary)]">
+                                {t("profilesPage.waitingEmulatorFocus", {
+                                  sec: overlay.autoPauseIntervalSec,
+                                })}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })()}
+                  </div>
+
+                  <div className="flex items-center justify-between gap-2 border-t border-[var(--ps-hairline)] pt-3 text-xs text-[var(--ps-text-secondary)]">
+                    <span>{t("profilesPage.emulatorPauseKeyLabel")}</span>
+                    <input
+                      value={draft.emulatorPauseKey}
+                      onChange={(e) =>
+                        setDraft({ ...draft, emulatorPauseKey: e.target.value })
+                      }
+                      placeholder="F5"
+                      className="w-24 rounded-md border border-[var(--ps-hairline-strong)] bg-[var(--ps-raised)] px-2 py-1 text-center font-mono text-xs text-[var(--ps-text)] focus-visible:outline-none"
+                    />
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Tab 2: Controls & Gamepad */}
+          {editorTab === "controls" && (
+            <div
+              role="tabpanel"
+              id="profile-editor-tabpanel-controls"
+              aria-labelledby="profile-editor-tab-controls"
+              className="space-y-4"
+            >
+              {/* Control Scheme Switcher (Keyboard & Mouse vs. Gamepad) */}
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--ps-hairline)] pb-3">
+                <div className="inline-flex items-center rounded-lg border border-[var(--ps-hairline)] bg-[var(--ps-raised)] p-0.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setRecordingGamepadSlot(null);
+                      setControlTab("kbm");
+                    }}
+                    className="flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition"
+                    style={{
+                      backgroundColor:
+                        controlTab === "kbm" ? "var(--ps-card)" : "transparent",
+                      color:
+                        controlTab === "kbm"
+                          ? "var(--ps-text)"
+                          : "var(--ps-text-secondary)",
+                      boxShadow:
+                        controlTab === "kbm" ? "0 1px 2px rgba(0, 0, 0, 0.14)" : "none",
+                    }}
+                  >
+                    <Keyboard className="h-3.5 w-3.5 text-[var(--ps-accent)]" />
+                    <span>{t("profilesPage.tabKbm")}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setRecordingSlot(null);
+                      setControlTab("gamepad");
+                    }}
+                    className="flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition"
+                    style={{
+                      backgroundColor:
+                        controlTab === "gamepad" ? "var(--ps-card)" : "transparent",
+                      color:
+                        controlTab === "gamepad"
+                          ? "var(--ps-text)"
+                          : "var(--ps-text-secondary)",
+                      boxShadow:
+                        controlTab === "gamepad" ? "0 1px 2px rgba(0, 0, 0, 0.14)" : "none",
+                    }}
+                  >
+                    <Gamepad2 className="h-3.5 w-3.5 text-[var(--ps-accent)]" />
+                    <span>{t("profilesPage.tabGamepad")}</span>
+                    <span
+                      className="h-1.5 w-1.5 rounded-full"
+                      style={{
+                        backgroundColor: overlay.gamepadEnabled
+                          ? "var(--ps-positive)"
+                          : "var(--ps-text-muted)",
+                      }}
+                    />
+                  </button>
+                </div>
+
+                {controlTab === "kbm" ? (
+                  duplicateKeys.size > 0 && (
+                    <span className="flex items-center gap-1 text-xs text-[var(--ps-warning)]">
+                      <AlertTriangle className="h-3.5 w-3.5" />
+                      <span>{t("profilesPage.duplicateHotkey")}</span>
+                    </span>
+                  )
+                ) : (
+                  <div className="flex items-center gap-2">
+                    {overlay.gamepadStudyMode && (
+                      <span
+                        className="rounded px-1.5 py-0.5 text-[10px] font-medium"
+                        style={{
+                          backgroundColor: "var(--ps-positive-soft)",
+                          color: "var(--ps-positive)",
+                        }}
+                      >
+                        {t("profilesPage.studyModeOn")}
+                      </span>
+                    )}
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        const next = await setGamepadEnabled(!overlay.gamepadEnabled);
+                        onOverlayStateChange(next);
+                      }}
+                      className="rounded-lg border px-2.5 py-1 text-[11px] font-medium transition"
+                      style={{
+                        borderColor: overlay.gamepadEnabled
+                          ? "color-mix(in srgb, var(--ps-positive) 45%, transparent)"
+                          : "var(--ps-hairline-strong)",
+                        backgroundColor: overlay.gamepadEnabled
+                          ? "var(--ps-positive-soft)"
+                          : "var(--ps-raised)",
+                        color: overlay.gamepadEnabled
+                          ? "var(--ps-positive)"
+                          : "var(--ps-text-secondary)",
+                      }}
+                    >
+                      {overlay.gamepadEnabled
+                        ? t("profilesPage.gamepadListenOn")
+                        : t("profilesPage.gamepadListenOff")}
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              {controlTab === "kbm" ? (
+                <div className="space-y-4">
+                  <p className="text-[11px] text-[var(--ps-text-muted)]">
+                    {t("profilesPage.kbmHint")}
+                  </p>
+
+                  {/* One-Click Hybrid & Keyboard Combo Templates */}
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="mr-1 text-[11px] text-[var(--ps-text-muted)]">
+                      {t("profilesPage.kbmPresetsLabel")}
+                    </span>
+                    {KEYMAP_TEMPLATES.map((tpl) => {
+                      const tplLabel = t(`profilesPage.keymapTemplates.${tpl.id}`);
+                      return (
+                        <button
+                          key={tpl.id}
+                          type="button"
+                          onClick={() => {
+                            setDraft({
+                              ...draft,
+                              hotkeys: structuredClone(tpl.hotkeys),
+                            });
+                            flashMessage(t("profilesPage.appliedKbmToast", { name: tplLabel }));
+                          }}
+                          className="rounded-md border border-[var(--ps-hairline-strong)] bg-[var(--ps-raised)] px-2 py-1 text-[11px] text-[var(--ps-text)] transition hover:border-[var(--ps-accent)]"
+                        >
+                          {tplLabel}
+                        </button>
+                      );
+                    })}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setDraft({
+                          ...draft,
+                          hotkeys: { ...draft.hotkeys, choices: ["", "", "", ""] },
+                        });
+                      }}
+                      className="ml-auto rounded-md border border-[var(--ps-hairline)] px-2 py-1 text-[11px] text-[var(--ps-text-secondary)] hover:border-[var(--ps-hairline-strong)] hover:text-[var(--ps-text)]"
+                      title={t("profilesPage.clearDirectKeysTitle")}
+                    >
+                      {t("profilesPage.clearDirectKeys")}
+                    </button>
+                  </div>
+
+                  <div className="divide-y divide-[var(--ps-hairline)] border-t border-[var(--ps-hairline)]">
+                    {hotkeyRows.map((row) => {
+                      const isRecording = recordingSlot === row.slot;
+                      const isDup = Boolean(row.value) && duplicateKeys.has(row.value);
+                      const quickMouseOptions: { token: string; label: string }[] =
+                        row.slot === "prevOption"
+                          ? [
+                              { token: "MouseWheelUp", label: t("profilesPage.mouseWheelUp") },
+                              { token: "MouseX1", label: t("profilesPage.mouseBack") },
+                              { token: "MouseX2", label: t("profilesPage.mouseForward") },
+                            ]
+                          : row.slot === "nextOption"
+                            ? [
+                                { token: "MouseWheelDown", label: t("profilesPage.mouseWheelDown") },
+                                { token: "MouseX2", label: t("profilesPage.mouseForward") },
+                                { token: "MouseX1", label: t("profilesPage.mouseBack") },
+                              ]
+                            : row.slot === "flip" ||
+                                row.slot === "replayVoice" ||
+                                row.slot === "peekSource" ||
+                                row.slot === "flagReview" ||
+                                row.slot === "toggleLock" ||
+                                row.slot === "panic"
+                              ? [
+                                  { token: "MouseX2", label: t("profilesPage.mouseForward") },
+                                  { token: "MouseX1", label: t("profilesPage.mouseBack") },
+                                  { token: "MouseMiddle", label: t("profilesPage.mouseMiddle") },
+                                ]
+                              : [];
+
+                      return (
+                        <div
+                          key={row.slot}
+                          className="flex flex-wrap items-center justify-between gap-2 py-2"
+                        >
+                          <span className="text-xs text-[var(--ps-text)]">{row.label}</span>
+                          <div className="flex items-center gap-1">
+                            {quickMouseOptions.map((opt) => {
+                              const isSelected = row.value === opt.token;
+                              return (
+                                <button
+                                  key={opt.token}
+                                  type="button"
+                                  onClick={() => bindSlot(row.slot, opt.token)}
+                                  className="rounded border px-1.5 py-0.5 text-[11px] font-medium transition"
+                                  style={{
+                                    borderColor: isSelected
+                                      ? "var(--ps-accent)"
+                                      : "var(--ps-hairline-strong)",
+                                    backgroundColor: isSelected
+                                      ? "var(--ps-accent-soft)"
+                                      : "var(--ps-raised)",
+                                    color: isSelected
+                                      ? "var(--ps-accent)"
+                                      : "var(--ps-text-secondary)",
+                                  }}
+                                >
+                                  {opt.label}
+                                </button>
+                              );
+                            })}
+                            <button
+                              type="button"
+                              onClick={() => setRecordingSlot(isRecording ? null : row.slot)}
+                              className="min-w-28 rounded-md border px-2.5 py-1 font-mono text-xs font-medium transition-colors duration-150"
+                              style={{
+                                borderColor: isRecording
+                                  ? "var(--ps-accent)"
+                                  : isDup
+                                    ? "var(--ps-negative)"
+                                    : row.value
+                                      ? "var(--ps-hairline-strong)"
+                                      : "var(--ps-hairline)",
+                                backgroundColor: isRecording
+                                  ? "var(--ps-accent-soft)"
+                                  : row.value
+                                    ? "var(--ps-card)"
+                                    : "var(--ps-raised)",
+                                color: isRecording
+                                  ? "var(--ps-accent)"
+                                  : isDup
+                                    ? "var(--ps-negative)"
+                                    : row.value
+                                      ? "var(--ps-text)"
+                                      : "var(--ps-text-muted)",
+                              }}
+                            >
+                              {isRecording
+                                ? t("profilesPage.pressKeyOrMouse")
+                                : row.value
+                                  ? formatHotkeyLabel(row.value)
+                                  : t("profilesPage.unbound")}
+                            </button>
+                            {row.value && (
+                              <button
+                                type="button"
+                                onClick={() => bindSlot(row.slot, "")}
+                                className="rounded px-1.5 py-1 text-[11px] text-[var(--ps-text-muted)] hover:text-[var(--ps-negative)]"
+                                title={t("profilesPage.unbindTitle")}
+                              >
+                                ×
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              ) : (() => {
+                const activePad = getGamepadTypePreset(gamepadType);
+                const padLabels = activePad.labels;
+                const gamepadRows: {
+                  slot: GamepadSlot;
+                  label: string;
+                  value: string;
+                  hint?: string;
+                  accent?: boolean;
+                }[] = [
+                  {
+                    slot: "choice0",
+                    label: t("profilesPage.slots.choice0"),
+                    value: activeGamepadBindings.choices[0],
+                  },
+                  {
+                    slot: "choice1",
+                    label: t("profilesPage.slots.choice1"),
+                    value: activeGamepadBindings.choices[1],
+                  },
+                  {
+                    slot: "choice2",
+                    label: t("profilesPage.slots.choice2"),
+                    value: activeGamepadBindings.choices[2],
+                  },
+                  {
+                    slot: "choice3",
+                    label: t("profilesPage.slots.choice3"),
+                    value: activeGamepadBindings.choices[3],
+                  },
+                  {
+                    slot: "prevOption",
+                    label: t("profilesPage.slots.prevOptionPad"),
+                    value: activeGamepadBindings.prevOption,
+                    hint: activeGamepadBindings.stickNavEnabled
+                      ? t("profilesPage.slots.stickUpHint")
+                      : undefined,
+                  },
+                  {
+                    slot: "nextOption",
+                    label: t("profilesPage.slots.nextOptionPad"),
+                    value: activeGamepadBindings.nextOption,
+                    hint: activeGamepadBindings.stickNavEnabled
+                      ? t("profilesPage.slots.stickDownHint")
+                      : undefined,
+                  },
+                  {
+                    slot: "flip",
+                    label: t("profilesPage.slots.flip"),
+                    value: activeGamepadBindings.flip,
+                  },
+                  {
+                    slot: "replayVoice",
+                    label: t("profilesPage.slots.replayVoice"),
+                    value: activeGamepadBindings.replayVoice,
+                  },
+                  {
+                    slot: "peekSource",
+                    label: t("profilesPage.slots.peekSource"),
+                    value: activeGamepadBindings.peekSource,
+                  },
+                  {
+                    slot: "flagReview",
+                    label: t("profilesPage.slots.flagReview"),
+                    value: activeGamepadBindings.flagReview,
+                  },
+                  {
+                    slot: "toggleStudy",
+                    label: t("profilesPage.slots.toggleStudy"),
+                    value: activeGamepadBindings.toggleStudy,
+                    accent: true,
+                  },
+                  {
+                    slot: "panic",
+                    label: t("profilesPage.slots.panicPad"),
+                    value: activeGamepadBindings.panic,
+                  },
+                ];
+                return (
+                  <div className="space-y-4">
+                    {/* Gamepad Hardware Layout Picker (Xbox / Switch / PlayStation) */}
+                    <div className="space-y-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-xs font-medium text-[var(--ps-text)]">
+                          {t("profilesPage.gamepadTypeSection")}
+                        </span>
+                        {lastGamepad && (
+                          <span
+                            className="rounded border px-2 py-0.5 font-mono text-[10px]"
+                            style={{
+                              borderColor: "color-mix(in srgb, var(--ps-positive) 40%, transparent)",
+                              backgroundColor: "var(--ps-positive-soft)",
+                              color: "var(--ps-positive)",
+                            }}
+                          >
+                            {t("profilesPage.gamepadLiveSignal", {
+                              signal: formatGamepadToken(gamepadType, lastGamepad),
+                            })}
+                          </span>
+                        )}
+                      </div>
+                      <div className="grid grid-cols-3 gap-2">
+                        {GAMEPAD_TYPE_PRESETS.map((preset) => {
+                          const active = gamepadType === preset.id;
+                          const presetName = t(`profilesPage.gamepadTypes.${preset.id}.name`);
+                          return (
+                            <button
+                              key={preset.id}
+                              type="button"
+                              onClick={() => {
+                                setGamepadType(preset.id);
+                                void saveGamepadTypeId(preset.id);
+                                flashMessage(
+                                  t("profilesPage.switchedGamepadTypeToast", { name: presetName }),
+                                );
+                              }}
+                              className="flex flex-col items-start rounded-lg border px-3 py-2 text-left transition"
+                              style={{
+                                borderColor: active ? "var(--ps-accent)" : "var(--ps-hairline)",
+                                backgroundColor: active
+                                  ? "var(--ps-accent-soft)"
+                                  : "var(--ps-raised)",
+                                color: active ? "var(--ps-text)" : "var(--ps-text-secondary)",
+                              }}
+                            >
+                              <span className="text-xs font-medium text-[var(--ps-text)]">
+                                {presetName}
+                              </span>
+                              <span className="mt-0.5 font-mono text-[10px] text-[var(--ps-text-muted)]">
+                                {preset.badge}
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                      <div className="text-[11px] text-[var(--ps-text-muted)]">
+                        {t(`profilesPage.gamepadTypes.${activePad.id}.hint`)}
+                      </div>
+                    </div>
+
+                    {/* Gamepad Presets */}
+                    <div className="flex flex-wrap items-center gap-1.5 border-t border-[var(--ps-hairline)] pt-4">
+                      <span className="mr-1 text-[11px] text-[var(--ps-text-muted)]">
+                        {t("profilesPage.gamepadPresetsLabel")}
+                      </span>
+                      {GAMEPAD_BINDING_TEMPLATES.map((tpl) => {
+                        const tplLabel = t(`profilesPage.gamepadTemplates.${tpl.id}`);
+                        return (
+                          <button
+                            key={tpl.id}
+                            type="button"
+                            onClick={() => {
+                              void commitGamepadBindings(
+                                structuredClone(tpl.bindings),
+                                t("profilesPage.appliedGamepadTemplateToast", { name: tplLabel }),
+                              );
+                            }}
+                            className="rounded-md border border-[var(--ps-hairline-strong)] bg-[var(--ps-raised)] px-2 py-1 text-[11px] text-[var(--ps-text)] transition hover:border-[var(--ps-accent)]"
+                          >
+                            {tplLabel}
+                          </button>
+                        );
+                      })}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          void commitGamepadBindings(
+                            { ...activeGamepadBindings, choices: ["", "", "", ""] },
+                            t("profilesPage.clearedGamepadDirectToast"),
+                          );
+                        }}
+                        className="ml-auto rounded-md border border-[var(--ps-hairline)] px-2 py-1 text-[11px] text-[var(--ps-text-secondary)] hover:border-[var(--ps-hairline-strong)] hover:text-[var(--ps-text)]"
+                      >
+                        {t("profilesPage.clearGamepadDirect")}
+                      </button>
+                    </div>
+
+                    {/* Analog Stick Navigation Toggle + Recording Hint */}
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--ps-hairline)] pt-4 text-[11px]">
+                      <span className="text-[var(--ps-text-muted)]">
+                        {t("profilesPage.gamepadRecordHint")}
+                      </span>
+                      <label className="flex shrink-0 cursor-pointer items-center gap-1.5 text-[var(--ps-text)]">
+                        <input
+                          type="checkbox"
+                          checked={activeGamepadBindings.stickNavEnabled}
+                          onChange={(e) => {
+                            void commitGamepadBindings({
+                              ...activeGamepadBindings,
+                              stickNavEnabled: e.target.checked,
+                            });
+                          }}
+                        />
+                        <span>{t("profilesPage.stickNavLabel")}</span>
+                      </label>
+                    </div>
+
+                    {/* Independent Opt-In Gamepad Micro-Rumble Feedback */}
+                    <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[var(--ps-hairline)] pt-4 text-[11px]">
+                      <div className="min-w-0 flex-1 space-y-0.5">
+                        <div className="flex items-center gap-2">
+                          <span className="text-xs font-medium text-[var(--ps-text)]">
+                            {t("profilesPage.feedback.title")}
+                          </span>
+                          <span
+                            className="rounded px-1.5 py-0.5 font-mono text-[10px]"
+                            style={{
+                              backgroundColor: feedbackSettings.gamepadRumbleEnabled
+                                ? "var(--ps-accent-soft)"
+                                : "var(--ps-raised)",
+                              color: feedbackSettings.gamepadRumbleEnabled
+                                ? "var(--ps-accent)"
+                                : "var(--ps-text-muted)",
+                            }}
+                          >
+                            {feedbackSettings.gamepadRumbleEnabled
+                              ? t("profilesPage.feedback.badgeOn")
+                              : t("profilesPage.feedback.badgeOff")}
+                          </span>
+                        </div>
+                        <p className="text-[11px] text-[var(--ps-text-secondary)]">
+                          {t("profilesPage.feedback.desc")}
+                        </p>
+                      </div>
+                      <div className="flex shrink-0 items-center gap-2">
+                        <label className="flex cursor-pointer items-center gap-1.5 text-xs text-[var(--ps-text)]">
+                          <input
+                            type="checkbox"
+                            checked={feedbackSettings.gamepadRumbleEnabled}
+                            onChange={(e) =>
+                              updateFeedbackSettings({
+                                ...feedbackSettings,
+                                gamepadRumbleEnabled: e.target.checked,
+                              })
+                            }
+                          />
+                          <span>{t("profilesPage.feedback.enableLabel")}</span>
+                        </label>
+                        <button
+                          type="button"
+                          onClick={() => void triggerGamepadRumble("combo", true)}
+                          className="ps-btn-secondary rounded-md px-2.5 py-1 text-[11px] font-medium"
+                        >
+                          {t("profilesPage.feedback.testBtn")}
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Section 1: Editable Pause / Study Mode Bindings */}
+                    <div className="space-y-2 border-t border-[var(--ps-hairline)] pt-4">
+                      <div className="text-[11px] font-medium text-[var(--ps-accent)]">
+                        {t("profilesPage.pauseStudyBindingsHeader", {
+                          name: t(`profilesPage.gamepadTypes.${activePad.id}.name`),
+                        })}
+                      </div>
+                      <div className="divide-y divide-[var(--ps-hairline)]">
+                        {gamepadRows.map((row) => {
+                          const isRecording = recordingGamepadSlot === row.slot;
+                          const displayLabel = formatGamepadToken(gamepadType, row.value);
+                          return (
+                            <div
+                              key={row.slot}
+                              className="flex flex-wrap items-center justify-between gap-2 py-2"
+                            >
+                              <div className="flex items-center gap-1.5">
+                                <span className="text-xs text-[var(--ps-text)]">{row.label}</span>
+                                {row.hint && (
+                                  <span className="rounded bg-[var(--ps-raised)] px-1.5 py-0.5 text-[10px] text-[var(--ps-text-muted)]">
+                                    {row.hint}
+                                  </span>
+                                )}
+                              </div>
+                              <div className="flex items-center gap-1">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setRecordingGamepadSlot(isRecording ? null : row.slot)
+                                  }
+                                  className="min-w-28 rounded-md border px-2.5 py-1 font-mono text-xs font-medium transition-colors duration-150"
+                                  style={{
+                                    borderColor: isRecording
+                                      ? "var(--ps-accent)"
+                                      : row.accent && row.value
+                                        ? "var(--ps-accent)"
+                                        : row.value
+                                          ? "var(--ps-hairline-strong)"
+                                          : "var(--ps-hairline)",
+                                    backgroundColor: isRecording
+                                      ? "var(--ps-accent-soft)"
+                                      : row.accent && row.value
+                                        ? "var(--ps-accent-soft)"
+                                        : row.value
+                                          ? "var(--ps-card)"
+                                          : "var(--ps-raised)",
+                                    color: isRecording
+                                      ? "var(--ps-accent)"
+                                      : row.value
+                                        ? "var(--ps-text)"
+                                        : "var(--ps-text-muted)",
+                                  }}
+                                >
+                                  {isRecording
+                                    ? t("profilesPage.pressGamepadButton")
+                                    : displayLabel || t("profilesPage.unbound")}
+                                </button>
+                                {row.value && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      const next = assignGamepadSlotUnique(
+                                        activeGamepadBindings,
+                                        row.slot,
+                                        "",
+                                      );
+                                      void commitGamepadBindings(next);
+                                    }}
+                                    className="rounded px-1.5 py-1 text-[11px] text-[var(--ps-text-muted)] hover:text-[var(--ps-negative)]"
+                                    title={t("profilesPage.unbindTitle")}
+                                  >
+                                    ×
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    {/* Section 2: Real-Time D-Pad Bindings (No Pause) */}
+                    <div className="space-y-2.5 border-t border-[var(--ps-hairline)] pt-4">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-[11px] font-medium text-[var(--ps-positive)]">
+                          {t("profilesPage.dpadSectionTitle")}
+                        </span>
+                        {draft.safetyTier === "offline_emulator" ? (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setDraft({
+                                ...draft,
+                                dpadRealtimeEnabled: !draft.dpadRealtimeEnabled,
+                              })
+                            }
+                            className="rounded border px-2 py-0.5 text-[10px] font-medium transition"
+                            style={{
+                              borderColor: draft.dpadRealtimeEnabled
+                                ? "color-mix(in srgb, var(--ps-positive) 45%, transparent)"
+                                : "var(--ps-hairline-strong)",
+                              backgroundColor: draft.dpadRealtimeEnabled
+                                ? "var(--ps-positive-soft)"
+                                : "var(--ps-raised)",
+                              color: draft.dpadRealtimeEnabled
+                                ? "var(--ps-positive)"
+                                : "var(--ps-text-secondary)",
+                            }}
+                          >
+                            {draft.dpadRealtimeEnabled
+                              ? t("profilesPage.dpadEnabled")
+                              : t("profilesPage.dpadOffClickEnable")}
+                          </button>
+                        ) : (
+                          <span className="rounded border border-[var(--ps-hairline)] bg-[var(--ps-raised)] px-2 py-0.5 text-[10px] text-[var(--ps-text-muted)]">
+                            {t("profilesPage.dpadRequiresOffline")}
+                          </span>
+                        )}
+                      </div>
+                      <div
+                        className={`grid grid-cols-2 gap-2 ${
+                          draft.safetyTier === "offline_emulator" && draft.dpadRealtimeEnabled
+                            ? ""
+                            : "opacity-55"
                         }`}
                       >
-                        {draft.dpadRealtimeEnabled
-                          ? t("profilesPage.dpadEnabled")
-                          : t("profilesPage.dpadOffClickEnable")}
-                      </button>
-                    ) : (
-                      <span className="rounded border border-zinc-800 bg-zinc-900 px-2 py-0.5 text-[10px] text-zinc-500">
-                        {t("profilesPage.dpadRequiresOffline")}
+                        {[
+                          { label: t("profilesPage.dpadPrevOption"), key: padLabels.dpadUp },
+                          { label: t("profilesPage.dpadNextOption"), key: padLabels.dpadDown },
+                          { label: t("profilesPage.dpadFlipConfirm"), key: padLabels.dpadRight },
+                          { label: t("profilesPage.dpadReplayVoice"), key: padLabels.dpadLeft },
+                        ].map((item) => (
+                          <div
+                            key={item.label}
+                            className="flex items-center justify-between gap-2 rounded-lg border border-[var(--ps-hairline)] bg-[var(--ps-raised)] px-3 py-1.5"
+                          >
+                            <span className="text-[11px] text-[var(--ps-text-secondary)]">
+                              {item.label}
+                            </span>
+                            <span className="rounded border border-[var(--ps-hairline-strong)] bg-[var(--ps-card)] px-1.5 py-0.5 font-mono text-[11px] font-medium text-[var(--ps-text)]">
+                              {item.key}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+                );
+              })()}
+            </div>
+          )}
+
+          {/* Tab 3: Smart Scene Trigger */}
+          {editorTab === "smart" && (
+            <div
+              role="tabpanel"
+              id="profile-editor-tabpanel-smart"
+              aria-labelledby="profile-editor-tab-smart"
+              className="space-y-5"
+            >
+              {/* Master Toggle, Status Pills & Zero-Injection Guarantee */}
+              <div className="space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <label className="flex cursor-pointer items-center gap-2 text-xs font-medium text-[var(--ps-text)]">
+                      <input
+                        type="checkbox"
+                        checked={currentSmartCfg.enabled}
+                        onChange={(e) =>
+                          updateCurrentSmartCfg((prev) => ({
+                            ...prev,
+                            enabled: e.target.checked,
+                          }))
+                        }
+                      />
+                      <span>{t("profilesPage.smartTrigger.masterToggle")}</span>
+                    </label>
+                    <span
+                      className="rounded-full border px-2 py-0.5 text-[10px] font-medium"
+                      style={{
+                        borderColor: currentSmartCfg.enabled
+                          ? "var(--ps-accent)"
+                          : "var(--ps-hairline)",
+                        backgroundColor: currentSmartCfg.enabled
+                          ? "var(--ps-accent-soft)"
+                          : "var(--ps-raised)",
+                        color: currentSmartCfg.enabled
+                          ? "var(--ps-accent)"
+                          : "var(--ps-text-muted)",
+                      }}
+                    >
+                      {currentSmartCfg.enabled
+                        ? t("profilesPage.smartTrigger.sectionBadgeOn")
+                        : t("profilesPage.smartTrigger.sectionBadgeOff")}
+                    </span>
+                    {smartTriggerStatus?.enabled && draft.id === overlay.activeProfileId && (
+                      <span
+                        className="rounded-full border px-2 py-0.5 font-mono text-[10px]"
+                        style={{
+                          borderColor: smartTriggerStatus.hushedByApm
+                            ? "var(--ps-warning)"
+                            : "var(--ps-hairline-strong)",
+                          backgroundColor: smartTriggerStatus.hushedByApm
+                            ? "var(--ps-accent-soft)"
+                            : "var(--ps-raised)",
+                          color: smartTriggerStatus.hushedByApm
+                            ? "var(--ps-warning)"
+                            : "var(--ps-text-secondary)",
+                        }}
+                      >
+                        {smartTriggerStatus.hushedByApm
+                          ? t("profilesPage.smartTrigger.liveHushedPill")
+                          : t("profilesPage.smartTrigger.liveApmPill", {
+                              apm: smartTriggerStatus.apm,
+                            })}
                       </span>
                     )}
                   </div>
-                  <div
-                    className={`grid grid-cols-2 gap-1.5 ${
-                      draft.safetyTier === "offline_emulator" && draft.dpadRealtimeEnabled
-                        ? ""
-                        : "opacity-55"
-                    }`}
-                  >
-                    {[
-                      { label: t("profilesPage.dpadPrevOption"), key: padLabels.dpadUp },
-                      { label: t("profilesPage.dpadNextOption"), key: padLabels.dpadDown },
-                      { label: t("profilesPage.dpadFlipConfirm"), key: padLabels.dpadRight },
-                      { label: t("profilesPage.dpadReplayVoice"), key: padLabels.dpadLeft },
-                    ].map((item) => (
-                      <div
-                        key={item.label}
-                        className="flex items-center justify-between gap-2 rounded-lg border border-[var(--ps-hairline)] px-2.5 py-1.5"
-                      >
-                        <span className="text-[11px] text-zinc-300">{item.label}</span>
-                        <span className="rounded border border-zinc-700 bg-zinc-900 px-1.5 py-0.5 font-mono text-[11px] font-medium text-zinc-100">
-                          {item.key}
-                        </span>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              </>
-              );
-            })()}
-          </div>
 
-          {/* Smart Scene Trigger (Offline OCR / Visual Fingerprint / High-APM Guard) */}
-          <div
-            className="mt-4 rounded-xl border"
-            style={{
-              borderColor: currentSmartCfg.enabled ? "var(--ps-accent)" : "var(--ps-hairline)",
-              backgroundColor: "var(--ps-card)",
-            }}
-          >
-            <button
-              type="button"
-              onClick={() => setSmartTriggerExpanded((v) => !v)}
-              className="flex w-full items-center justify-between gap-2 px-3.5 py-2.5 text-left"
-            >
-              <div className="flex items-center gap-2">
-                {smartTriggerExpanded ? (
-                  <ChevronDown className="h-4 w-4 text-[var(--ps-text-muted)]" />
-                ) : (
-                  <ChevronRight className="h-4 w-4 text-[var(--ps-text-muted)]" />
-                )}
-                <ScanSearch className="h-4 w-4 text-[var(--ps-accent)]" />
-                <span className="text-xs font-semibold text-[var(--ps-text)]">
-                  {t("profilesPage.smartTrigger.sectionTitle")}
-                </span>
-              </div>
-              <div className="flex items-center gap-1.5">
-                {smartTriggerStatus?.enabled && draft.id === overlay.activeProfileId && (
-                  <span
-                    className="rounded-full border px-2 py-0.5 font-mono text-[10px]"
+                  <button
+                    type="button"
+                    onClick={() => void handleSaveSmartTriggerOnly()}
+                    className="rounded-lg border px-3 py-1.5 text-xs font-medium transition hover:opacity-90"
                     style={{
-                      borderColor: smartTriggerStatus.hushedByApm
-                        ? "var(--ps-warning)"
-                        : "var(--ps-hairline-strong)",
-                      backgroundColor: smartTriggerStatus.hushedByApm
-                        ? "var(--ps-accent-soft)"
-                        : "var(--ps-raised)",
-                      color: smartTriggerStatus.hushedByApm
-                        ? "var(--ps-warning)"
-                        : "var(--ps-text-secondary)",
+                      borderColor: "var(--ps-accent)",
+                      backgroundColor: "var(--ps-accent-soft)",
+                      color: "var(--ps-accent)",
                     }}
                   >
-                    {smartTriggerStatus.hushedByApm
-                      ? t("profilesPage.smartTrigger.liveHushedPill")
-                      : t("profilesPage.smartTrigger.liveApmPill", {
-                          apm: smartTriggerStatus.apm,
-                        })}
-                  </span>
-                )}
-                <span
-                  className="rounded-full border px-2 py-0.5 text-[10px] font-medium"
-                  style={{
-                    borderColor: currentSmartCfg.enabled
-                      ? "var(--ps-accent)"
-                      : "var(--ps-hairline)",
-                    backgroundColor: currentSmartCfg.enabled
-                      ? "var(--ps-accent-soft)"
-                      : "var(--ps-raised)",
-                    color: currentSmartCfg.enabled
-                      ? "var(--ps-accent)"
-                      : "var(--ps-text-muted)",
-                  }}
-                >
-                  {currentSmartCfg.enabled
-                    ? t("profilesPage.smartTrigger.sectionBadgeOn")
-                    : t("profilesPage.smartTrigger.sectionBadgeOff")}
-                </span>
-              </div>
-            </button>
+                    {t("profilesPage.smartTrigger.saveBtn")}
+                  </button>
+                </div>
 
-            {smartTriggerExpanded && (
-              <div
-                className="space-y-4 border-t px-3.5 py-3.5"
-                style={{ borderColor: "var(--ps-hairline)" }}
-              >
-                {/* Transparent Zero-Injection Guarantee + Master Toggle */}
-                <div
-                  className="flex flex-wrap items-start justify-between gap-3 rounded-lg border p-2.5"
-                  style={{
-                    borderColor: "var(--ps-hairline)",
-                    backgroundColor: "var(--ps-raised)",
-                  }}
-                >
-                  <div className="flex items-start gap-2 text-[11px] text-[var(--ps-text-secondary)]">
-                    <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-[var(--ps-positive)]" />
-                    <span>{t("profilesPage.smartTrigger.zeroInjectionNote")}</span>
-                  </div>
-                  <label className="flex shrink-0 cursor-pointer items-center gap-2 text-xs font-medium text-[var(--ps-text)]">
-                    <input
-                      type="checkbox"
-                      checked={currentSmartCfg.enabled}
-                      onChange={(e) =>
-                        updateCurrentSmartCfg((prev) => ({
-                          ...prev,
-                          enabled: e.target.checked,
-                        }))
-                      }
-                    />
-                    <span>{t("profilesPage.smartTrigger.masterToggle")}</span>
-                  </label>
+                <div className="flex items-start gap-2 rounded-lg border border-[var(--ps-hairline)] bg-[var(--ps-raised)] px-3 py-2 text-[11px] text-[var(--ps-text-secondary)]">
+                  <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-[var(--ps-positive)]" />
+                  <span>{t("profilesPage.smartTrigger.zeroInjectionNote")}</span>
                 </div>
 
                 {/* Live Diagnostics Strip */}
@@ -2360,662 +2780,547 @@ export function ProfilesPage({
                     )}
                   </div>
                 )}
+              </div>
 
-                {/* 1. Offline OCR Keyword Wakeup */}
-                <div
-                  className="space-y-2.5 rounded-lg border p-3"
-                  style={{ borderColor: "var(--ps-hairline)" }}
-                >
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <label className="flex cursor-pointer items-center gap-2 text-xs font-medium text-[var(--ps-text)]">
-                      <input
-                        type="checkbox"
-                        checked={currentSmartCfg.ocrEnabled}
-                        onChange={(e) =>
-                          updateCurrentSmartCfg((prev) => ({
-                            ...prev,
-                            ocrEnabled: e.target.checked,
-                          }))
-                        }
-                      />
-                      <span>{t("profilesPage.smartTrigger.ocrTitle")}</span>
-                    </label>
-                    <button
-                      type="button"
-                      disabled={ocrTesting || capturingSample || armedCaptureMode !== null}
-                      onClick={() => void handleTestOcr()}
-                      className="flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-[11px] font-medium transition hover:opacity-90 disabled:opacity-50"
-                      style={{
-                        borderColor: "var(--ps-accent)",
-                        backgroundColor: "var(--ps-accent-soft)",
-                        color: "var(--ps-accent)",
-                      }}
-                    >
-                      <ScanSearch className="h-3.5 w-3.5" />
-                      <span>
-                        {armedCaptureMode === "ocr"
-                          ? t("profilesPage.smartTrigger.waitingGameBtn")
-                          : ocrTesting
-                            ? t("profilesPage.smartTrigger.testingOcrBtn")
-                            : t("profilesPage.smartTrigger.testOcrBtn")}
-                      </span>
-                    </button>
-                  </div>
-
-                  {renderArmedBanner("ocr")}
-
-                  {/* 1-Click Keyword Presets */}
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <span className="text-[11px] text-[var(--ps-text-muted)]">
-                      {t("profilesPage.smartTrigger.ocrPresetsLabel")}
-                    </span>
-                    {(
-                      [
-                        {
-                          key: "identity5_queue" as const,
-                          label: t("profilesPage.smartTrigger.presetIdentity5"),
-                        },
-                        {
-                          key: "turn_based" as const,
-                          label: t("profilesPage.smartTrigger.presetTurnBased"),
-                        },
-                        {
-                          key: "loading_respawn" as const,
-                          label: t("profilesPage.smartTrigger.presetLoadingRespawn"),
-                        },
-                      ] as const
-                    ).map((preset) => (
-                      <button
-                        key={preset.key}
-                        type="button"
-                        onClick={() =>
-                          updateCurrentSmartCfg((prev) => ({
-                            ...prev,
-                            ocrKeywords: [...OCR_KEYWORD_PRESETS[preset.key]],
-                          }))
-                        }
-                        className="rounded-md border px-2 py-0.5 text-[11px] transition hover:border-[var(--ps-accent)]"
-                        style={{
-                          borderColor: "var(--ps-hairline-strong)",
-                          backgroundColor: "var(--ps-raised)",
-                          color: "var(--ps-text)",
-                        }}
-                      >
-                        {preset.label}
-                      </button>
-                    ))}
-                  </div>
-
-                  <div className="grid grid-cols-1 gap-2.5 md:grid-cols-2">
-                    <div>
-                      <label className="mb-1 block text-[11px] text-[var(--ps-text-secondary)]">
-                        {t("profilesPage.smartTrigger.ocrKeywordsLabel")}
-                      </label>
-                      <input
-                        type="text"
-                        value={currentSmartCfg.ocrKeywords.join(", ")}
-                        onChange={(e) =>
-                          updateCurrentSmartCfg((prev) => ({
-                            ...prev,
-                            ocrKeywords: parseKeywordList(e.target.value),
-                          }))
-                        }
-                        placeholder={t("profilesPage.smartTrigger.ocrKeywordsPlaceholder")}
-                        className="w-full rounded-md border px-2.5 py-1.5 text-xs"
-                        style={{
-                          borderColor: "var(--ps-hairline-strong)",
-                          backgroundColor: "var(--ps-raised)",
-                          color: "var(--ps-text)",
-                        }}
-                      />
-                    </div>
-                    <div>
-                      <label className="mb-1 block text-[11px] text-[var(--ps-text-secondary)]">
-                        {t("profilesPage.smartTrigger.ocrExcludeLabel")}
-                      </label>
-                      <input
-                        type="text"
-                        value={currentSmartCfg.ocrExcludeKeywords.join(", ")}
-                        onChange={(e) =>
-                          updateCurrentSmartCfg((prev) => ({
-                            ...prev,
-                            ocrExcludeKeywords: parseKeywordList(e.target.value),
-                          }))
-                        }
-                        placeholder={t("profilesPage.smartTrigger.ocrExcludePlaceholder")}
-                        className="w-full rounded-md border px-2.5 py-1.5 text-xs"
-                        style={{
-                          borderColor: "var(--ps-hairline-strong)",
-                          backgroundColor: "var(--ps-raised)",
-                          color: "var(--ps-text)",
-                        }}
-                      />
-                    </div>
-                  </div>
-
-                  {/* Scan Mode Toggle: Full Window + Follow-Up vs Manual ROI */}
-                  <div className="space-y-2">
-                    <div className="text-[11px] text-[var(--ps-text-secondary)]">
-                      {t("profilesPage.smartTrigger.scanModeLabel")}
-                    </div>
-                    <div className="flex flex-wrap gap-2">
-                      <button
-                        type="button"
-                        onClick={() =>
-                          updateCurrentSmartCfg((prev) => ({
-                            ...prev,
-                            ocrRoi: null,
-                            ocrFollowEnabled: true,
-                          }))
-                        }
-                        className="rounded-md border px-2.5 py-1 text-[11px] font-medium transition"
-                        style={{
-                          borderColor:
-                            currentSmartCfg.ocrRoi === null
-                              ? "var(--ps-accent)"
-                              : "var(--ps-hairline)",
-                          backgroundColor:
-                            currentSmartCfg.ocrRoi === null
-                              ? "var(--ps-accent-soft)"
-                              : "var(--ps-raised)",
-                          color:
-                            currentSmartCfg.ocrRoi === null
-                              ? "var(--ps-accent)"
-                              : "var(--ps-text-secondary)",
-                        }}
-                      >
-                        {t("profilesPage.smartTrigger.scanModeFullFollow")}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          updateCurrentSmartCfg((prev) => ({
-                            ...prev,
-                            ocrRoi: prev.ocrRoi ?? { x: 0.25, y: 0.0, w: 0.5, h: 0.25 },
-                            ocrFollowEnabled: false,
-                          }))
-                        }
-                        className="rounded-md border px-2.5 py-1 text-[11px] font-medium transition"
-                        style={{
-                          borderColor:
-                            currentSmartCfg.ocrRoi !== null
-                              ? "var(--ps-accent)"
-                              : "var(--ps-hairline)",
-                          backgroundColor:
-                            currentSmartCfg.ocrRoi !== null
-                              ? "var(--ps-accent-soft)"
-                              : "var(--ps-raised)",
-                          color:
-                            currentSmartCfg.ocrRoi !== null
-                              ? "var(--ps-accent)"
-                              : "var(--ps-text-secondary)",
-                        }}
-                      >
-                        {t("profilesPage.smartTrigger.scanModeManualRoi")}
-                      </button>
-                    </div>
-
-                    {currentSmartCfg.ocrRoi && (
-                      <div className="grid grid-cols-2 gap-2.5 pt-1 sm:grid-cols-4">
-                        {(
-                          [
-                            { key: "x" as const, label: t("profilesPage.smartTrigger.roiX") },
-                            { key: "y" as const, label: t("profilesPage.smartTrigger.roiY") },
-                            { key: "w" as const, label: t("profilesPage.smartTrigger.roiW") },
-                            { key: "h" as const, label: t("profilesPage.smartTrigger.roiH") },
-                          ] as const
-                        ).map((axis) => (
-                          <div key={axis.key} className="space-y-1">
-                            <div className="flex justify-between text-[10px] text-[var(--ps-text-muted)]">
-                              <span>{axis.label}</span>
-                              <span className="font-mono">
-                                {Math.round((currentSmartCfg.ocrRoi?.[axis.key] ?? 0) * 100)}%
-                              </span>
-                            </div>
-                            <input
-                              type="range"
-                              min={axis.key === "w" || axis.key === "h" ? 5 : 0}
-                              max={axis.key === "w" || axis.key === "h" ? 100 : 95}
-                              value={Math.round((currentSmartCfg.ocrRoi?.[axis.key] ?? 0) * 100)}
-                              onChange={(e) => {
-                                const v = Number(e.target.value) / 100;
-                                updateCurrentSmartCfg((prev) => ({
-                                  ...prev,
-                                  ocrRoi: {
-                                    ...(prev.ocrRoi ?? { x: 0, y: 0, w: 1, h: 1 }),
-                                    [axis.key]: v,
-                                  },
-                                }));
-                              }}
-                              className="w-full accent-[var(--ps-accent)]"
-                            />
-                          </div>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-
-                  {/* Interval & Debounce Controls */}
-                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                    <div className="space-y-1">
-                      <div className="flex justify-between text-[11px] text-[var(--ps-text-secondary)]">
-                        <span>{t("profilesPage.smartTrigger.intervalLabel")}</span>
-                        <span className="font-mono">{currentSmartCfg.ocrIntervalMs} ms</span>
-                      </div>
-                      <input
-                        type="range"
-                        min={1000}
-                        max={5000}
-                        step={200}
-                        value={currentSmartCfg.ocrIntervalMs}
-                        onChange={(e) =>
-                          updateCurrentSmartCfg((prev) => ({
-                            ...prev,
-                            ocrIntervalMs: Number(e.target.value),
-                          }))
-                        }
-                        className="w-full accent-[var(--ps-accent)]"
-                      />
-                    </div>
-                    <div className="space-y-1">
-                      <div className="flex justify-between text-[11px] text-[var(--ps-text-secondary)]">
-                        <span>{t("profilesPage.smartTrigger.confirmFramesLabel")}</span>
-                        <span className="font-mono">
-                          {currentSmartCfg.ocrConfirmFrames}{" "}
-                          {t("profilesPage.smartTrigger.framesUnit")}
-                        </span>
-                      </div>
-                      <input
-                        type="range"
-                        min={1}
-                        max={5}
-                        step={1}
-                        value={currentSmartCfg.ocrConfirmFrames}
-                        onChange={(e) =>
-                          updateCurrentSmartCfg((prev) => ({
-                            ...prev,
-                            ocrConfirmFrames: Number(e.target.value),
-                          }))
-                        }
-                        className="w-full accent-[var(--ps-accent)]"
-                      />
-                    </div>
-                  </div>
-
-                  {/* OCR Test Result Box */}
-                  {ocrTestResult && (
-                    <div
-                      className="rounded-md border p-2 text-[11px]"
-                      style={{
-                        borderColor: ocrTestResult.matchedKeyword
-                          ? "var(--ps-positive)"
-                          : "var(--ps-hairline)",
-                        backgroundColor: "var(--ps-raised)",
-                      }}
-                    >
-                      <div className="flex flex-wrap items-center justify-between gap-2 font-medium text-[var(--ps-text)]">
-                        <span>
-                          {!ocrTestResult.engineAvailable
-                            ? t("profilesPage.smartTrigger.testOcrNoEngine")
-                            : ocrTestResult.matchedKeyword
-                              ? t("profilesPage.smartTrigger.testOcrMatched", {
-                                  keyword: ocrTestResult.matchedKeyword,
-                                  ms: ocrTestResult.latencyMs,
-                                })
-                              : t("profilesPage.smartTrigger.testOcrNoMatch", {
-                                  ms: ocrTestResult.latencyMs,
-                                })}
-                        </span>
-                        {ocrTestResult.foregroundExe && (
-                          <span className="font-mono text-[10px] text-[var(--ps-text-muted)]">
-                            {t("profilesPage.smartTrigger.testOcrTargetPrefix", {
-                              exe: ocrTestResult.foregroundExe,
-                            })}
-                          </span>
-                        )}
-                      </div>
-                      <div className="mt-1 max-h-20 overflow-y-auto break-all font-mono text-[10px] text-[var(--ps-text-muted)]">
-                        {ocrTestResult.fullText.trim() ||
-                          t("profilesPage.smartTrigger.testOcrEmptyText")}
-                      </div>
-                    </div>
-                  )}
-                </div>
-
-                {/* 2. Visual Fingerprint Sampling */}
-                <div
-                  className="space-y-2 rounded-lg border p-3"
-                  style={{ borderColor: "var(--ps-hairline)" }}
-                >
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <label className="flex cursor-pointer items-center gap-2 text-xs font-medium text-[var(--ps-text)]">
-                      <input
-                        type="checkbox"
-                        checked={currentSmartCfg.visualEnabled}
-                        onChange={(e) =>
-                          updateCurrentSmartCfg((prev) => ({
-                            ...prev,
-                            visualEnabled: e.target.checked,
-                          }))
-                        }
-                      />
-                      <span>{t("profilesPage.smartTrigger.visualTitle")}</span>
-                    </label>
-                  </div>
-                  <p className="text-[11px] text-[var(--ps-text-muted)]">
-                    {t("profilesPage.smartTrigger.visualDesc")}
-                  </p>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <input
-                      type="text"
-                      value={sampleNameInput}
-                      onChange={(e) => setSampleNameInput(e.target.value)}
-                      placeholder={t("profilesPage.smartTrigger.sampleNamePlaceholder")}
-                      className="min-w-[180px] flex-1 rounded-md border px-2.5 py-1 text-xs"
-                      style={{
-                        borderColor: "var(--ps-hairline-strong)",
-                        backgroundColor: "var(--ps-raised)",
-                        color: "var(--ps-text)",
-                      }}
-                    />
-                    <button
-                      type="button"
-                      disabled={capturingSample || ocrTesting || armedCaptureMode !== null}
-                      onClick={() => void handleCaptureVisualSample()}
-                      className="flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-[11px] font-medium transition hover:border-[var(--ps-accent)] disabled:opacity-50"
-                      style={{
-                        borderColor: "var(--ps-hairline-strong)",
-                        backgroundColor: "var(--ps-raised)",
-                        color: "var(--ps-text)",
-                      }}
-                    >
-                      <Camera className="h-3.5 w-3.5" />
-                      <span>
-                        {armedCaptureMode === "sample"
-                          ? t("profilesPage.smartTrigger.waitingGameBtn")
-                          : capturingSample
-                            ? t("profilesPage.smartTrigger.capturingSampleBtn")
-                            : t("profilesPage.smartTrigger.captureSampleBtn")}
-                      </span>
-                    </button>
-                  </div>
-                  {renderArmedBanner("sample")}
-                  {currentSmartCfg.visualSamples.length === 0 ? (
-                    <div className="text-[11px] text-[var(--ps-text-muted)]">
-                      {t("profilesPage.smartTrigger.noSamples")}
-                    </div>
-                  ) : (
-                    <div className="flex flex-wrap gap-1.5">
-                      {currentSmartCfg.visualSamples.map((sample) => (
-                        <span
-                          key={sample.id}
-                          className="inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 text-[11px]"
-                          style={{
-                            borderColor: "var(--ps-hairline-strong)",
-                            backgroundColor: "var(--ps-raised)",
-                            color: "var(--ps-text)",
-                          }}
-                        >
-                          <span>{sample.name}</span>
-                          <button
-                            type="button"
-                            title={t("profilesPage.smartTrigger.deleteSampleTitle")}
-                            onClick={() =>
-                              updateCurrentSmartCfg((prev) => ({
-                                ...prev,
-                                visualSamples: prev.visualSamples.filter((s) => s.id !== sample.id),
-                              }))
-                            }
-                            className="text-[var(--ps-text-muted)] hover:text-[var(--ps-negative)]"
-                          >
-                            ×
-                          </button>
-                        </span>
-                      ))}
-                    </div>
-                  )}
-                </div>
-
-                {/* 3. High-APM Ranked Focus Guard */}
-                <div
-                  className="space-y-2 rounded-lg border p-3"
-                  style={{ borderColor: "var(--ps-hairline)" }}
-                >
+              {/* 1. Offline OCR Keyword Wakeup */}
+              <div className="space-y-3 border-t border-[var(--ps-hairline)] pt-5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <label className="flex cursor-pointer items-center gap-2 text-xs font-medium text-[var(--ps-text)]">
                     <input
                       type="checkbox"
-                      checked={currentSmartCfg.apmGuardEnabled}
+                      checked={currentSmartCfg.ocrEnabled}
                       onChange={(e) =>
                         updateCurrentSmartCfg((prev) => ({
                           ...prev,
-                          apmGuardEnabled: e.target.checked,
+                          ocrEnabled: e.target.checked,
                         }))
                       }
                     />
-                    <span>{t("profilesPage.smartTrigger.apmTitle")}</span>
+                    <span>{t("profilesPage.smartTrigger.ocrTitle")}</span>
                   </label>
-                  <p className="text-[11px] text-[var(--ps-text-muted)]">
-                    {t("profilesPage.smartTrigger.apmDesc")}
-                  </p>
-                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                    <div className="space-y-1">
-                      <div className="flex justify-between text-[11px] text-[var(--ps-text-secondary)]">
-                        <span>{t("profilesPage.smartTrigger.apmThresholdLabel")}</span>
-                        <span className="font-mono">{currentSmartCfg.apmThreshold} APM</span>
-                      </div>
-                      <input
-                        type="range"
-                        min={30}
-                        max={240}
-                        step={10}
-                        value={currentSmartCfg.apmThreshold}
-                        onChange={(e) =>
-                          updateCurrentSmartCfg((prev) => ({
-                            ...prev,
-                            apmThreshold: Number(e.target.value),
-                          }))
-                        }
-                        className="w-full accent-[var(--ps-accent)]"
-                      />
-                    </div>
-                    <div className="space-y-1">
-                      <div className="flex justify-between text-[11px] text-[var(--ps-text-secondary)]">
-                        <span>{t("profilesPage.smartTrigger.apmCooldownLabel")}</span>
-                        <span className="font-mono">
-                          {currentSmartCfg.apmCooldownSec} {t("profilesPage.secondsUnit")}
-                        </span>
-                      </div>
-                      <input
-                        type="range"
-                        min={2}
-                        max={20}
-                        step={1}
-                        value={currentSmartCfg.apmCooldownSec}
-                        onChange={(e) =>
-                          updateCurrentSmartCfg((prev) => ({
-                            ...prev,
-                            apmCooldownSec: Number(e.target.value),
-                          }))
-                        }
-                        className="w-full accent-[var(--ps-accent)]"
-                      />
-                    </div>
-                  </div>
-                </div>
-
-                {/* 4. Optional Window Title & Idle Fallbacks */}
-                <div
-                  className="space-y-2.5 rounded-lg border p-3"
-                  style={{ borderColor: "var(--ps-hairline)" }}
-                >
-                  <div className="text-xs font-medium text-[var(--ps-text)]">
-                    {t("profilesPage.smartTrigger.optionalTitle")}
-                  </div>
-                  <div className="space-y-2">
-                    <label className="flex cursor-pointer items-center gap-2 text-xs text-[var(--ps-text-secondary)]">
-                      <input
-                        type="checkbox"
-                        checked={currentSmartCfg.titleEnabled}
-                        onChange={(e) =>
-                          updateCurrentSmartCfg((prev) => ({
-                            ...prev,
-                            titleEnabled: e.target.checked,
-                          }))
-                        }
-                      />
-                      <span>{t("profilesPage.smartTrigger.titleToggle")}</span>
-                    </label>
-                    {currentSmartCfg.titleEnabled && (
-                      <div className="grid grid-cols-1 gap-2 md:grid-cols-2">
-                        <div>
-                          <label className="mb-1 block text-[11px] text-[var(--ps-text-muted)]">
-                            {t("profilesPage.smartTrigger.titleWakeLabel")}
-                          </label>
-                          <input
-                            type="text"
-                            value={currentSmartCfg.titleWakeKeywords.join(", ")}
-                            onChange={(e) =>
-                              updateCurrentSmartCfg((prev) => ({
-                                ...prev,
-                                titleWakeKeywords: parseKeywordList(e.target.value),
-                              }))
-                            }
-                            placeholder={t("profilesPage.smartTrigger.titleWakePlaceholder")}
-                            className="w-full rounded-md border px-2.5 py-1 text-xs"
-                            style={{
-                              borderColor: "var(--ps-hairline-strong)",
-                              backgroundColor: "var(--ps-raised)",
-                              color: "var(--ps-text)",
-                            }}
-                          />
-                        </div>
-                        <div>
-                          <label className="mb-1 block text-[11px] text-[var(--ps-text-muted)]">
-                            {t("profilesPage.smartTrigger.titleHideLabel")}
-                          </label>
-                          <input
-                            type="text"
-                            value={currentSmartCfg.titleHideKeywords.join(", ")}
-                            onChange={(e) =>
-                              updateCurrentSmartCfg((prev) => ({
-                                ...prev,
-                                titleHideKeywords: parseKeywordList(e.target.value),
-                              }))
-                            }
-                            placeholder={t("profilesPage.smartTrigger.titleHidePlaceholder")}
-                            className="w-full rounded-md border px-2.5 py-1 text-xs"
-                            style={{
-                              borderColor: "var(--ps-hairline-strong)",
-                              backgroundColor: "var(--ps-raised)",
-                              color: "var(--ps-text)",
-                            }}
-                          />
-                        </div>
-                      </div>
-                    )}
-                  </div>
-
-                  <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-                    <label className="flex cursor-pointer items-center gap-2 text-xs text-[var(--ps-text-secondary)]">
-                      <input
-                        type="checkbox"
-                        checked={currentSmartCfg.idleEnabled}
-                        onChange={(e) =>
-                          updateCurrentSmartCfg((prev) => ({
-                            ...prev,
-                            idleEnabled: e.target.checked,
-                          }))
-                        }
-                      />
-                      <span>{t("profilesPage.smartTrigger.idleToggle")}</span>
-                    </label>
-                    {currentSmartCfg.idleEnabled && (
-                      <div className="flex items-center gap-2 text-[11px] text-[var(--ps-text-secondary)]">
-                        <span>{t("profilesPage.smartTrigger.idleSecondsLabel")}</span>
-                        <input
-                          type="number"
-                          min={2}
-                          max={60}
-                          value={currentSmartCfg.idleSeconds}
-                          onChange={(e) =>
-                            updateCurrentSmartCfg((prev) => ({
-                              ...prev,
-                              idleSeconds: Math.max(1, Number(e.target.value) || 4),
-                            }))
-                          }
-                          className="w-16 rounded-md border px-2 py-0.5 font-mono text-xs"
-                          style={{
-                            borderColor: "var(--ps-hairline-strong)",
-                            backgroundColor: "var(--ps-raised)",
-                            color: "var(--ps-text)",
-                          }}
-                        />
-                        <span>{t("profilesPage.secondsUnit")}</span>
-                      </div>
-                    )}
-                  </div>
-                </div>
-
-                <div className="flex justify-end">
                   <button
                     type="button"
-                    onClick={() => void handleSaveSmartTriggerOnly()}
-                    className="rounded-lg border px-3 py-1.5 text-xs font-medium transition hover:opacity-90"
+                    disabled={ocrTesting || capturingSample || armedCaptureMode !== null}
+                    onClick={() => void handleTestOcr()}
+                    className="flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-[11px] font-medium transition hover:opacity-90 disabled:opacity-50"
                     style={{
                       borderColor: "var(--ps-accent)",
                       backgroundColor: "var(--ps-accent-soft)",
                       color: "var(--ps-accent)",
                     }}
                   >
-                    {t("profilesPage.smartTrigger.saveBtn")}
+                    <ScanSearch className="h-3.5 w-3.5" />
+                    <span>
+                      {armedCaptureMode === "ocr"
+                        ? t("profilesPage.smartTrigger.waitingGameBtn")
+                        : ocrTesting
+                          ? t("profilesPage.smartTrigger.testingOcrBtn")
+                          : t("profilesPage.smartTrigger.testOcrBtn")}
+                    </span>
                   </button>
                 </div>
+
+                {renderArmedBanner("ocr")}
+
+                {/* 1-Click Keyword Presets */}
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="text-[11px] text-[var(--ps-text-muted)]">
+                    {t("profilesPage.smartTrigger.ocrPresetsLabel")}
+                  </span>
+                  {(
+                    [
+                      {
+                        key: "identity5_queue" as const,
+                        label: t("profilesPage.smartTrigger.presetIdentity5"),
+                      },
+                      {
+                        key: "turn_based" as const,
+                        label: t("profilesPage.smartTrigger.presetTurnBased"),
+                      },
+                      {
+                        key: "loading_respawn" as const,
+                        label: t("profilesPage.smartTrigger.presetLoadingRespawn"),
+                      },
+                    ] as const
+                  ).map((preset) => (
+                    <button
+                      key={preset.key}
+                      type="button"
+                      onClick={() =>
+                        updateCurrentSmartCfg((prev) => ({
+                          ...prev,
+                          ocrKeywords: [...OCR_KEYWORD_PRESETS[preset.key]],
+                        }))
+                      }
+                      className="rounded-md border border-[var(--ps-hairline-strong)] bg-[var(--ps-raised)] px-2 py-0.5 text-[11px] text-[var(--ps-text)] transition hover:border-[var(--ps-accent)]"
+                    >
+                      {preset.label}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                  <div>
+                    <label className="mb-1 block text-[11px] text-[var(--ps-text-secondary)]">
+                      {t("profilesPage.smartTrigger.ocrKeywordsLabel")}
+                    </label>
+                    <input
+                      type="text"
+                      value={currentSmartCfg.ocrKeywords.join(", ")}
+                      onChange={(e) =>
+                        updateCurrentSmartCfg((prev) => ({
+                          ...prev,
+                          ocrKeywords: parseKeywordList(e.target.value),
+                        }))
+                      }
+                      placeholder={t("profilesPage.smartTrigger.ocrKeywordsPlaceholder")}
+                      className="w-full rounded-md border border-[var(--ps-hairline-strong)] bg-[var(--ps-raised)] px-2.5 py-1.5 text-xs text-[var(--ps-text)] focus-visible:outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-[11px] text-[var(--ps-text-secondary)]">
+                      {t("profilesPage.smartTrigger.ocrExcludeLabel")}
+                    </label>
+                    <input
+                      type="text"
+                      value={currentSmartCfg.ocrExcludeKeywords.join(", ")}
+                      onChange={(e) =>
+                        updateCurrentSmartCfg((prev) => ({
+                          ...prev,
+                          ocrExcludeKeywords: parseKeywordList(e.target.value),
+                        }))
+                      }
+                      placeholder={t("profilesPage.smartTrigger.ocrExcludePlaceholder")}
+                      className="w-full rounded-md border border-[var(--ps-hairline-strong)] bg-[var(--ps-raised)] px-2.5 py-1.5 text-xs text-[var(--ps-text)] focus-visible:outline-none"
+                    />
+                  </div>
+                </div>
+
+                {/* Scan Mode Toggle: Full Window + Follow-Up vs Manual ROI */}
+                <div className="space-y-2">
+                  <div className="text-[11px] text-[var(--ps-text-secondary)]">
+                    {t("profilesPage.smartTrigger.scanModeLabel")}
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        updateCurrentSmartCfg((prev) => ({
+                          ...prev,
+                          ocrRoi: null,
+                          ocrFollowEnabled: true,
+                        }))
+                      }
+                      className="rounded-md border px-2.5 py-1 text-[11px] font-medium transition"
+                      style={{
+                        borderColor:
+                          currentSmartCfg.ocrRoi === null
+                            ? "var(--ps-accent)"
+                            : "var(--ps-hairline)",
+                        backgroundColor:
+                          currentSmartCfg.ocrRoi === null
+                            ? "var(--ps-accent-soft)"
+                            : "var(--ps-raised)",
+                        color:
+                          currentSmartCfg.ocrRoi === null
+                            ? "var(--ps-accent)"
+                            : "var(--ps-text-secondary)",
+                      }}
+                    >
+                      {t("profilesPage.smartTrigger.scanModeFullFollow")}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        updateCurrentSmartCfg((prev) => ({
+                          ...prev,
+                          ocrRoi: prev.ocrRoi ?? { x: 0.25, y: 0.0, w: 0.5, h: 0.25 },
+                          ocrFollowEnabled: false,
+                        }))
+                      }
+                      className="rounded-md border px-2.5 py-1 text-[11px] font-medium transition"
+                      style={{
+                        borderColor:
+                          currentSmartCfg.ocrRoi !== null
+                            ? "var(--ps-accent)"
+                            : "var(--ps-hairline)",
+                        backgroundColor:
+                          currentSmartCfg.ocrRoi !== null
+                            ? "var(--ps-accent-soft)"
+                            : "var(--ps-raised)",
+                        color:
+                          currentSmartCfg.ocrRoi !== null
+                            ? "var(--ps-accent)"
+                            : "var(--ps-text-secondary)",
+                      }}
+                    >
+                      {t("profilesPage.smartTrigger.scanModeManualRoi")}
+                    </button>
+                  </div>
+
+                  {currentSmartCfg.ocrRoi && (
+                    <div className="grid grid-cols-2 gap-2.5 pt-1 sm:grid-cols-4">
+                      {(
+                        [
+                          { key: "x" as const, label: t("profilesPage.smartTrigger.roiX") },
+                          { key: "y" as const, label: t("profilesPage.smartTrigger.roiY") },
+                          { key: "w" as const, label: t("profilesPage.smartTrigger.roiW") },
+                          { key: "h" as const, label: t("profilesPage.smartTrigger.roiH") },
+                        ] as const
+                      ).map((axis) => (
+                        <div key={axis.key} className="space-y-1">
+                          <div className="flex justify-between text-[10px] text-[var(--ps-text-muted)]">
+                            <span>{axis.label}</span>
+                            <span className="font-mono">
+                              {Math.round((currentSmartCfg.ocrRoi?.[axis.key] ?? 0) * 100)}%
+                            </span>
+                          </div>
+                          <input
+                            type="range"
+                            min={axis.key === "w" || axis.key === "h" ? 5 : 0}
+                            max={axis.key === "w" || axis.key === "h" ? 100 : 95}
+                            value={Math.round((currentSmartCfg.ocrRoi?.[axis.key] ?? 0) * 100)}
+                            onChange={(e) => {
+                              const v = Number(e.target.value) / 100;
+                              updateCurrentSmartCfg((prev) => ({
+                                ...prev,
+                                ocrRoi: {
+                                  ...(prev.ocrRoi ?? { x: 0, y: 0, w: 1, h: 1 }),
+                                  [axis.key]: v,
+                                },
+                              }));
+                            }}
+                            className="w-full accent-[var(--ps-accent)]"
+                          />
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                {/* Interval & Debounce Controls */}
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                  <div className="space-y-1">
+                    <div className="flex justify-between text-[11px] text-[var(--ps-text-secondary)]">
+                      <span>{t("profilesPage.smartTrigger.intervalLabel")}</span>
+                      <span className="font-mono">{currentSmartCfg.ocrIntervalMs} ms</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={1000}
+                      max={5000}
+                      step={200}
+                      value={currentSmartCfg.ocrIntervalMs}
+                      onChange={(e) =>
+                        updateCurrentSmartCfg((prev) => ({
+                          ...prev,
+                          ocrIntervalMs: Number(e.target.value),
+                        }))
+                      }
+                      className="w-full accent-[var(--ps-accent)]"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <div className="flex justify-between text-[11px] text-[var(--ps-text-secondary)]">
+                      <span>{t("profilesPage.smartTrigger.confirmFramesLabel")}</span>
+                      <span className="font-mono">
+                        {currentSmartCfg.ocrConfirmFrames}{" "}
+                        {t("profilesPage.smartTrigger.framesUnit")}
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={1}
+                      max={5}
+                      step={1}
+                      value={currentSmartCfg.ocrConfirmFrames}
+                      onChange={(e) =>
+                        updateCurrentSmartCfg((prev) => ({
+                          ...prev,
+                          ocrConfirmFrames: Number(e.target.value),
+                        }))
+                      }
+                      className="w-full accent-[var(--ps-accent)]"
+                    />
+                  </div>
+                </div>
+
+                {/* OCR Test Result Box */}
+                {ocrTestResult && (
+                  <div
+                    className="rounded-lg border bg-[var(--ps-raised)] p-2.5 text-[11px]"
+                    style={{
+                      borderColor: ocrTestResult.matchedKeyword
+                        ? "var(--ps-positive)"
+                        : "var(--ps-hairline)",
+                    }}
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2 font-medium text-[var(--ps-text)]">
+                      <span>
+                        {!ocrTestResult.engineAvailable
+                          ? t("profilesPage.smartTrigger.testOcrNoEngine")
+                          : ocrTestResult.matchedKeyword
+                            ? t("profilesPage.smartTrigger.testOcrMatched", {
+                                keyword: ocrTestResult.matchedKeyword,
+                                ms: ocrTestResult.latencyMs,
+                              })
+                            : t("profilesPage.smartTrigger.testOcrNoMatch", {
+                                ms: ocrTestResult.latencyMs,
+                              })}
+                      </span>
+                      {ocrTestResult.foregroundExe && (
+                        <span className="font-mono text-[10px] text-[var(--ps-text-muted)]">
+                          {t("profilesPage.smartTrigger.testOcrTargetPrefix", {
+                            exe: ocrTestResult.foregroundExe,
+                          })}
+                        </span>
+                      )}
+                    </div>
+                    <div className="mt-1 max-h-20 overflow-y-auto break-all font-mono text-[10px] text-[var(--ps-text-muted)]">
+                      {ocrTestResult.fullText.trim() ||
+                        t("profilesPage.smartTrigger.testOcrEmptyText")}
+                    </div>
+                  </div>
+                )}
               </div>
-            )}
-          </div>
 
-          <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-zinc-800 pt-3">
-            <div className="flex items-center gap-2">
-              {draft.isBuiltin ? (
-                <button
-                  onClick={() => void handleResetBuiltin()}
-                  className="flex items-center gap-1.5 rounded-lg border border-zinc-800 px-3 py-1.5 text-xs text-zinc-400 hover:border-zinc-700 hover:text-zinc-200"
-                >
-                  <RotateCcw className="h-3.5 w-3.5" />
-                  <span>{t("profilesPage.resetDefault")}</span>
-                </button>
-              ) : (
-                <button
-                  onClick={() => void handleDelete()}
-                  className="flex items-center gap-1.5 rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-1.5 text-xs text-rose-300 hover:bg-rose-500/20"
-                >
-                  <Trash2 className="h-3.5 w-3.5" />
-                  <span>{t("profilesPage.deleteProfile")}</span>
-                </button>
-              )}
-            </div>
+              {/* 2. Visual Fingerprint Sampling */}
+              <div className="space-y-2.5 border-t border-[var(--ps-hairline)] pt-5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <label className="flex cursor-pointer items-center gap-2 text-xs font-medium text-[var(--ps-text)]">
+                    <input
+                      type="checkbox"
+                      checked={currentSmartCfg.visualEnabled}
+                      onChange={(e) =>
+                        updateCurrentSmartCfg((prev) => ({
+                          ...prev,
+                          visualEnabled: e.target.checked,
+                        }))
+                      }
+                    />
+                    <span>{t("profilesPage.smartTrigger.visualTitle")}</span>
+                  </label>
+                </div>
+                <p className="text-[11px] text-[var(--ps-text-muted)]">
+                  {t("profilesPage.smartTrigger.visualDesc")}
+                </p>
+                <div className="flex flex-wrap items-center gap-2">
+                  <input
+                    type="text"
+                    value={sampleNameInput}
+                    onChange={(e) => setSampleNameInput(e.target.value)}
+                    placeholder={t("profilesPage.smartTrigger.sampleNamePlaceholder")}
+                    className="min-w-[180px] flex-1 rounded-md border border-[var(--ps-hairline-strong)] bg-[var(--ps-raised)] px-2.5 py-1.5 text-xs text-[var(--ps-text)] focus-visible:outline-none"
+                  />
+                  <button
+                    type="button"
+                    disabled={capturingSample || ocrTesting || armedCaptureMode !== null}
+                    onClick={() => void handleCaptureVisualSample()}
+                    className="ps-btn-secondary flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-[11px] font-medium disabled:opacity-50"
+                  >
+                    <Camera className="h-3.5 w-3.5" />
+                    <span>
+                      {armedCaptureMode === "sample"
+                        ? t("profilesPage.smartTrigger.waitingGameBtn")
+                        : capturingSample
+                          ? t("profilesPage.smartTrigger.capturingSampleBtn")
+                          : t("profilesPage.smartTrigger.captureSampleBtn")}
+                    </span>
+                  </button>
+                </div>
+                {renderArmedBanner("sample")}
+                {currentSmartCfg.visualSamples.length === 0 ? (
+                  <div className="text-[11px] text-[var(--ps-text-muted)]">
+                    {t("profilesPage.smartTrigger.noSamples")}
+                  </div>
+                ) : (
+                  <div className="flex flex-wrap gap-1.5">
+                    {currentSmartCfg.visualSamples.map((sample) => (
+                      <span
+                        key={sample.id}
+                        className="inline-flex items-center gap-1.5 rounded-md border border-[var(--ps-hairline-strong)] bg-[var(--ps-raised)] px-2 py-0.5 text-[11px] text-[var(--ps-text)]"
+                      >
+                        <span>{sample.name}</span>
+                        <button
+                          type="button"
+                          title={t("profilesPage.smartTrigger.deleteSampleTitle")}
+                          onClick={() =>
+                            updateCurrentSmartCfg((prev) => ({
+                              ...prev,
+                              visualSamples: prev.visualSamples.filter((s) => s.id !== sample.id),
+                            }))
+                          }
+                          className="text-[var(--ps-text-muted)] hover:text-[var(--ps-negative)]"
+                        >
+                          ×
+                        </button>
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
 
-            <div className="flex items-center gap-2">
-              <button
-                onClick={async () => {
-                  await handleSave();
-                  const next = await setOverlayProfile(draft.id, draft.opacity);
-                  onOverlayStateChange(next);
-                }}
-                className="rounded-lg border border-[var(--ps-accent)] bg-[var(--ps-accent-soft)] px-3 py-1.5 text-xs font-medium text-[var(--ps-accent)] hover:opacity-90"
-              >
-                {t("profilesPage.saveAndActivate")}
-              </button>
-              <button
-                onClick={() => void handleSave()}
-                className="ps-btn-primary flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-medium"
-              >
-                <Save className="h-3.5 w-3.5" />
-                <span>{t("profilesPage.saveChanges")}</span>
-              </button>
+              {/* 3. High-APM Ranked Focus Guard */}
+              <div className="space-y-2.5 border-t border-[var(--ps-hairline)] pt-5">
+                <label className="flex cursor-pointer items-center gap-2 text-xs font-medium text-[var(--ps-text)]">
+                  <input
+                    type="checkbox"
+                    checked={currentSmartCfg.apmGuardEnabled}
+                    onChange={(e) =>
+                      updateCurrentSmartCfg((prev) => ({
+                        ...prev,
+                        apmGuardEnabled: e.target.checked,
+                      }))
+                    }
+                  />
+                  <span>{t("profilesPage.smartTrigger.apmTitle")}</span>
+                </label>
+                <p className="text-[11px] text-[var(--ps-text-muted)]">
+                  {t("profilesPage.smartTrigger.apmDesc")}
+                </p>
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                  <div className="space-y-1">
+                    <div className="flex justify-between text-[11px] text-[var(--ps-text-secondary)]">
+                      <span>{t("profilesPage.smartTrigger.apmThresholdLabel")}</span>
+                      <span className="font-mono">{currentSmartCfg.apmThreshold} APM</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={30}
+                      max={240}
+                      step={10}
+                      value={currentSmartCfg.apmThreshold}
+                      onChange={(e) =>
+                        updateCurrentSmartCfg((prev) => ({
+                          ...prev,
+                          apmThreshold: Number(e.target.value),
+                        }))
+                      }
+                      className="w-full accent-[var(--ps-accent)]"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <div className="flex justify-between text-[11px] text-[var(--ps-text-secondary)]">
+                      <span>{t("profilesPage.smartTrigger.apmCooldownLabel")}</span>
+                      <span className="font-mono">
+                        {currentSmartCfg.apmCooldownSec} {t("profilesPage.secondsUnit")}
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={2}
+                      max={20}
+                      step={1}
+                      value={currentSmartCfg.apmCooldownSec}
+                      onChange={(e) =>
+                        updateCurrentSmartCfg((prev) => ({
+                          ...prev,
+                          apmCooldownSec: Number(e.target.value),
+                        }))
+                      }
+                      className="w-full accent-[var(--ps-accent)]"
+                    />
+                  </div>
+                </div>
+              </div>
+
+              {/* 4. Optional Window Title & Idle Fallbacks */}
+              <div className="space-y-3 border-t border-[var(--ps-hairline)] pt-5">
+                <div className="text-xs font-medium text-[var(--ps-text)]">
+                  {t("profilesPage.smartTrigger.optionalTitle")}
+                </div>
+                <div className="space-y-2">
+                  <label className="flex cursor-pointer items-center gap-2 text-xs text-[var(--ps-text-secondary)]">
+                    <input
+                      type="checkbox"
+                      checked={currentSmartCfg.titleEnabled}
+                      onChange={(e) =>
+                        updateCurrentSmartCfg((prev) => ({
+                          ...prev,
+                          titleEnabled: e.target.checked,
+                        }))
+                      }
+                    />
+                    <span>{t("profilesPage.smartTrigger.titleToggle")}</span>
+                  </label>
+                  {currentSmartCfg.titleEnabled && (
+                    <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                      <div>
+                        <label className="mb-1 block text-[11px] text-[var(--ps-text-muted)]">
+                          {t("profilesPage.smartTrigger.titleWakeLabel")}
+                        </label>
+                        <input
+                          type="text"
+                          value={currentSmartCfg.titleWakeKeywords.join(", ")}
+                          onChange={(e) =>
+                            updateCurrentSmartCfg((prev) => ({
+                              ...prev,
+                              titleWakeKeywords: parseKeywordList(e.target.value),
+                            }))
+                          }
+                          placeholder={t("profilesPage.smartTrigger.titleWakePlaceholder")}
+                          className="w-full rounded-md border border-[var(--ps-hairline-strong)] bg-[var(--ps-raised)] px-2.5 py-1.5 text-xs text-[var(--ps-text)] focus-visible:outline-none"
+                        />
+                      </div>
+                      <div>
+                        <label className="mb-1 block text-[11px] text-[var(--ps-text-muted)]">
+                          {t("profilesPage.smartTrigger.titleHideLabel")}
+                        </label>
+                        <input
+                          type="text"
+                          value={currentSmartCfg.titleHideKeywords.join(", ")}
+                          onChange={(e) =>
+                            updateCurrentSmartCfg((prev) => ({
+                              ...prev,
+                              titleHideKeywords: parseKeywordList(e.target.value),
+                            }))
+                          }
+                          placeholder={t("profilesPage.smartTrigger.titleHidePlaceholder")}
+                          className="w-full rounded-md border border-[var(--ps-hairline-strong)] bg-[var(--ps-raised)] px-2.5 py-1.5 text-xs text-[var(--ps-text)] focus-visible:outline-none"
+                        />
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                  <label className="flex cursor-pointer items-center gap-2 text-xs text-[var(--ps-text-secondary)]">
+                    <input
+                      type="checkbox"
+                      checked={currentSmartCfg.idleEnabled}
+                      onChange={(e) =>
+                        updateCurrentSmartCfg((prev) => ({
+                          ...prev,
+                          idleEnabled: e.target.checked,
+                        }))
+                      }
+                    />
+                    <span>{t("profilesPage.smartTrigger.idleToggle")}</span>
+                  </label>
+                  {currentSmartCfg.idleEnabled && (
+                    <div className="flex items-center gap-2 text-[11px] text-[var(--ps-text-secondary)]">
+                      <span>{t("profilesPage.smartTrigger.idleSecondsLabel")}</span>
+                      <input
+                        type="number"
+                        min={2}
+                        max={60}
+                        value={currentSmartCfg.idleSeconds}
+                        onChange={(e) =>
+                          updateCurrentSmartCfg((prev) => ({
+                            ...prev,
+                            idleSeconds: Math.max(1, Number(e.target.value) || 4),
+                          }))
+                        }
+                        className="w-16 rounded-md border border-[var(--ps-hairline-strong)] bg-[var(--ps-raised)] px-2 py-0.5 font-mono text-xs text-[var(--ps-text)] focus-visible:outline-none"
+                      />
+                      <span>{t("profilesPage.secondsUnit")}</span>
+                    </div>
+                  )}
+                </div>
+              </div>
             </div>
-          </div>
-        </div>
+          )}
+        </section>
       </div>
     </div>
   );

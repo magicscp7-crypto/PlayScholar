@@ -838,7 +838,7 @@ export function OverlayApp() {
   const isActionBar = currentProfile.archetype === "action_bar";
   const isTurnBased = currentProfile.archetype === "turn_based";
 
-  const hudOpacity = Math.max(0.8, overlay.opacity ?? currentProfile.opacity ?? 0.92);
+  const hudOpacity = Math.max(0.88, overlay.opacity ?? currentProfile.opacity ?? 0.94);
   const hudBackgroundStyle = useMemo(
     () => ({ backgroundColor: `rgba(14, 15, 19, ${hudOpacity})` }),
     [hudOpacity],
@@ -1912,7 +1912,7 @@ export function OverlayApp() {
   // Archetype 1 Collapsed Capsule Mode (Turn-Based Games)
   if (isTurnBased && capsuleCollapsed && currentCard) {
     return (
-      <div className="flex h-screen w-screen items-start justify-center p-2">
+      <div className="box-border flex h-screen w-full items-start justify-center p-1">
         <div
           ref={cardRef}
           data-hud-style={overlayTheme}
@@ -1955,7 +1955,7 @@ export function OverlayApp() {
   }
 
   return (
-    <div className="flex min-h-screen w-screen items-start justify-center overflow-hidden p-2">
+    <div className="box-border flex min-h-screen w-full items-start justify-center overflow-hidden p-1">
       <div
         ref={cardRef}
         onClickCapture={handleGuardClickCapture}

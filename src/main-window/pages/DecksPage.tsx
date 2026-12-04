@@ -1,10 +1,11 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   CalendarClock,
   Download,
   FileUp,
   Flame,
+  MoreHorizontal,
   PauseCircle,
   Pencil,
   PlayCircle,
@@ -80,6 +81,26 @@ export function DecksPage({
   const [renamingDeck, setRenamingDeck] = useState(false);
   const [renameDeckName, setRenameDeckName] = useState("");
   const [resetNotice, setResetNotice] = useState<string | null>(null);
+  const [deckMenuOpen, setDeckMenuOpen] = useState(false);
+  const deckMenuRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!deckMenuOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (deckMenuRef.current && !deckMenuRef.current.contains(e.target as Node)) {
+        setDeckMenuOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setDeckMenuOpen(false);
+    };
+    window.addEventListener("mousedown", onPointerDown);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("mousedown", onPointerDown);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [deckMenuOpen]);
 
   // Editor state
   const [editingId, setEditingId] = useState<string | undefined>(undefined);
@@ -517,7 +538,7 @@ export function DecksPage({
   };
 
   return (
-    <div className="space-y-6">
+    <div className="mx-auto max-w-[1160px] space-y-6">
       <header className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-[20px] font-semibold tracking-tight text-[var(--ps-text)]">
@@ -617,7 +638,7 @@ export function DecksPage({
         </div>
       )}
 
-      {/* Deck Tabs + Create Deck */}
+      {/* Deck Tabs + Search */}
       <div className="flex flex-wrap items-center gap-2">
         {decks.map((deck) => (
           <button
@@ -627,6 +648,7 @@ export function DecksPage({
               setConfirmResetDeck(false);
               setConfirmDeleteDeck(false);
               setRenamingDeck(false);
+              setDeckMenuOpen(false);
             }}
             onDoubleClick={() => {
               onSelectDeck(deck.id);
@@ -658,18 +680,20 @@ export function DecksPage({
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             placeholder={t("decks.searchPlaceholder")}
-            className="h-9 w-56 rounded-lg border border-zinc-800 bg-zinc-900 pr-3 pl-8 text-xs text-zinc-200 placeholder:text-zinc-500 focus:border-[var(--ps-accent)] focus-visible:outline-none"
+            className="h-9 w-56 rounded-lg border border-[var(--ps-hairline)] bg-[var(--ps-card)] pr-3 pl-8 text-xs text-[var(--ps-text)] placeholder:text-[var(--ps-text-muted)] focus:border-[var(--ps-accent)] focus-visible:outline-none"
           />
         </div>
       </div>
 
-      {/* Per-Deck Study Progress & Reset Strip */}
+      {/* Selected Deck Header & Filter Rail */}
       {activeDeck && (
-        <div className="ps-surface-card space-y-3 p-5">
+        <div className="ps-surface-card space-y-4 p-5">
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="space-y-0.5">
-              <div className="text-xs font-medium">{t("decksPage.deckProgressTitle")}</div>
-              <div className="font-mono text-[11px] tabular-nums" style={{ color: "var(--ps-text-muted)" }}>
+            <div className="min-w-0 space-y-0.5">
+              <h2 className="truncate text-base font-semibold tracking-tight text-[var(--ps-text)]">
+                {activeDeck.name}
+              </h2>
+              <div className="font-mono text-xs tabular-nums text-[var(--ps-text-secondary)]">
                 {t("decksPage.deckProgressStats", {
                   mastered: activeDeck.masteredCount,
                   total: activeDeck.cardCount,
@@ -678,40 +702,106 @@ export function DecksPage({
                 })}
               </div>
             </div>
+
             <div className="flex flex-wrap items-center gap-2">
               {!confirmResetDeck && !confirmDeleteDeck && !renamingDeck && (
                 <>
                   <button
+                    type="button"
                     onClick={openNewCard}
-                    className="ps-btn-primary flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium"
+                    className="ps-btn-primary flex h-8 items-center gap-1.5 rounded-lg px-3 text-xs font-medium"
                   >
                     <Plus className="h-3.5 w-3.5" strokeWidth={1.5} />
                     <span>{t("decks.addCard")}</span>
                   </button>
-                  <button
-                    onClick={() => startRenameDeck()}
-                    className="ps-btn-secondary flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-xs"
-                    style={{ color: "var(--ps-text-secondary)" }}
-                  >
-                    <Pencil className="h-3.5 w-3.5" strokeWidth={1.5} />
-                    <span>{t("decksPage.rename")}</span>
-                  </button>
-                  <button
-                    onClick={() => setConfirmResetDeck(true)}
-                    className="ps-btn-secondary flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-xs"
-                    style={{ color: "var(--ps-text-secondary)" }}
-                  >
-                    <RotateCcw className="h-3.5 w-3.5" strokeWidth={1.5} />
-                    <span>{t("decksPage.resetProgress")}</span>
-                  </button>
-                  <button
-                    onClick={() => setConfirmDeleteDeck(true)}
-                    className="ps-btn-secondary flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-xs"
-                    style={{ color: "var(--ps-negative)" }}
-                  >
-                    <Trash2 className="h-3.5 w-3.5" strokeWidth={1.5} />
-                    <span>{t("decksPage.deleteDeck")}</span>
-                  </button>
+
+                  <div ref={deckMenuRef} className="relative">
+                    <button
+                      type="button"
+                      aria-label={t("decksPage.moreActions")}
+                      aria-expanded={deckMenuOpen}
+                      onClick={() => setDeckMenuOpen((v) => !v)}
+                      className="ps-btn-secondary flex h-8 w-8 items-center justify-center rounded-lg"
+                      style={{ color: "var(--ps-text-secondary)" }}
+                    >
+                      <MoreHorizontal className="h-4 w-4" strokeWidth={1.5} />
+                    </button>
+
+                    {deckMenuOpen && (
+                      <div
+                        role="menu"
+                        className="absolute top-full right-0 z-30 mt-1.5 w-56 rounded-xl border border-[var(--ps-hairline-strong)] bg-[var(--ps-card)] p-1.5 shadow-2xl"
+                      >
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setDeckMenuOpen(false);
+                            startRenameDeck();
+                          }}
+                          className="ps-row-hover flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs text-[var(--ps-text)]"
+                        >
+                          <Pencil className="h-3.5 w-3.5 text-[var(--ps-text-secondary)]" strokeWidth={1.5} />
+                          <span>{t("decksPage.rename")}</span>
+                        </button>
+
+                        <div className="my-1 border-t border-[var(--ps-hairline)]" />
+
+                        <div className="px-2.5 py-1 text-[10px] font-medium tracking-wider text-[var(--ps-text-muted)] uppercase">
+                          {t("decksPage.exportSectionTitle")}
+                        </div>
+                        {(
+                          [
+                            ["markdown", t("decksPage.exportMarkdown")],
+                            ["anki_tsv", t("decksPage.exportAnkiTsv")],
+                            ["csv", t("decksPage.exportCsv")],
+                            ["json", t("decksPage.exportJson")],
+                          ] as [DeckExportFormat, string][]
+                        ).map(([fmt, label]) => (
+                          <button
+                            key={fmt}
+                            type="button"
+                            role="menuitem"
+                            onClick={() => {
+                              setDeckMenuOpen(false);
+                              handleExportDeck(fmt);
+                            }}
+                            className="ps-row-hover flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs text-[var(--ps-text-secondary)] hover:text-[var(--ps-text)]"
+                          >
+                            <Download className="h-3.5 w-3.5 text-[var(--ps-text-muted)]" strokeWidth={1.5} />
+                            <span>{label}</span>
+                          </button>
+                        ))}
+
+                        <div className="my-1 border-t border-[var(--ps-hairline)]" />
+
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setDeckMenuOpen(false);
+                            setConfirmResetDeck(true);
+                          }}
+                          className="ps-row-hover flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs text-[var(--ps-text-secondary)] hover:text-[var(--ps-text)]"
+                        >
+                          <RotateCcw className="h-3.5 w-3.5 text-[var(--ps-text-muted)]" strokeWidth={1.5} />
+                          <span>{t("decksPage.resetProgress")}</span>
+                        </button>
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setDeckMenuOpen(false);
+                            setConfirmDeleteDeck(true);
+                          }}
+                          className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs text-[var(--ps-negative)] transition-colors hover:bg-[var(--ps-negative-soft)]"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" strokeWidth={1.5} />
+                          <span>{t("decksPage.deleteDeck")}</span>
+                        </button>
+                      </div>
+                    )}
+                  </div>
                 </>
               )}
               {renamingDeck && (
@@ -725,7 +815,7 @@ export function DecksPage({
                       if (e.key === "Escape") setRenamingDeck(false);
                     }}
                     placeholder={t("decksPage.renamePlaceholder")}
-                    className="h-8 w-52 rounded-lg border border-zinc-700 bg-zinc-950 px-2.5 text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-[var(--ps-accent)] focus-visible:outline-none"
+                    className="h-8 w-52 rounded-lg border border-[var(--ps-hairline-strong)] bg-[var(--ps-raised)] px-2.5 text-xs text-[var(--ps-text)] placeholder:text-[var(--ps-text-muted)] focus:border-[var(--ps-accent)] focus-visible:outline-none"
                   />
                   <button
                     disabled={!renameDeckName.trim()}
@@ -784,81 +874,66 @@ export function DecksPage({
               )}
             </div>
           </div>
-          <div className="h-1.5 w-full overflow-hidden rounded-full" style={{ backgroundColor: "var(--ps-raised)" }}>
+
+          <div className="h-1 w-full overflow-hidden rounded-full" style={{ backgroundColor: "var(--ps-raised)" }}>
             <div
-              className="h-full rounded-full"
+              className="h-full rounded-full transition-all duration-300"
               style={{
                 width: `${deckMasteryPct}%`,
                 backgroundColor: deckMasteryPct === 100 ? "var(--ps-positive)" : "var(--ps-accent)",
               }}
             />
           </div>
-          <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-            <div className="flex flex-wrap items-center gap-1.5">
-              {(
-                [
-                  ["all", t("decksPage.filterAll")],
-                  ["unreviewed", t("decksPage.filterUnreviewed")],
-                  ["reviewed", t("decksPage.filterReviewed")],
-                  ["due", t("decksPage.filterDue")],
-                  ["lapsed", t("decksPage.filterLapsed")],
-                  ["mcq", t("decksPage.filterMcq")],
-                  ["cloze", t("decksPage.filterCloze")],
-                  ["flagged", t("decksPage.filterFlagged")],
-                  ["suspended", t("decksPage.filterSuspended")],
-                ] as const
-              ).map(([key, label]) => (
+
+          <div className="flex items-center gap-1 overflow-x-auto border-b border-[var(--ps-hairline)]">
+            {(
+              [
+                ["all", t("decksPage.filterAll")],
+                ["unreviewed", t("decksPage.filterUnreviewed")],
+                ["reviewed", t("decksPage.filterReviewed")],
+                ["due", t("decksPage.filterDue")],
+                ["lapsed", t("decksPage.filterLapsed")],
+                ["mcq", t("decksPage.filterMcq")],
+                ["cloze", t("decksPage.filterCloze")],
+                ["flagged", t("decksPage.filterFlagged")],
+                ["suspended", t("decksPage.filterSuspended")],
+              ] as const
+            ).map(([key, label]) => {
+              const isActive = cardStatusFilter === key;
+              return (
                 <button
                   key={key}
+                  type="button"
                   onClick={() => setCardStatusFilter(key)}
-                  className="inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 text-[11px] transition-colors"
-                  style={{
-                    borderColor:
-                      cardStatusFilter === key ? "var(--ps-accent)" : "var(--ps-hairline)",
-                    backgroundColor:
-                      cardStatusFilter === key ? "var(--ps-accent-soft)" : "var(--ps-raised)",
-                    color:
-                      cardStatusFilter === key ? "var(--ps-text)" : "var(--ps-text-secondary)",
-                  }}
+                  className={`-mb-px inline-flex shrink-0 items-center gap-1.5 border-b-2 px-2.5 py-2 text-xs transition-colors ${
+                    isActive
+                      ? "border-[var(--ps-accent)] font-medium text-[var(--ps-text)]"
+                      : "border-transparent text-[var(--ps-text-secondary)] hover:text-[var(--ps-text)]"
+                  }`}
                 >
                   <span>{label}</span>
-                  <span className="font-mono text-[10px] text-[var(--ps-text-secondary)] tabular-nums">
+                  <span
+                    className="font-mono text-[11px] tabular-nums"
+                    style={{
+                      color: isActive ? "var(--ps-accent)" : "var(--ps-text-muted)",
+                    }}
+                  >
                     {filterCounts[key]}
                   </span>
                 </button>
-              ))}
-            </div>
-            <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
-              <Download className="h-3.5 w-3.5 text-[var(--ps-text-muted)]" />
-              <span className="text-[var(--ps-text-muted)]">{t("decksPage.exportLabel")}</span>
-              {(
-                [
-                  ["markdown", "MD"],
-                  ["anki_tsv", "Anki TSV"],
-                  ["csv", "CSV"],
-                  ["json", "JSON"],
-                ] as [DeckExportFormat, string][]
-              ).map(([fmt, label]) => (
-                <button
-                  key={fmt}
-                  onClick={() => handleExportDeck(fmt)}
-                  className="ps-btn-secondary rounded px-2 py-0.5 text-[11px]"
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
+              );
+            })}
           </div>
         </div>
       )}
 
       {/* Exam Countdown & Crunch Mode Strip */}
       {activeDeck && (
-        <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-zinc-800/80 bg-zinc-900/40 p-4">
+        <div className="ps-surface-card flex flex-wrap items-center justify-between gap-4 p-4">
           <div className="flex items-center gap-3">
-            <CalendarClock className="h-4 w-4 text-[var(--ps-warning)]" />
+            <CalendarClock className="h-4 w-4 text-[var(--ps-warning)]" strokeWidth={1.5} />
             <div className="text-xs">
-              <div className="font-medium text-zinc-200">
+              <div className="font-medium text-[var(--ps-text)]">
                 {t("decks.crunchMode")}
                 {daysLeft !== null && (
                   <span
@@ -872,7 +947,7 @@ export function DecksPage({
                   </span>
                 )}
               </div>
-              <div className="text-zinc-500">{t("decks.crunchDesc")}</div>
+              <div className="text-[var(--ps-text-muted)]">{t("decks.crunchDesc")}</div>
             </div>
           </div>
           <div className="flex items-center gap-3">
@@ -883,7 +958,7 @@ export function DecksPage({
                 const val = e.target.value ? `${e.target.value}T09:00:00Z` : null;
                 void updateDeckExam(activeDeck.id, val, activeDeck.crunchMode).then(onRefresh);
               }}
-              className="rounded-md border border-zinc-800 bg-zinc-950 px-2.5 py-1 text-xs text-zinc-200 focus:border-[var(--ps-accent)] focus-visible:outline-none"
+              className="rounded-md border border-[var(--ps-hairline)] bg-[var(--ps-raised)] px-2.5 py-1 text-xs text-[var(--ps-text)] focus:border-[var(--ps-accent)] focus-visible:outline-none"
             />
             <button
               onClick={() =>
@@ -1288,22 +1363,22 @@ export function DecksPage({
 
       {/* Card List */}
       {decks.length === 0 ? (
-        <div className="rounded-xl border border-dashed border-zinc-800 p-8 text-center text-xs text-zinc-500">
+        <div className="ps-surface-card border-dashed p-8 text-center text-xs text-[var(--ps-text-muted)]">
           {t("decksPage.noDecksHint")}
         </div>
       ) : filteredCards.length === 0 ? (
-        <div className="rounded-xl border border-dashed border-zinc-800 p-8 text-center text-xs text-zinc-500">
+        <div className="ps-surface-card border-dashed p-8 text-center text-xs text-[var(--ps-text-muted)]">
           {t("decks.noCards")}
         </div>
       ) : (
-        <div className="space-y-2">
+        <div className="space-y-3">
           {filteredCards.map((card) => (
             <div
               key={card.id}
-              className="rounded-xl border border-zinc-800/80 bg-zinc-900/40 p-3.5 transition hover:border-zinc-700"
+              className="ps-surface-card p-4 transition-colors hover:border-[var(--ps-hairline-strong)]"
             >
-              <div className="flex items-center justify-between gap-2 text-[11px] text-zinc-400">
-                <div className="flex items-center gap-2">
+              <div className="flex items-center justify-between gap-2 text-[11px] text-[var(--ps-text-secondary)]">
+                <div className="flex flex-wrap items-center gap-2">
                   <span className="rounded border border-[var(--ps-hairline)] bg-[var(--ps-raised)] px-1.5 py-0.5 font-mono text-[var(--ps-text-secondary)]">
                     {card.cardType === "mcq"
                       ? t("decksPage.typeMcq")
@@ -1312,7 +1387,7 @@ export function DecksPage({
                   <span>{card.sourceTitle}</span>
                   <span className="tabular-nums">· {t("common.sourcePage", { page: card.pageNumber })}</span>
                   <span className="text-[var(--ps-text-muted)] tabular-nums">
-                    {t("decksPage.cardStats", { reps: card.reps, lapses: card.lapses })}
+                    · {t("decksPage.cardStats", { reps: card.reps, lapses: card.lapses })}
                   </span>
                 </div>
                 <div className="flex items-center gap-1">
@@ -1320,10 +1395,10 @@ export function DecksPage({
                     onClick={() =>
                       void toggleCardSuspended(card.id, !card.suspended).then(onRefresh)
                     }
-                    className={`rounded p-1 ${
+                    className={`rounded p-1 transition-colors ${
                       card.suspended
                         ? "text-[var(--ps-warning)] hover:bg-[var(--ps-warning-soft)]"
-                        : "text-zinc-400 hover:bg-zinc-800 hover:text-white"
+                        : "text-[var(--ps-text-muted)] hover:bg-[var(--ps-raised)] hover:text-[var(--ps-text)]"
                     }`}
                     title={
                       card.suspended
@@ -1339,7 +1414,7 @@ export function DecksPage({
                   </button>
                   <button
                     onClick={() => openEditCard(card)}
-                    className="rounded p-1 text-zinc-400 hover:bg-zinc-800 hover:text-white"
+                    className="rounded p-1 text-[var(--ps-text-muted)] transition-colors hover:bg-[var(--ps-raised)] hover:text-[var(--ps-text)]"
                     title={t("common.edit")}
                   >
                     <Pencil className="h-3.5 w-3.5" />
@@ -1357,7 +1432,7 @@ export function DecksPage({
                       </button>
                       <button
                         onClick={() => setConfirmDeleteCardId(null)}
-                        className="rounded border border-zinc-700 px-1.5 py-0.5 text-[10px] text-zinc-400"
+                        className="rounded border border-[var(--ps-hairline-strong)] px-1.5 py-0.5 text-[10px] text-[var(--ps-text-secondary)]"
                       >
                         {t("decksPage.cancelDeleteCard")}
                       </button>
@@ -1365,7 +1440,7 @@ export function DecksPage({
                   ) : (
                     <button
                       onClick={() => setConfirmDeleteCardId(card.id)}
-                      className="rounded p-1 text-zinc-400 hover:bg-[var(--ps-negative-soft)] hover:text-[var(--ps-negative)]"
+                      className="rounded p-1 text-[var(--ps-text-muted)] transition-colors hover:bg-[var(--ps-negative-soft)] hover:text-[var(--ps-negative)]"
                       title={t("common.delete")}
                     >
                       <Trash2 className="h-3.5 w-3.5" />
@@ -1373,7 +1448,7 @@ export function DecksPage({
                   )}
                 </div>
               </div>
-              <div className="mt-2 whitespace-pre-line text-sm text-zinc-100">
+              <div className="mt-2.5 whitespace-pre-line text-sm leading-relaxed text-[var(--ps-text)]">
                 <RichText
                   text={
                     card.cardType === "cloze" && card.question.includes("\n中文：") && card.explanation
@@ -1384,20 +1459,20 @@ export function DecksPage({
                 />
               </div>
               {card.cardType === "mcq" && card.options && card.options.length > 0 && (
-                <div className="mt-2 grid grid-cols-1 gap-1 sm:grid-cols-2">
+                <div className="mt-2.5 grid grid-cols-1 gap-1.5 sm:grid-cols-2">
                   {card.options.map((opt, idx) => {
                     const isCorrect = idx === card.correctOptionIndex;
                     return (
                       <div
                         key={idx}
-                        className="flex items-start gap-1.5 rounded-md border px-2 py-1 text-xs"
+                        className="flex items-start gap-2 rounded-lg border px-2.5 py-1.5 text-xs"
                         style={{
                           borderColor: isCorrect ? "var(--ps-positive)" : "var(--ps-hairline)",
                           backgroundColor: isCorrect ? "var(--ps-positive-soft)" : "transparent",
                           color: isCorrect ? "var(--ps-text)" : "var(--ps-text-secondary)",
                         }}
                       >
-                        <span className="font-mono text-[11px] text-[var(--ps-text-secondary)] tabular-nums">
+                        <span className="font-mono text-[11px] text-[var(--ps-text-muted)] tabular-nums">
                           {String.fromCharCode(65 + idx)}.
                         </span>
                         <span className="flex-1">
@@ -1410,21 +1485,14 @@ export function DecksPage({
               )}
               {card.explanation &&
                 (card.cardType === "cloze" ? (
-                  <div
-                    className="mt-2 rounded-lg border px-2.5 py-1.5 text-xs"
-                    style={{
-                      borderColor: "var(--ps-positive)",
-                      backgroundColor: "var(--ps-positive-soft)",
-                      color: "var(--ps-text-secondary)",
-                    }}
-                  >
-                    <span className="mr-1.5 font-medium" style={{ color: "var(--ps-positive)" }}>
+                  <div className="mt-2.5 border-l-2 border-[var(--ps-positive)] pl-3 text-xs leading-relaxed text-[var(--ps-text-secondary)]">
+                    <span className="mr-1.5 font-medium text-[var(--ps-positive)]">
                       {t("decksPage.explanationPrefix")}
                     </span>
                     <RichText text={card.explanation} revealCloze />
                   </div>
                 ) : (
-                  <div className="mt-1.5 whitespace-pre-line text-xs text-zinc-400">
+                  <div className="mt-2.5 border-t border-[var(--ps-hairline)] pt-2 whitespace-pre-line text-xs leading-relaxed text-[var(--ps-text-secondary)]">
                     <RichText text={card.explanation} revealCloze />
                   </div>
                 ))}

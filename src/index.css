@@ -431,9 +431,9 @@ html[data-theme="light"] .ps-btn-secondary:active {
 }
 
 .ps-hud-surface {
-  background: rgba(14, 15, 19, 0.92);
-  border: 1px solid rgba(232, 236, 244, 0.14);
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.48);
+  background: rgba(14, 15, 19, 0.94);
+  border: 1px solid rgba(232, 236, 244, 0.16);
+  box-shadow: none;
   color: #F3F5F8;
   backdrop-filter: blur(6px);
 }

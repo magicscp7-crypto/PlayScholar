@@ -7,6 +7,24 @@ use crate::overlay::{apply_profile_record, emit_overlay_state, OverlayStore};
 use crate::platform;
 use crate::session_feedback::{FeedbackStore, GAME_SESSION_REPORT_EVENT};
 
+/// Windows shell / OS UI processes that should never overwrite `last_detected_exe`
+/// when the user briefly clicks the Taskbar, Start Menu, Search, or Task Manager.
+fn is_ignored_shell_exe(exe_name: &str) -> bool {
+    let lower = exe_name.trim().to_ascii_lowercase();
+    matches!(
+        lower.as_str(),
+        "playscholar.exe"
+            | "searchhost.exe"
+            | "shellexperiencehost.exe"
+            | "startmenuexperiencehost.exe"
+            | "explorer.exe"
+            | "applicationframehost.exe"
+            | "textinputhost.exe"
+            | "lockapp.exe"
+            | "taskmgr.exe"
+    )
+}
+
 /// Spawns a lightweight ~30Hz background monitor handling:
 /// 1. Hold-Alt (>= 350ms) temporary click-through unlock (short Alt+Key combos won't flash!)
 /// 2. Turn-based configurable delayed hover wakeup (e.g. 250ms)
@@ -101,7 +119,9 @@ pub fn spawn_background_monitor(app: AppHandle) {
                                 }
                             }
 
-                            if state_snapshot.last_detected_exe.as_deref() != Some(exe_name.as_str())
+                            if !is_ignored_shell_exe(&exe_name)
+                                && state_snapshot.last_detected_exe.as_deref()
+                                    != Some(exe_name.as_str())
                             {
                                 let store = app.state::<OverlayStore>();
                                 let updated = {

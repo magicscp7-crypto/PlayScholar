@@ -68,6 +68,11 @@ fn get_mcp_binary_path() -> String {
     binary_name.to_string()
 }
 
+#[tauri::command]
+fn list_running_window_processes() -> Vec<platform::RunningWindowProcess> {
+    platform::list_running_window_processes()
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -263,6 +268,7 @@ pub fn run() {
             notify_card_reviewed,
             trigger_panic_mode,
             get_foreground_exe,
+            list_running_window_processes,
             get_autostart_enabled,
             set_autostart_enabled,
             list_decks,

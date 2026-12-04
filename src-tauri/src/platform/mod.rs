@@ -27,6 +27,13 @@ pub struct OcrScanResult {
     pub words: Vec<OcrWordBox>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RunningWindowProcess {
+    pub exe_name: String,
+    pub window_title: String,
+}
+
 /// Applies OS-specific non-activating overlay styles so interacting with
 /// PlayScholar never steals keyboard/mouse focus from an active game.
 pub fn configure_non_activating_overlay(window: &WebviewWindow) {
@@ -62,6 +69,19 @@ pub fn get_foreground_executable_name() -> Option<String> {
     #[cfg(not(target_os = "windows"))]
     {
         fallback::get_foreground_executable_name()
+    }
+}
+
+/// Read-only enumeration of visible top-level desktop windows (exe name + window title).
+pub fn list_running_window_processes() -> Vec<RunningWindowProcess> {
+    #[cfg(target_os = "windows")]
+    {
+        windows::list_running_window_processes()
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        fallback::list_running_window_processes()
     }
 }
 

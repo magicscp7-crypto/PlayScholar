@@ -1,8 +1,9 @@
-use super::{OcrScanResult, OcrWordBox};
+use super::{OcrScanResult, OcrWordBox, RunningWindowProcess};
+use std::collections::HashMap;
 use std::path::Path;
 use tauri::WebviewWindow;
 use windows::core::PWSTR;
-use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, POINT, RECT};
+use windows::Win32::Foundation::{CloseHandle, BOOL, HANDLE, HWND, LPARAM, POINT, RECT};
 use windows::Win32::Graphics::Gdi::{
     BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, GetDC, GetDIBits,
     ReleaseDC, SelectObject, SetStretchBltMode, StretchBlt, BITMAPINFO, BITMAPINFOHEADER, BI_RGB,
@@ -20,9 +21,10 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     VK_F4, VK_F5, VK_F6, VK_F7, VK_F8, VK_F9, VK_MENU, VK_P, VK_PAUSE, VK_SPACE,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetCursorPos, GetForegroundWindow, GetWindowLongW, GetWindowRect, GetWindowTextW,
-    GetWindowThreadProcessId, SetWindowLongW, SetWindowPos, GWL_EXSTYLE, SWP_FRAMECHANGED,
-    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    EnumWindows, GetCursorPos, GetForegroundWindow, GetWindowLongW, GetWindowRect, GetWindowTextW,
+    GetWindowThreadProcessId, IsWindowVisible, SetWindowLongW, SetWindowPos, GWL_EXSTYLE,
+    SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW,
 };
 
 /// Permanently keeps `WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE` on the overlay HWND so that
@@ -137,6 +139,115 @@ pub fn get_foreground_executable_with_pid() -> Option<(String, u32)> {
 
 pub fn get_foreground_executable_name() -> Option<String> {
     get_foreground_executable_with_pid().map(|(name, _)| name)
+}
+
+fn is_ignored_picker_exe(exe_lower: &str) -> bool {
+    matches!(
+        exe_lower,
+        "playscholar.exe"
+            | "searchhost.exe"
+            | "shellexperiencehost.exe"
+            | "startmenuexperiencehost.exe"
+            | "explorer.exe"
+            | "applicationframehost.exe"
+            | "textinputhost.exe"
+            | "lockapp.exe"
+            | "systemsettings.exe"
+    )
+}
+
+unsafe extern "system" fn enum_visible_windows_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
+    if !IsWindowVisible(hwnd).as_bool() {
+        return BOOL(1);
+    }
+
+    let mut title_buf = [0u16; 512];
+    let title_len = GetWindowTextW(hwnd, &mut title_buf);
+    if title_len <= 0 {
+        return BOOL(1);
+    }
+    let window_title = String::from_utf16_lossy(&title_buf[..title_len as usize])
+        .trim()
+        .to_string();
+    if window_title.is_empty() {
+        return BOOL(1);
+    }
+
+    let mut pid: u32 = 0;
+    GetWindowThreadProcessId(hwnd, Some(&mut pid));
+    if pid == 0 {
+        return BOOL(1);
+    }
+
+    let Ok(handle) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
+        return BOOL(1);
+    };
+    let mut path_buf = [0u16; 1024];
+    let mut size = path_buf.len() as u32;
+    let query_ok = QueryFullProcessImageNameW(
+        handle,
+        PROCESS_NAME_FORMAT(0),
+        PWSTR(path_buf.as_mut_ptr()),
+        &mut size,
+    )
+    .is_ok();
+    let _ = CloseHandle(handle);
+
+    if !query_ok || size == 0 {
+        return BOOL(1);
+    }
+
+    let full_path = String::from_utf16_lossy(&path_buf[..size as usize]);
+    let Some(exe_name) = Path::new(&full_path)
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+    else {
+        return BOOL(1);
+    };
+
+    let exe_lower = exe_name.to_ascii_lowercase();
+    if is_ignored_picker_exe(&exe_lower) {
+        return BOOL(1);
+    }
+
+    let map = &mut *(lparam.0 as *mut HashMap<String, RunningWindowProcess>);
+    match map.get_mut(&exe_lower) {
+        Some(existing) => {
+            if window_title.len() > existing.window_title.len() {
+                existing.window_title = window_title;
+            }
+        }
+        None => {
+            map.insert(
+                exe_lower,
+                RunningWindowProcess {
+                    exe_name,
+                    window_title,
+                },
+            );
+        }
+    }
+
+    BOOL(1)
+}
+
+/// Read-only enumeration of visible top-level Windows processes with non-empty window titles,
+/// deduplicated by lowercase `.exe` name and sorted alphabetically.
+pub fn list_running_window_processes() -> Vec<RunningWindowProcess> {
+    let mut map: HashMap<String, RunningWindowProcess> = HashMap::new();
+    unsafe {
+        let _ = EnumWindows(
+            Some(enum_visible_windows_proc),
+            LPARAM(&mut map as *mut HashMap<String, RunningWindowProcess> as isize),
+        );
+    }
+    let mut list: Vec<RunningWindowProcess> = map.into_values().collect();
+    list.sort_by(|a, b| {
+        a.exe_name
+            .to_ascii_lowercase()
+            .cmp(&b.exe_name.to_ascii_lowercase())
+    });
+    list
 }
 
 /// Read-only check whether a Windows process ID is still running (`STILL_ACTIVE == 259`).

@@ -157,6 +157,16 @@ export async function getForegroundExe(): Promise<string | null> {
   return invoke<string | null>("get_foreground_exe");
 }
 
+export interface RunningWindowProcess {
+  exeName: string;
+  windowTitle: string;
+}
+
+export async function listRunningWindowProcesses(): Promise<RunningWindowProcess[]> {
+  if (!isTauriRuntime()) return [];
+  return invoke<RunningWindowProcess[]>("list_running_window_processes");
+}
+
 export async function getMcpBinaryPath(): Promise<string> {
   if (!isTauriRuntime()) return "playscholar-mcp.exe";
   return invoke<string>("get_mcp_binary_path");

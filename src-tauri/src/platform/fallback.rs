@@ -1,4 +1,4 @@
-use super::OcrScanResult;
+use super::{OcrScanResult, RunningWindowProcess};
 use tauri::WebviewWindow;
 
 pub fn configure_non_activating_overlay(_window: &WebviewWindow) {}
@@ -9,6 +9,10 @@ pub fn get_foreground_executable_with_pid() -> Option<(String, u32)> {
 
 pub fn get_foreground_executable_name() -> Option<String> {
     None
+}
+
+pub fn list_running_window_processes() -> Vec<RunningWindowProcess> {
+    Vec::new()
 }
 
 pub fn is_process_alive(_pid: u32) -> bool {

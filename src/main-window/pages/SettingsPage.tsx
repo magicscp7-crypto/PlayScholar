@@ -4,9 +4,12 @@ import {
   Check,
   CheckCircle2,
   Cloud,
+  Cpu,
   Download,
+  Gauge,
   Headphones,
   Link2,
+  Palette,
   PlugZap,
   Plus,
   RotateCcw,
@@ -65,6 +68,7 @@ import {
   importFullBackupBase64,
   listDecks,
   listReviewLogsForOptimizer,
+  resetStudyProgress,
 } from "../../shared/ipc/db";
 import {
   DEFAULT_SYNC_SETTINGS,
@@ -267,6 +271,42 @@ function getDiagonalTagKey(base: PaletteBase, accent: PaletteAccent): string | n
   return null;
 }
 
+type SettingsTabId = "appearance" | "ai" | "voice" | "fsrs" | "sync";
+
+const SETTINGS_TABS: ReadonlyArray<{ id: SettingsTabId; icon: typeof Palette }> = [
+  { id: "appearance", icon: Palette },
+  { id: "ai", icon: Cpu },
+  { id: "voice", icon: Headphones },
+  { id: "fsrs", icon: Gauge },
+  { id: "sync", icon: Cloud },
+];
+
+function resolveTabForSection(sectionId: string): SettingsTabId | null {
+  switch (sectionId) {
+    case "appearance-fonts-settings":
+    case "study-language-settings":
+      return "appearance";
+    case "ai-profiles-settings":
+    case "ai-models-settings":
+    case "dynamic-quiz-settings":
+    case "parser-mcp-settings":
+      return "ai";
+    case "voice-settings":
+    case "audio-ducking-settings":
+      return "voice";
+    case "fsrs-settings":
+    case "fsrs-optimizer-settings":
+      return "fsrs";
+    case "cloud-sync-settings":
+    case "backup-reset-settings":
+    case "session-report-settings":
+    case "autostart-settings":
+      return "sync";
+    default:
+      return null;
+  }
+}
+
 interface SettingsPageProps {
   scrollToSection?: string | null;
   onScrolledToSection?: () => void;
@@ -277,9 +317,15 @@ export function SettingsPage({
   onScrolledToSection,
 }: SettingsPageProps = {}) {
   const { t } = useTranslation();
+  const [activeTab, setActiveTab] = useState<SettingsTabId>("appearance");
 
   useEffect(() => {
     if (!scrollToSection) return;
+    const targetTab = resolveTabForSection(scrollToSection);
+    if (targetTab && targetTab !== activeTab) {
+      setActiveTab(targetTab);
+      return;
+    }
     const timer = window.setTimeout(() => {
       const el = document.getElementById(scrollToSection);
       if (el) {
@@ -288,7 +334,7 @@ export function SettingsPage({
       onScrolledToSection?.();
     }, 60);
     return () => window.clearTimeout(timer);
-  }, [scrollToSection, onScrolledToSection]);
+  }, [scrollToSection, onScrolledToSection, activeTab]);
 
   const [settings, setSettings] = useState<AiSettings>(DEFAULT_AI_SETTINGS);
   const [voiceSettings, setVoiceSettings] = useState<VoiceSettings>(() => loadVoiceSettings());
@@ -333,6 +379,8 @@ export function SettingsPage({
   const [profileNotice, setProfileNotice] = useState<string | null>(null);
   const [backupNotice, setBackupNotice] = useState<string | null>(null);
   const [backupBusy, setBackupBusy] = useState(false);
+  const [confirmResetDb, setConfirmResetDb] = useState(false);
+  const [resetBusy, setResetBusy] = useState(false);
   const [syncSettings, setSyncSettings] = useState<SyncSettings>(DEFAULT_SYNC_SETTINGS);
   const [syncSavedNotice, setSyncSavedNotice] = useState(false);
   const [webdavBusy, setWebdavBusy] = useState<"test" | "push" | "pull" | null>(null);
@@ -953,8 +1001,8 @@ export function SettingsPage({
   };
 
   return (
-    <div className="space-y-6">
-      <header className="flex items-center justify-between">
+    <div className="mx-auto max-w-[1040px] space-y-6">
+      <header className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-[20px] font-semibold tracking-tight text-[var(--ps-text)]">
             {t("settingsPage.title")}
@@ -964,6 +1012,7 @@ export function SettingsPage({
           </p>
         </div>
         <button
+          type="button"
           onClick={() => void handleSave()}
           className="ps-btn-primary flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-medium"
         >
@@ -973,245 +1022,83 @@ export function SettingsPage({
       </header>
 
       {savedNotice && (
-        <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-200">
+        <div
+          className="rounded-lg border px-3 py-2 text-xs"
+          style={{
+            borderColor: "var(--ps-positive)",
+            backgroundColor: "var(--ps-positive-soft)",
+            color: "var(--ps-positive)",
+          }}
+        >
           {t("settingsPage.savedNotice")}
         </div>
       )}
 
-      {/* Windows Autostart & Tray Startup */}
-      <section className="rounded-xl border border-zinc-800 bg-zinc-900/50 p-4">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="space-y-0.5">
-            <div className="flex items-center gap-2 text-sm font-medium text-zinc-100">
-              <span>{t("settingsPage.autostart.title")}</span>
-              <span
-                className={`rounded border px-1.5 py-0.5 text-[10px] font-medium ${
-                  autostartEnabled
-                    ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-300"
-                    : "border-zinc-700 bg-zinc-800/80 text-zinc-400"
-                }`}
-              >
-                {autostartEnabled ? t("settingsPage.autostart.on") : t("settingsPage.autostart.off")}
-              </span>
-            </div>
-            <p className="text-xs text-zinc-400">
-              {t("settingsPage.autostart.desc")}
-            </p>
-          </div>
-          <button
-            type="button"
-            disabled={autostartBusy}
-            onClick={async () => {
-              setAutostartBusy(true);
-              try {
-                const next = await setAutostartEnabled(!autostartEnabled);
-                setAutostartEnabledState(next);
-              } finally {
-                setAutostartBusy(false);
-              }
-            }}
-            className={`rounded-lg border px-3 py-1.5 text-xs font-medium transition ${
-              autostartEnabled
-                ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25"
-                : "border-[var(--ps-hairline-strong)] bg-[var(--ps-raised)] text-[var(--ps-text)] hover:border-[var(--ps-accent)]"
-            }`}
-          >
-            {autostartEnabled
-              ? t("settingsPage.autostart.disable")
-              : t("settingsPage.autostart.enable")}
-          </button>
-        </div>
-      </section>
-
-      {/* Study Language Mode: Monolingual vs Bilingual Preferences */}
-      <section className="space-y-3 rounded-xl border border-zinc-800 bg-zinc-900/50 p-4">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="space-y-1">
-            <div className="flex items-center gap-2 text-sm font-medium text-zinc-100">
-              <span>{t("settingsPage.studyLang.title")}</span>
-              <span
-                className="rounded border px-1.5 py-0.5 text-[10px] font-medium"
-                style={
-                  langPrefs.mode === "bilingual"
-                    ? {
-                        borderColor: "var(--ps-accent)",
-                        backgroundColor: "var(--ps-accent-soft)",
-                        color: "var(--ps-accent)",
-                      }
-                    : {
-                        borderColor: "var(--ps-hairline-strong)",
-                        backgroundColor: "var(--ps-raised)",
-                        color: "var(--ps-text-secondary)",
-                      }
-                }
-              >
-                {langPrefs.mode === "bilingual"
-                  ? t("settingsPage.studyLang.bilingualBadge", {
-                      target: t(`settingsPage.langShort.${langPrefs.targetLang}`),
-                      support: t(`settingsPage.langShort.${langPrefs.supportLang}`),
-                    })
-                  : t("settingsPage.studyLang.monolingualBadge")}
-              </span>
-            </div>
-            <p className="text-xs text-zinc-400">
-              {t("settingsPage.studyLang.desc")}
-            </p>
-          </div>
-
-          <div className="flex rounded-lg border border-zinc-800 bg-zinc-950 p-0.5 text-xs">
-            {(
-              [
-                ["monolingual", t("settingsPage.studyLang.modeMonolingual")],
-                ["bilingual", t("settingsPage.studyLang.modeBilingual")],
-              ] as [ReviewLanguageMode, string][]
-            ).map(([m, label]) => (
-              <button
-                key={m}
-                type="button"
-                onClick={() => {
-                  const next = { ...langPrefs, mode: m };
-                  setLangPrefs(next);
-                  void saveStudyLanguagePrefs(next).then(setLangPrefs);
-                }}
-                className="rounded-md px-3 py-1.5 font-medium transition"
-                style={
-                  langPrefs.mode === m
-                    ? {
-                        backgroundColor: "var(--ps-accent-soft)",
-                        color: "var(--ps-accent)",
-                        boxShadow: "inset 0 0 0 1px var(--ps-accent)",
-                      }
-                    : {
-                        color: "var(--ps-text-secondary)",
-                      }
-                }
-              >
-                {label}
-              </button>
-            ))}
-          </div>
-        </div>
-
-        {langPrefs.mode === "bilingual" && (
-          <div className="grid grid-cols-1 gap-3 border-t border-zinc-800/80 pt-3 text-xs md:grid-cols-2 lg:grid-cols-4">
-            <div>
-              <label className="mb-1 block text-[11px] text-zinc-400">
-                {t("settingsPage.studyLang.targetLabel")}
-              </label>
-              <select
-                value={langPrefs.targetLang}
-                onChange={(e) => {
-                  const next = { ...langPrefs, targetLang: e.target.value as StudyLangCode };
-                  setLangPrefs(next);
-                  void saveStudyLanguagePrefs(next).then(setLangPrefs);
-                }}
-                className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 text-zinc-100 focus-visible:outline-none"
-              >
-                {STUDY_LANG_OPTIONS.map((opt) => (
-                  <option key={opt.code} value={opt.code}>
-                    {t(`settingsPage.langNames.${opt.code}`)}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <div>
-              <label className="mb-1 block text-[11px] text-zinc-400">
-                {t("settingsPage.studyLang.supportLabel")}
-              </label>
-              <select
-                value={langPrefs.supportLang}
-                onChange={(e) => {
-                  const next = { ...langPrefs, supportLang: e.target.value as StudyLangCode };
-                  setLangPrefs(next);
-                  void saveStudyLanguagePrefs(next).then(setLangPrefs);
-                }}
-                className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 text-zinc-100 focus-visible:outline-none"
-              >
-                {STUDY_LANG_OPTIONS.filter(
-                  (opt) => opt.code === "other" || opt.code !== langPrefs.targetLang,
-                ).map((opt) => (
-                  <option key={opt.code} value={opt.code}>
-                    {t(`settingsPage.langNames.${opt.code}`)}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <div>
-              <label className="mb-1 block text-[11px] text-zinc-400">
-                {t("settingsPage.studyLang.visibilityLabel")}
-              </label>
-              <select
-                value={langPrefs.supportVisibility}
-                onChange={(e) => {
-                  const next = {
-                    ...langPrefs,
-                    supportVisibility: e.target.value as SupportVisibility,
-                  };
-                  setLangPrefs(next);
-                  void saveStudyLanguagePrefs(next).then(setLangPrefs);
-                }}
-                className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 text-zinc-100 focus-visible:outline-none"
-              >
-                <option value="hide_first">
-                  {t("settingsPage.studyLang.visHideFirst", {
-                    lang: t(`settingsPage.langShort.${langPrefs.supportLang}`),
-                  })}
-                </option>
-                <option value="always_show">
-                  {t("settingsPage.studyLang.visAlwaysShow")}
-                </option>
-                <option value="force_hide">
-                  {t("settingsPage.studyLang.visForceHide", {
-                    lang: t(`settingsPage.langShort.${langPrefs.supportLang}`),
-                  })}
-                </option>
-              </select>
-            </div>
-
-            <div>
-              <label className="mb-1 block text-[11px] text-zinc-400">
-                {t("settingsPage.studyLang.orderLabel")}
-              </label>
-              <select
-                value={langPrefs.dualRevealOrder}
-                onChange={(e) => {
-                  const next = {
-                    ...langPrefs,
-                    dualRevealOrder: e.target.value as DualRevealOrder,
-                  };
-                  setLangPrefs(next);
-                  void saveStudyLanguagePrefs(next).then(setLangPrefs);
-                }}
-                className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 text-zinc-100 focus-visible:outline-none"
-              >
-                <option value="support_then_options">
-                  {t("settingsPage.studyLang.orderSupportThenOptions")}
-                </option>
-                <option value="options_then_support">
-                  {t("settingsPage.studyLang.orderOptionsThenSupport")}
-                </option>
-              </select>
-            </div>
-          </div>
-        )}
-      </section>
-
-      {/* Appearance: 3x3 Theme & Palette Matrix + Fonts */}
-      <section
-        id="appearance-fonts-settings"
-        className="space-y-4 rounded-xl border p-4"
-        style={{
-          borderColor: "var(--ps-hairline)",
-          backgroundColor: "var(--ps-card)",
-        }}
-      >
-        {/* 3x3 Theme & Palette Matrix */}
-        <div
-          className="space-y-3 pb-4"
-          style={{ borderBottom: "1px solid var(--ps-hairline)" }}
+      {/* Horizontal Segmented Tab Bar */}
+      <div className="border-b border-[var(--ps-hairline)]">
+        <nav
+          role="tablist"
+          aria-label={t("settingsPage.tabs.navAriaLabel")}
+          className="-mb-px flex items-center gap-6 overflow-x-auto"
         >
+          {SETTINGS_TABS.map((tab) => {
+            const active = activeTab === tab.id;
+            const Icon = tab.icon;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                role="tab"
+                id={`settings-tab-${tab.id}`}
+                aria-selected={active}
+                aria-controls={`settings-tabpanel-${tab.id}`}
+                onClick={() => setActiveTab(tab.id)}
+                className="relative inline-flex shrink-0 items-center gap-2 bg-transparent pb-3 pt-1 text-[13px] transition-colors focus-visible:outline-none"
+                style={{
+                  color: active ? "var(--ps-text)" : "var(--ps-text-secondary)",
+                  fontWeight: active ? 600 : 500,
+                }}
+              >
+                <Icon
+                  className="h-3.5 w-3.5 shrink-0"
+                  style={{ color: active ? "var(--ps-accent)" : "var(--ps-text-muted)" }}
+                />
+                <span>{t(`settingsPage.tabs.${tab.id}`)}</span>
+                {active && (
+                  <span
+                    aria-hidden="true"
+                    className="absolute inset-x-0 bottom-0 h-[2px] rounded-full"
+                    style={{ backgroundColor: "var(--ps-accent)" }}
+                  />
+                )}
+              </button>
+            );
+          })}
+        </nav>
+      </div>
+
+      {activeTab === "appearance" && (
+        <div
+          role="tabpanel"
+          id="settings-tabpanel-appearance"
+          aria-labelledby="settings-tab-appearance"
+          className="space-y-6"
+        >
+          {/* Appearance: 3x3 Theme & Palette Matrix + Fonts */}
+          <section
+            id="appearance-fonts-settings"
+            className="ps-surface-card space-y-5 p-5"
+            style={
+              scrollToSection === "appearance-fonts-settings"
+                ? { borderColor: "var(--ps-accent)" }
+                : undefined
+            }
+          >
+            {/* 3x3 Theme & Palette Matrix */}
+            <div
+              className="space-y-3 pb-5"
+              style={{ borderBottom: "1px solid var(--ps-hairline)" }}
+            >
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div className="space-y-0.5">
               <div className="text-sm font-semibold" style={{ color: "var(--ps-text)" }}>
@@ -1875,16 +1762,200 @@ export function SettingsPage({
             </div>
           )}
         </div>
-      </section>
+          </section>
 
-      {/* Saved Custom AI Profiles + Non-Destructive Template Fill */}
-      <section
-        className="space-y-3 rounded-xl border p-4"
-        style={{
-          borderColor: "var(--ps-hairline)",
-          backgroundColor: "var(--ps-card)",
-        }}
-      >
+          {/* Study Language Mode: Monolingual vs Bilingual Preferences */}
+          <section
+            id="study-language-settings"
+            className="ps-surface-card space-y-4 p-5"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="space-y-1">
+                <div className="flex items-center gap-2 text-sm font-semibold text-[var(--ps-text)]">
+                  <span>{t("settingsPage.studyLang.title")}</span>
+                  <span
+                    className="rounded border px-1.5 py-0.5 text-[10px] font-medium"
+                    style={
+                      langPrefs.mode === "bilingual"
+                        ? {
+                            borderColor: "var(--ps-accent)",
+                            backgroundColor: "var(--ps-accent-soft)",
+                            color: "var(--ps-accent)",
+                          }
+                        : {
+                            borderColor: "var(--ps-hairline-strong)",
+                            backgroundColor: "var(--ps-raised)",
+                            color: "var(--ps-text-secondary)",
+                          }
+                    }
+                  >
+                    {langPrefs.mode === "bilingual"
+                      ? t("settingsPage.studyLang.bilingualBadge", {
+                          target: t(`settingsPage.langShort.${langPrefs.targetLang}`),
+                          support: t(`settingsPage.langShort.${langPrefs.supportLang}`),
+                        })
+                      : t("settingsPage.studyLang.monolingualBadge")}
+                  </span>
+                </div>
+                <p className="text-xs text-[var(--ps-text-secondary)]">
+                  {t("settingsPage.studyLang.desc")}
+                </p>
+              </div>
+
+              <div className="flex rounded-lg border border-[var(--ps-hairline)] bg-[var(--ps-raised)] p-0.5 text-xs">
+                {(
+                  [
+                    ["monolingual", t("settingsPage.studyLang.modeMonolingual")],
+                    ["bilingual", t("settingsPage.studyLang.modeBilingual")],
+                  ] as [ReviewLanguageMode, string][]
+                ).map(([m, label]) => (
+                  <button
+                    key={m}
+                    type="button"
+                    onClick={() => {
+                      const next = { ...langPrefs, mode: m };
+                      setLangPrefs(next);
+                      void saveStudyLanguagePrefs(next).then(setLangPrefs);
+                    }}
+                    className="rounded-md px-3 py-1.5 font-medium transition"
+                    style={
+                      langPrefs.mode === m
+                        ? {
+                            backgroundColor: "var(--ps-card)",
+                            color: "var(--ps-accent)",
+                            boxShadow: "0 1px 2px rgba(0, 0, 0, 0.14)",
+                          }
+                        : {
+                            color: "var(--ps-text-secondary)",
+                          }
+                    }
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {langPrefs.mode === "bilingual" && (
+              <div className="grid grid-cols-1 gap-3 border-t border-[var(--ps-hairline)] pt-4 text-xs md:grid-cols-2 lg:grid-cols-4">
+                <div>
+                  <label className="mb-1 block text-[11px] font-medium text-[var(--ps-text-secondary)]">
+                    {t("settingsPage.studyLang.targetLabel")}
+                  </label>
+                  <select
+                    value={langPrefs.targetLang}
+                    onChange={(e) => {
+                      const next = { ...langPrefs, targetLang: e.target.value as StudyLangCode };
+                      setLangPrefs(next);
+                      void saveStudyLanguagePrefs(next).then(setLangPrefs);
+                    }}
+                    className="h-8 w-full rounded-lg border border-[var(--ps-hairline-strong)] bg-[var(--ps-raised)] px-2.5 text-xs text-[var(--ps-text)] focus-visible:outline-none"
+                  >
+                    {STUDY_LANG_OPTIONS.map((opt) => (
+                      <option key={opt.code} value={opt.code}>
+                        {t(`settingsPage.langNames.${opt.code}`)}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="mb-1 block text-[11px] font-medium text-[var(--ps-text-secondary)]">
+                    {t("settingsPage.studyLang.supportLabel")}
+                  </label>
+                  <select
+                    value={langPrefs.supportLang}
+                    onChange={(e) => {
+                      const next = { ...langPrefs, supportLang: e.target.value as StudyLangCode };
+                      setLangPrefs(next);
+                      void saveStudyLanguagePrefs(next).then(setLangPrefs);
+                    }}
+                    className="h-8 w-full rounded-lg border border-[var(--ps-hairline-strong)] bg-[var(--ps-raised)] px-2.5 text-xs text-[var(--ps-text)] focus-visible:outline-none"
+                  >
+                    {STUDY_LANG_OPTIONS.filter(
+                      (opt) => opt.code === "other" || opt.code !== langPrefs.targetLang,
+                    ).map((opt) => (
+                      <option key={opt.code} value={opt.code}>
+                        {t(`settingsPage.langNames.${opt.code}`)}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="mb-1 block text-[11px] font-medium text-[var(--ps-text-secondary)]">
+                    {t("settingsPage.studyLang.visibilityLabel")}
+                  </label>
+                  <select
+                    value={langPrefs.supportVisibility}
+                    onChange={(e) => {
+                      const next = {
+                        ...langPrefs,
+                        supportVisibility: e.target.value as SupportVisibility,
+                      };
+                      setLangPrefs(next);
+                      void saveStudyLanguagePrefs(next).then(setLangPrefs);
+                    }}
+                    className="h-8 w-full rounded-lg border border-[var(--ps-hairline-strong)] bg-[var(--ps-raised)] px-2.5 text-xs text-[var(--ps-text)] focus-visible:outline-none"
+                  >
+                    <option value="hide_first">
+                      {t("settingsPage.studyLang.visHideFirst", {
+                        lang: t(`settingsPage.langShort.${langPrefs.supportLang}`),
+                      })}
+                    </option>
+                    <option value="always_show">
+                      {t("settingsPage.studyLang.visAlwaysShow")}
+                    </option>
+                    <option value="force_hide">
+                      {t("settingsPage.studyLang.visForceHide", {
+                        lang: t(`settingsPage.langShort.${langPrefs.supportLang}`),
+                      })}
+                    </option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="mb-1 block text-[11px] font-medium text-[var(--ps-text-secondary)]">
+                    {t("settingsPage.studyLang.orderLabel")}
+                  </label>
+                  <select
+                    value={langPrefs.dualRevealOrder}
+                    onChange={(e) => {
+                      const next = {
+                        ...langPrefs,
+                        dualRevealOrder: e.target.value as DualRevealOrder,
+                      };
+                      setLangPrefs(next);
+                      void saveStudyLanguagePrefs(next).then(setLangPrefs);
+                    }}
+                    className="h-8 w-full rounded-lg border border-[var(--ps-hairline-strong)] bg-[var(--ps-raised)] px-2.5 text-xs text-[var(--ps-text)] focus-visible:outline-none"
+                  >
+                    <option value="support_then_options">
+                      {t("settingsPage.studyLang.orderSupportThenOptions")}
+                    </option>
+                    <option value="options_then_support">
+                      {t("settingsPage.studyLang.orderOptionsThenSupport")}
+                    </option>
+                  </select>
+                </div>
+              </div>
+            )}
+          </section>
+        </div>
+      )}
+
+      {activeTab === "ai" && (
+        <div
+          role="tabpanel"
+          id="settings-tabpanel-ai"
+          aria-labelledby="settings-tab-ai"
+          className="space-y-6"
+        >
+          {/* Saved Custom AI Profiles + Non-Destructive Template Fill */}
+          <section
+            id="ai-profiles-settings"
+            className="ps-surface-card space-y-4 p-5"
+          >
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <div className="text-xs font-semibold" style={{ color: "var(--ps-text)" }}>
@@ -2024,218 +2095,574 @@ export function SettingsPage({
         </div>
       )}
 
-      <div className="grid grid-cols-2 gap-5">
-        {/* Text Model Card */}
-        <div className="space-y-3 rounded-xl border border-zinc-800/80 bg-zinc-900/40 p-4">
-          <div className="flex items-center justify-between">
-            <h2 className="text-sm font-medium text-white">
-              {t("settingsPage.models.textTitle")}
-            </h2>
-            <button
-              disabled={testingText}
-              onClick={() => void handleTestText()}
-              className="flex items-center gap-1 rounded-md border border-[var(--ps-hairline-strong)] bg-[var(--ps-raised)] px-2.5 py-1 text-[11px] text-[var(--ps-text)] hover:border-[var(--ps-accent)] disabled:opacity-50"
-            >
-              <PlugZap className="h-3 w-3 text-[var(--ps-accent)]" />
-              <span>{testingText ? t("settingsPage.models.testing") : t("settingsPage.models.test")}</span>
-            </button>
-          </div>
+          {/* Text & Vision Model Cards */}
+          <div id="ai-models-settings" className="grid grid-cols-1 gap-5 md:grid-cols-2">
+            {/* Text Model Card */}
+            <section className="ps-surface-card space-y-3.5 p-5">
+              <div className="flex items-center justify-between">
+                <h2 className="text-sm font-semibold text-[var(--ps-text)]">
+                  {t("settingsPage.models.textTitle")}
+                </h2>
+                <button
+                  type="button"
+                  disabled={testingText}
+                  onClick={() => void handleTestText()}
+                  className="ps-btn-secondary flex items-center gap-1 rounded-md px-2.5 py-1 text-[11px] disabled:opacity-50"
+                >
+                  <PlugZap className="h-3 w-3 text-[var(--ps-accent)]" />
+                  <span>{testingText ? t("settingsPage.models.testing") : t("settingsPage.models.test")}</span>
+                </button>
+              </div>
 
-          <div className="space-y-2.5">
-            <div>
-              <label className="mb-1 block text-[11px] text-zinc-400">
-                {t("settingsPage.models.baseUrlLabel")}
-              </label>
-              <input
-                value={settings.textBaseUrl}
-                onChange={(e) => setSettings({ ...settings, textBaseUrl: e.target.value })}
-                className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 font-mono text-xs text-zinc-100 focus-visible:outline-none"
-              />
-            </div>
-            <div>
-              <label className="mb-1 block text-[11px] text-zinc-400">
-                {t("settingsPage.models.apiKeyLabel")}
-              </label>
-              <input
-                type="password"
-                value={settings.textApiKey}
-                onChange={(e) => setSettings({ ...settings, textApiKey: e.target.value })}
-                placeholder="sk-..."
-                className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 font-mono text-xs text-zinc-100 focus-visible:outline-none"
-              />
-            </div>
-            <div>
-              <label className="mb-1 block text-[11px] text-zinc-400">
-                {t("settingsPage.models.modelIdLabel")}
-              </label>
-              <input
-                value={settings.textModel}
-                onChange={(e) => setSettings({ ...settings, textModel: e.target.value })}
-                className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 font-mono text-xs text-zinc-100 focus-visible:outline-none"
-              />
-            </div>
-            <div>
-              <label className="mb-1 block text-[11px] text-zinc-400">
-                {t("settingsPage.models.reasoningLabel")}
-              </label>
-              <select
-                value={settings.textReasoningEffort || "default"}
-                onChange={(e) =>
-                  setSettings({
-                    ...settings,
-                    textReasoningEffort: e.target.value as ReasoningEffort,
-                  })
-                }
-                className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 text-xs text-zinc-100 focus-visible:outline-none"
-              >
-                <option value="default">{t("settingsPage.models.reasoningDefault")}</option>
-                <option value="none">{t("settingsPage.models.reasoningNone")}</option>
-                <option value="low">{t("settingsPage.models.reasoningLow")}</option>
-                <option value="medium">{t("settingsPage.models.reasoningMedium")}</option>
-                <option value="high">{t("settingsPage.models.reasoningHigh")}</option>
-              </select>
-            </div>
-          </div>
+              <div className="space-y-2.5">
+                <div>
+                  <label className="mb-1 block text-[11px] font-medium text-[var(--ps-text-secondary)]">
+                    {t("settingsPage.models.baseUrlLabel")}
+                  </label>
+                  <input
+                    value={settings.textBaseUrl}
+                    onChange={(e) => setSettings({ ...settings, textBaseUrl: e.target.value })}
+                    className="h-8 w-full rounded-lg border border-[var(--ps-hairline-strong)] bg-[var(--ps-raised)] px-2.5 font-mono text-xs text-[var(--ps-text)] focus-visible:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-[11px] font-medium text-[var(--ps-text-secondary)]">
+                    {t("settingsPage.models.apiKeyLabel")}
+                  </label>
+                  <input
+                    type="password"
+                    value={settings.textApiKey}
+                    onChange={(e) => setSettings({ ...settings, textApiKey: e.target.value })}
+                    placeholder="sk-..."
+                    className="h-8 w-full rounded-lg border border-[var(--ps-hairline-strong)] bg-[var(--ps-raised)] px-2.5 font-mono text-xs text-[var(--ps-text)] focus-visible:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-[11px] font-medium text-[var(--ps-text-secondary)]">
+                    {t("settingsPage.models.modelIdLabel")}
+                  </label>
+                  <input
+                    value={settings.textModel}
+                    onChange={(e) => setSettings({ ...settings, textModel: e.target.value })}
+                    className="h-8 w-full rounded-lg border border-[var(--ps-hairline-strong)] bg-[var(--ps-raised)] px-2.5 font-mono text-xs text-[var(--ps-text)] focus-visible:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-[11px] font-medium text-[var(--ps-text-secondary)]">
+                    {t("settingsPage.models.reasoningLabel")}
+                  </label>
+                  <select
+                    value={settings.textReasoningEffort || "default"}
+                    onChange={(e) =>
+                      setSettings({
+                        ...settings,
+                        textReasoningEffort: e.target.value as ReasoningEffort,
+                      })
+                    }
+                    className="h-8 w-full rounded-lg border border-[var(--ps-hairline-strong)] bg-[var(--ps-raised)] px-2.5 text-xs text-[var(--ps-text)] focus-visible:outline-none"
+                  >
+                    <option value="default">{t("settingsPage.models.reasoningDefault")}</option>
+                    <option value="none">{t("settingsPage.models.reasoningNone")}</option>
+                    <option value="low">{t("settingsPage.models.reasoningLow")}</option>
+                    <option value="medium">{t("settingsPage.models.reasoningMedium")}</option>
+                    <option value="high">{t("settingsPage.models.reasoningHigh")}</option>
+                  </select>
+                </div>
+              </div>
 
-          {textResult && (
-            <div
-              className={`flex items-center gap-2 rounded-lg p-2 text-[11px] ${
-                textResult.ok
-                  ? "bg-emerald-500/10 text-emerald-300"
-                  : "bg-rose-500/10 text-rose-300"
-              }`}
-            >
-              {textResult.ok ? (
-                <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
-              ) : (
-                <XCircle className="h-3.5 w-3.5 shrink-0" />
+              {textResult && (
+                <div
+                  className="flex items-center gap-2 rounded-lg p-2 text-[11px]"
+                  style={{
+                    backgroundColor: textResult.ok
+                      ? "var(--ps-positive-soft)"
+                      : "var(--ps-negative-soft)",
+                    color: textResult.ok ? "var(--ps-positive)" : "var(--ps-negative)",
+                  }}
+                >
+                  {textResult.ok ? (
+                    <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+                  ) : (
+                    <XCircle className="h-3.5 w-3.5 shrink-0" />
+                  )}
+                  <span className="truncate">
+                    {textResult.ok ? `OK (${textResult.latencyMs}ms)` : textResult.message}
+                  </span>
+                </div>
               )}
-              <span className="truncate">
-                {textResult.ok ? `OK (${textResult.latencyMs}ms)` : textResult.message}
-              </span>
-            </div>
-          )}
-        </div>
+            </section>
 
-        {/* Vision Model Card */}
-        <div className="space-y-3 rounded-xl border border-zinc-800/80 bg-zinc-900/40 p-4">
-          <div className="flex items-center justify-between">
-            <h2 className="text-sm font-medium text-white">
-              {t("settingsPage.models.visionTitle")}
-            </h2>
-            <button
-              disabled={testingVision}
-              onClick={() => void handleTestVision()}
-              className="flex items-center gap-1 rounded-md border border-[var(--ps-hairline-strong)] bg-[var(--ps-raised)] px-2.5 py-1 text-[11px] text-[var(--ps-text)] hover:border-[var(--ps-accent)] disabled:opacity-50"
-            >
-              <PlugZap className="h-3 w-3 text-[var(--ps-accent)]" />
-              <span>{testingVision ? t("settingsPage.models.testing") : t("settingsPage.models.test")}</span>
-            </button>
-          </div>
-
-          <label className="flex items-center gap-2 rounded-lg border border-zinc-800 bg-zinc-950/60 px-3 py-2 text-xs text-zinc-300">
-            <input
-              type="checkbox"
-              checked={settings.visionSameAsText}
-              onChange={(e) => setSettings({ ...settings, visionSameAsText: e.target.checked })}
-            />
-            <span>{t("settingsPage.models.reuseText")}</span>
-          </label>
-
-          {!settings.visionSameAsText && (
-            <div className="space-y-2.5">
-              <div>
-                <label className="mb-1 block text-[11px] text-zinc-400">
-                  {t("settingsPage.models.visionBaseUrlLabel")}
-                </label>
-                <input
-                  value={settings.visionBaseUrl}
-                  onChange={(e) => setSettings({ ...settings, visionBaseUrl: e.target.value })}
-                  className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 font-mono text-xs text-zinc-100 focus-visible:outline-none"
-                />
+            {/* Vision Model Card */}
+            <section className="ps-surface-card space-y-3.5 p-5">
+              <div className="flex items-center justify-between">
+                <h2 className="text-sm font-semibold text-[var(--ps-text)]">
+                  {t("settingsPage.models.visionTitle")}
+                </h2>
+                <button
+                  type="button"
+                  disabled={testingVision}
+                  onClick={() => void handleTestVision()}
+                  className="ps-btn-secondary flex items-center gap-1 rounded-md px-2.5 py-1 text-[11px] disabled:opacity-50"
+                >
+                  <PlugZap className="h-3 w-3 text-[var(--ps-accent)]" />
+                  <span>{testingVision ? t("settingsPage.models.testing") : t("settingsPage.models.test")}</span>
+                </button>
               </div>
-              <div>
-                <label className="mb-1 block text-[11px] text-zinc-400">
-                  {t("settingsPage.models.visionApiKeyLabel")}
-                </label>
-                <input
-                  type="password"
-                  value={settings.visionApiKey}
-                  onChange={(e) => setSettings({ ...settings, visionApiKey: e.target.value })}
-                  placeholder="sk-..."
-                  className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 font-mono text-xs text-zinc-100 focus-visible:outline-none"
-                />
-              </div>
-              <div>
-                <label className="mb-1 block text-[11px] text-zinc-400">
-                  {t("settingsPage.models.visionModelIdLabel")}
-                </label>
-                <input
-                  value={settings.visionModel}
-                  onChange={(e) => setSettings({ ...settings, visionModel: e.target.value })}
-                  className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 font-mono text-xs text-zinc-100 focus-visible:outline-none"
-                />
-              </div>
-            </div>
-          )}
 
-          {visionResult && (
-            <div
-              className={`flex items-center gap-2 rounded-lg p-2 text-[11px] ${
-                visionResult.ok
-                  ? "bg-emerald-500/10 text-emerald-300"
-                  : "bg-rose-500/10 text-rose-300"
-              }`}
-            >
-              {visionResult.ok ? (
-                <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
-              ) : (
-                <XCircle className="h-3.5 w-3.5 shrink-0" />
+              <label className="flex cursor-pointer items-center gap-2 rounded-lg border border-[var(--ps-hairline)] bg-[var(--ps-raised)] px-3 py-2 text-xs text-[var(--ps-text-secondary)]">
+                <input
+                  type="checkbox"
+                  checked={settings.visionSameAsText}
+                  onChange={(e) => setSettings({ ...settings, visionSameAsText: e.target.checked })}
+                />
+                <span>{t("settingsPage.models.reuseText")}</span>
+              </label>
+
+              {!settings.visionSameAsText && (
+                <div className="space-y-2.5">
+                  <div>
+                    <label className="mb-1 block text-[11px] font-medium text-[var(--ps-text-secondary)]">
+                      {t("settingsPage.models.visionBaseUrlLabel")}
+                    </label>
+                    <input
+                      value={settings.visionBaseUrl}
+                      onChange={(e) => setSettings({ ...settings, visionBaseUrl: e.target.value })}
+                      className="h-8 w-full rounded-lg border border-[var(--ps-hairline-strong)] bg-[var(--ps-raised)] px-2.5 font-mono text-xs text-[var(--ps-text)] focus-visible:outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-[11px] font-medium text-[var(--ps-text-secondary)]">
+                      {t("settingsPage.models.visionApiKeyLabel")}
+                    </label>
+                    <input
+                      type="password"
+                      value={settings.visionApiKey}
+                      onChange={(e) => setSettings({ ...settings, visionApiKey: e.target.value })}
+                      placeholder="sk-..."
+                      className="h-8 w-full rounded-lg border border-[var(--ps-hairline-strong)] bg-[var(--ps-raised)] px-2.5 font-mono text-xs text-[var(--ps-text)] focus-visible:outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-[11px] font-medium text-[var(--ps-text-secondary)]">
+                      {t("settingsPage.models.visionModelIdLabel")}
+                    </label>
+                    <input
+                      value={settings.visionModel}
+                      onChange={(e) => setSettings({ ...settings, visionModel: e.target.value })}
+                      className="h-8 w-full rounded-lg border border-[var(--ps-hairline-strong)] bg-[var(--ps-raised)] px-2.5 font-mono text-xs text-[var(--ps-text)] focus-visible:outline-none"
+                    />
+                  </div>
+                </div>
               )}
-              <span className="truncate">
-                {visionResult.ok ? `OK (${visionResult.latencyMs}ms)` : visionResult.message}
-              </span>
-            </div>
-          )}
-        </div>
-      </div>
 
-      {/* Local MCP Server Integration */}
-      <div className="space-y-2.5 rounded-xl border border-zinc-800/80 bg-zinc-900/40 p-4">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <div className="text-xs font-medium text-zinc-200">
-              {t("settingsPage.mcp.title")}
-            </div>
-            <p className="mt-0.5 text-[11px] text-zinc-400">
-              {t("settingsPage.mcp.desc")}
-            </p>
+              {visionResult && (
+                <div
+                  className="flex items-center gap-2 rounded-lg p-2 text-[11px]"
+                  style={{
+                    backgroundColor: visionResult.ok
+                      ? "var(--ps-positive-soft)"
+                      : "var(--ps-negative-soft)",
+                    color: visionResult.ok ? "var(--ps-positive)" : "var(--ps-negative)",
+                  }}
+                >
+                  {visionResult.ok ? (
+                    <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+                  ) : (
+                    <XCircle className="h-3.5 w-3.5 shrink-0" />
+                  )}
+                  <span className="truncate">
+                    {visionResult.ok ? `OK (${visionResult.latencyMs}ms)` : visionResult.message}
+                  </span>
+                </div>
+              )}
+            </section>
           </div>
-          <button
-            type="button"
-            onClick={() => {
-              const snippet = JSON.stringify(
-                {
-                  mcpServers: {
-                    playscholar: {
-                      command: mcpBinaryPath,
-                      args: [],
-                    },
-                  },
-                },
-                null,
-                2,
-              );
-              void navigator.clipboard?.writeText(snippet);
-              setMcpCopied(true);
-              window.setTimeout(() => setMcpCopied(false), 2200);
-            }}
-            className="rounded-md border border-[var(--ps-hairline-strong)] bg-[var(--ps-raised)] px-2.5 py-1 text-[11px] text-[var(--ps-text)] hover:border-[var(--ps-accent)]"
+
+          {/* Dynamic Real-Time AI Quiz Settings */}
+          <section
+            id="dynamic-quiz-settings"
+            className="ps-surface-card space-y-4 p-5"
+            style={
+              scrollToSection === "dynamic-quiz-settings"
+                ? { borderColor: "var(--ps-accent)" }
+                : undefined
+            }
           >
-            {mcpCopied ? t("settingsPage.mcp.copied") : t("settingsPage.mcp.copy")}
-          </button>
-        </div>
-        <pre className="overflow-x-auto rounded-lg border border-zinc-800 bg-zinc-950 p-2.5 font-mono text-[10.5px] text-zinc-300">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 className="text-sm font-semibold text-[var(--ps-text)]">
+                  {t("settingsPage.dynamicQuiz.title")}
+                </h2>
+                <p className="mt-0.5 text-xs text-[var(--ps-text-muted)]">
+                  {t("settingsPage.dynamicQuiz.desc")}
+                </p>
+              </div>
+              {dynSavedNotice && (
+                <span className="text-xs font-medium text-[var(--ps-positive)]">
+                  {t("settingsPage.dynamicQuiz.saved")}
+                </span>
+              )}
+            </div>
+
+            <div className="grid grid-cols-1 gap-4 text-xs sm:grid-cols-3">
+              <div>
+                <div className="mb-1 flex justify-between text-[11px] text-[var(--ps-text-secondary)]">
+                  <span>{t("settingsPage.dynamicQuiz.targetBuffer")}</span>
+                  <span className="font-mono tabular-nums">{dynSettings.targetBufferSize}</span>
+                </div>
+                <input
+                  type="range"
+                  min={2}
+                  max={10}
+                  step={1}
+                  value={dynSettings.targetBufferSize}
+                  onChange={(e) => {
+                    const next = { ...dynSettings, targetBufferSize: Number(e.target.value) };
+                    setDynSettings(next);
+                    void saveDynamicQuizSettings(next);
+                  }}
+                  className="w-full"
+                />
+              </div>
+
+              <div>
+                <div className="mb-1 flex justify-between text-[11px] text-[var(--ps-text-secondary)]">
+                  <span>{t("settingsPage.dynamicQuiz.batchSize")}</span>
+                  <span className="font-mono tabular-nums">{dynSettings.batchSize}</span>
+                </div>
+                <input
+                  type="range"
+                  min={1}
+                  max={5}
+                  step={1}
+                  value={dynSettings.batchSize}
+                  onChange={(e) => {
+                    const next = { ...dynSettings, batchSize: Number(e.target.value) };
+                    setDynSettings(next);
+                    void saveDynamicQuizSettings(next);
+                  }}
+                  className="w-full"
+                />
+              </div>
+
+              <div>
+                <label className="mb-1 block text-[11px] text-[var(--ps-text-secondary)]">
+                  {t("settingsPage.dynamicQuiz.dailyLimit")}
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  max={1000}
+                  value={dynSettings.dailyGenerationLimit}
+                  onChange={(e) => {
+                    const next = {
+                      ...dynSettings,
+                      dailyGenerationLimit: Math.max(0, Number(e.target.value) || 0),
+                    };
+                    setDynSettings(next);
+                    void saveDynamicQuizSettings(next);
+                  }}
+                  className="h-8 w-full rounded-lg border border-[var(--ps-hairline-strong)] bg-[var(--ps-raised)] px-2.5 text-xs text-[var(--ps-text)] focus-visible:outline-none"
+                />
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              <span className="text-[11px] text-[var(--ps-text-secondary)]">
+                {t("settingsPage.dynamicQuiz.enabledAngles")}
+              </span>
+              {ALL_PROBE_ANGLES.map((angle: ProbeAngle) => {
+                const active = dynSettings.enabledAngles.includes(angle);
+                return (
+                  <button
+                    key={angle}
+                    type="button"
+                    onClick={() => {
+                      if (active && dynSettings.enabledAngles.length <= 1) return;
+                      const nextAngles = active
+                        ? dynSettings.enabledAngles.filter((a) => a !== angle)
+                        : [...dynSettings.enabledAngles, angle];
+                      const next = { ...dynSettings, enabledAngles: nextAngles };
+                      setDynSettings(next);
+                      void saveDynamicQuizSettings(next);
+                    }}
+                    className="rounded-md border px-2.5 py-1 text-[11px] font-medium transition"
+                    style={
+                      active
+                        ? {
+                            borderColor: "var(--ps-accent)",
+                            backgroundColor: "var(--ps-accent-soft)",
+                            color: "var(--ps-text)",
+                          }
+                        : {
+                            borderColor: "var(--ps-hairline)",
+                            backgroundColor: "transparent",
+                            color: "var(--ps-text-muted)",
+                          }
+                    }
+                  >
+                    {t(`settingsPage.probeAngles.${angle}`)}
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="space-y-3 border-t border-[var(--ps-hairline)] pt-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs font-medium text-[var(--ps-text)]">
+                  {t("settingsPage.dynamicQuiz.modelSourceLabel")}
+                </span>
+                <div className="inline-flex rounded-lg border border-[var(--ps-hairline)] bg-[var(--ps-raised)] p-0.5 text-[11px]">
+                  {(
+                    [
+                      ["main", t("settingsPage.dynamicQuiz.sourceMain")],
+                      ["profile", t("settingsPage.dynamicQuiz.sourceProfile")],
+                      ["custom", t("settingsPage.dynamicQuiz.sourceCustom")],
+                    ] as [DynamicModelSource, string][]
+                  ).map(([src, label]) => {
+                    const active = dynSettings.modelSource === src;
+                    return (
+                      <button
+                        key={src}
+                        type="button"
+                        onClick={() => {
+                          const next: DynamicQuizSettings = {
+                            ...dynSettings,
+                            modelSource: src,
+                            useCustomModel: src === "custom",
+                          };
+                          setDynSettings(next);
+                          void saveDynamicQuizSettings(next);
+                        }}
+                        className="rounded-md px-2.5 py-1 transition"
+                        style={
+                          active
+                            ? {
+                                backgroundColor: "var(--ps-card)",
+                                color: "var(--ps-text)",
+                                fontWeight: 500,
+                                boxShadow: "0 1px 2px rgba(0, 0, 0, 0.12)",
+                              }
+                            : {
+                                backgroundColor: "transparent",
+                                color: "var(--ps-text-secondary)",
+                              }
+                        }
+                      >
+                        {label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <label className="text-[var(--ps-text-secondary)]">
+                  {t("settingsPage.dynamicQuiz.reasoningLabel")}
+                </label>
+                <select
+                  value={dynSettings.reasoningEffort || "inherit"}
+                  onChange={(e) => {
+                    const next: DynamicQuizSettings = {
+                      ...dynSettings,
+                      reasoningEffort: e.target.value as DynamicReasoningEffort,
+                    };
+                    setDynSettings(next);
+                    void saveDynamicQuizSettings(next);
+                  }}
+                  className="h-8 min-w-[240px] rounded-lg border border-[var(--ps-hairline-strong)] bg-[var(--ps-raised)] px-2.5 text-xs text-[var(--ps-text)] focus-visible:outline-none"
+                >
+                  <option value="inherit">{t("settingsPage.dynamicQuiz.reasoningInherit")}</option>
+                  <option value="default">{t("settingsPage.dynamicQuiz.reasoningDefault")}</option>
+                  <option value="none">{t("settingsPage.models.reasoningNone")}</option>
+                  <option value="low">{t("settingsPage.models.reasoningLow")}</option>
+                  <option value="medium">{t("settingsPage.models.reasoningMedium")}</option>
+                  <option value="high">{t("settingsPage.models.reasoningHigh")}</option>
+                </select>
+              </div>
+
+              {dynSettings.modelSource === "profile" && (
+                <div className="flex flex-wrap items-center gap-2 text-xs">
+                  {(settings.savedProfiles?.length ?? 0) === 0 ? (
+                    <span className="text-[11px] text-[var(--ps-text-muted)]">
+                      {t("settingsPage.dynamicQuiz.noSavedProfiles")}
+                    </span>
+                  ) : (
+                    <select
+                      value={dynSettings.selectedProfileId}
+                      onChange={(e) => {
+                        const next = { ...dynSettings, selectedProfileId: e.target.value };
+                        setDynSettings(next);
+                        void saveDynamicQuizSettings(next);
+                      }}
+                      className="h-8 min-w-[260px] rounded-lg border border-[var(--ps-hairline-strong)] bg-[var(--ps-raised)] px-2.5 text-xs text-[var(--ps-text)] focus-visible:outline-none"
+                    >
+                      <option value="">{t("settingsPage.dynamicQuiz.selectProfilePlaceholder")}</option>
+                      {settings.savedProfiles.map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {p.name} ({p.textModel}
+                          {p.textReasoningEffort && p.textReasoningEffort !== "default"
+                            ? ` · ${p.textReasoningEffort}`
+                            : ""}
+                          )
+                        </option>
+                      ))}
+                    </select>
+                  )}
+                </div>
+              )}
+
+              {dynSettings.modelSource === "custom" && (
+                <div className="grid grid-cols-1 gap-3 text-xs sm:grid-cols-3">
+                  <input
+                    type="text"
+                    placeholder={t("settingsPage.models.baseUrlLabel")}
+                    value={dynSettings.customBaseUrl}
+                    onChange={(e) =>
+                      setDynSettings((p) => ({ ...p, customBaseUrl: e.target.value }))
+                    }
+                    className="h-8 rounded-lg border border-[var(--ps-hairline-strong)] bg-[var(--ps-raised)] px-2.5 font-mono text-xs text-[var(--ps-text)] focus-visible:outline-none"
+                  />
+                  <input
+                    type="password"
+                    placeholder={t("settingsPage.models.apiKeyLabel")}
+                    value={dynSettings.customApiKey}
+                    onChange={(e) =>
+                      setDynSettings((p) => ({ ...p, customApiKey: e.target.value }))
+                    }
+                    className="h-8 rounded-lg border border-[var(--ps-hairline-strong)] bg-[var(--ps-raised)] px-2.5 font-mono text-xs text-[var(--ps-text)] focus-visible:outline-none"
+                  />
+                  <div className="flex gap-2">
+                    <input
+                      type="text"
+                      placeholder={t("settingsPage.models.modelIdLabel")}
+                      value={dynSettings.customModel}
+                      onChange={(e) =>
+                        setDynSettings((p) => ({ ...p, customModel: e.target.value }))
+                      }
+                      className="h-8 min-w-0 flex-1 rounded-lg border border-[var(--ps-hairline-strong)] bg-[var(--ps-raised)] px-2.5 font-mono text-xs text-[var(--ps-text)] focus-visible:outline-none"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void saveDynamicQuizSettings(dynSettings);
+                        setDynSavedNotice(true);
+                        window.setTimeout(() => setDynSavedNotice(false), 2000);
+                      }}
+                      className="ps-btn-primary rounded-lg px-3 text-xs font-medium"
+                    >
+                      {t("settingsPage.dynamicQuiz.saveCustomBtn")}
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+          </section>
+
+          {/* Courseware Parser, Chunking & Local MCP Server */}
+          <section
+            id="parser-mcp-settings"
+            className="ps-surface-card space-y-5 p-5"
+          >
+            {/* Optional External High-Precision Parser (Docling / MinerU) */}
+            <div className="space-y-3">
+              <div>
+                <h2 className="text-sm font-semibold text-[var(--ps-text)]">
+                  {t("settingsPage.externalParser.title")}
+                </h2>
+                <p className="mt-0.5 text-xs text-[var(--ps-text-muted)]">
+                  {t("settingsPage.externalParser.desc")}
+                </p>
+              </div>
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div>
+                  <label className="mb-1 block text-[11px] font-medium text-[var(--ps-text-secondary)]">
+                    {t("settingsPage.externalParser.urlLabel")}
+                  </label>
+                  <input
+                    value={settings.externalParserUrl}
+                    onChange={(e) => setSettings({ ...settings, externalParserUrl: e.target.value })}
+                    placeholder="http://127.0.0.1:5001/v1/convert/file"
+                    className="h-8 w-full rounded-lg border border-[var(--ps-hairline-strong)] bg-[var(--ps-raised)] px-2.5 font-mono text-xs text-[var(--ps-text)] focus-visible:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-[11px] font-medium text-[var(--ps-text-secondary)]">
+                    {t("settingsPage.externalParser.tokenLabel")}
+                  </label>
+                  <input
+                    type="password"
+                    value={settings.externalParserApiKey}
+                    onChange={(e) => setSettings({ ...settings, externalParserApiKey: e.target.value })}
+                    placeholder={t("settingsPage.externalParser.tokenPlaceholder")}
+                    className="h-8 w-full rounded-lg border border-[var(--ps-hairline-strong)] bg-[var(--ps-raised)] px-2.5 font-mono text-xs text-[var(--ps-text)] focus-visible:outline-none"
+                  />
+                </div>
+              </div>
+            </div>
+
+            {/* Chunking Strategy */}
+            <div className="flex flex-wrap items-center justify-between gap-4 border-t border-[var(--ps-hairline)] pt-4 text-xs">
+              <div>
+                <div className="font-medium text-[var(--ps-text)]">
+                  {t("settingsPage.chunking.title")}
+                </div>
+                <div className="mt-0.5 text-[11px] text-[var(--ps-text-muted)]">
+                  {t("settingsPage.chunking.desc")}
+                </div>
+              </div>
+              <div className="flex items-center gap-2">
+                <input
+                  type="range"
+                  min={5}
+                  max={25}
+                  step={1}
+                  value={settings.chunkSize}
+                  onChange={(e) => setSettings({ ...settings, chunkSize: Number(e.target.value) })}
+                  className="w-36"
+                />
+                <span className="w-14 text-right font-mono text-sm text-[var(--ps-accent)]">
+                  {settings.chunkSize} p
+                </span>
+              </div>
+            </div>
+
+            {/* Local MCP Server Integration */}
+            <div className="space-y-2.5 border-t border-[var(--ps-hairline)] pt-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <div className="text-xs font-semibold text-[var(--ps-text)]">
+                    {t("settingsPage.mcp.title")}
+                  </div>
+                  <p className="mt-0.5 text-[11px] text-[var(--ps-text-muted)]">
+                    {t("settingsPage.mcp.desc")}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const snippet = JSON.stringify(
+                      {
+                        mcpServers: {
+                          playscholar: {
+                            command: mcpBinaryPath,
+                            args: [],
+                          },
+                        },
+                      },
+                      null,
+                      2,
+                    );
+                    void navigator.clipboard?.writeText(snippet);
+                    setMcpCopied(true);
+                    window.setTimeout(() => setMcpCopied(false), 2200);
+                  }}
+                  className="ps-btn-secondary rounded-md px-2.5 py-1 text-[11px]"
+                >
+                  {mcpCopied ? t("settingsPage.mcp.copied") : t("settingsPage.mcp.copy")}
+                </button>
+              </div>
+              <pre className="overflow-x-auto rounded-lg border border-[var(--ps-hairline)] bg-[var(--ps-raised)] p-3 font-mono text-[11px] text-[var(--ps-text-secondary)]">
 {JSON.stringify(
   {
     mcpServers: {
@@ -2248,308 +2675,393 @@ export function SettingsPage({
   null,
   2,
 )}
-        </pre>
-      </div>
-
-      {/* Optional External High-Precision Parser (Docling / MinerU) */}
-      <div className="space-y-3 rounded-xl border border-zinc-800/80 bg-zinc-900/40 p-4">
-        <div>
-          <div className="text-xs font-medium text-zinc-200">
-            {t("settingsPage.externalParser.title")}
-          </div>
-          <p className="mt-0.5 text-[11px] text-zinc-400">
-            {t("settingsPage.externalParser.desc")}
-          </p>
-        </div>
-        <div className="grid grid-cols-2 gap-3">
-          <div>
-            <label className="mb-1 block text-[11px] text-zinc-400">
-              {t("settingsPage.externalParser.urlLabel")}
-            </label>
-            <input
-              value={settings.externalParserUrl}
-              onChange={(e) => setSettings({ ...settings, externalParserUrl: e.target.value })}
-              placeholder="http://127.0.0.1:5001/v1/convert/file"
-              className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 font-mono text-xs text-zinc-100 focus-visible:outline-none"
-            />
-          </div>
-          <div>
-            <label className="mb-1 block text-[11px] text-zinc-400">
-              {t("settingsPage.externalParser.tokenLabel")}
-            </label>
-            <input
-              type="password"
-              value={settings.externalParserApiKey}
-              onChange={(e) => setSettings({ ...settings, externalParserApiKey: e.target.value })}
-              placeholder={t("settingsPage.externalParser.tokenPlaceholder")}
-              className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 font-mono text-xs text-zinc-100 focus-visible:outline-none"
-            />
-          </div>
-        </div>
-      </div>
-
-      {/* Chunking Strategy */}
-      <div className="rounded-xl border border-zinc-800/80 bg-zinc-900/40 p-4">
-        <div className="flex items-center justify-between text-xs">
-          <div>
-            <div className="font-medium text-zinc-200">
-              {t("settingsPage.chunking.title")}
+              </pre>
             </div>
-            <div className="text-zinc-500">
-              {t("settingsPage.chunking.desc")}
-            </div>
-          </div>
-          <div className="flex items-center gap-2">
-            <input
-              type="range"
-              min={5}
-              max={25}
-              step={1}
-              value={settings.chunkSize}
-              onChange={(e) => setSettings({ ...settings, chunkSize: Number(e.target.value) })}
-              className="w-36"
-            />
-            <span className="w-14 text-right font-mono text-sm text-[var(--ps-accent)]">
-              {settings.chunkSize} p
-            </span>
-          </div>
+          </section>
         </div>
-      </div>
+      )}
 
-      {/* Voice "磨耳朵" TTS & Custom Voice Cloning Library */}
-      <section className="space-y-4 rounded-xl border border-zinc-800/80 bg-zinc-900/40 p-4">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <Headphones className="h-4 w-4 text-[var(--ps-positive)]" />
-            <div>
-              <h2 className="text-sm font-medium text-white">
-                {t("settingsPage.voice.title")}
-              </h2>
-              <p className="text-[11px] text-zinc-400">
-                {t("settingsPage.voice.desc")}
-              </p>
-            </div>
-          </div>
-          <div className="flex items-center gap-2">
-            {lastVoiceEngine && (
-              <span className="rounded bg-zinc-800 px-2 py-0.5 font-mono text-[10px] text-zinc-300">
-                {t("settingsPage.voice.effectivePrefix", {
-                  engine:
-                    lastVoiceEngine === "custom"
-                      ? t("settingsPage.voice.engineCustom")
-                      : lastVoiceEngine === "edge"
-                        ? t("settingsPage.voice.engineEdge")
-                        : t("settingsPage.voice.engineSystem"),
-                })}
-              </span>
-            )}
-            <button
-              disabled={testingVoice}
-              onClick={() => void handleTestVoice()}
-              className="ps-btn-secondary flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs disabled:opacity-50"
-            >
-              <Volume2 className="h-3.5 w-3.5" />
-              <span>{testingVoice ? t("settingsPage.voice.speaking") : t("settingsPage.voice.testVoice")}</span>
-            </button>
-          </div>
-        </div>
-
-        {lastVoiceError && (
-          <div className="rounded-lg border border-amber-500/35 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">
-            {t("settingsPage.voice.fallbackError", { error: lastVoiceError })}
-          </div>
-        )}
-
-        {/* 2-Way Voice Study Style Switcher: Quiz Voice vs Listening & Shadowing */}
-        <div className="space-y-2">
-          <div
-            className="text-[11px] font-medium"
-            style={{ color: "var(--ps-text-secondary)" }}
-          >
-            {t("settingsPage.shadowing.modeSwitcherLabel")}
-          </div>
-          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-            {(
-              [
-                {
-                  style: "quiz" as VoiceStudyStyle,
-                  title: t("settingsPage.shadowing.modeQuizTitle"),
-                  desc: t("settingsPage.shadowing.modeQuizDesc"),
-                },
-                {
-                  style: "shadowing" as VoiceStudyStyle,
-                  title: t("settingsPage.shadowing.modeShadowingTitle"),
-                  desc: t("settingsPage.shadowing.modeShadowingDesc"),
-                },
-              ] as const
-            ).map((item) => {
-              const active = voiceSettings.voiceStyle === item.style;
-              return (
+      {activeTab === "voice" && (
+        <div
+          role="tabpanel"
+          id="settings-tabpanel-voice"
+          aria-labelledby="settings-tab-voice"
+          className="space-y-6"
+        >
+          {/* Voice "磨耳朵" TTS & Custom Voice Cloning Library */}
+          <section id="voice-settings" className="ps-surface-card space-y-5 p-5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Headphones className="h-4 w-4 text-[var(--ps-positive)]" />
+                <div>
+                  <h2 className="text-sm font-semibold text-[var(--ps-text)]">
+                    {t("settingsPage.voice.title")}
+                  </h2>
+                  <p className="text-[11px] text-[var(--ps-text-muted)]">
+                    {t("settingsPage.voice.desc")}
+                  </p>
+                </div>
+              </div>
+              <div className="flex items-center gap-2">
+                {lastVoiceEngine && (
+                  <span className="rounded bg-[var(--ps-raised)] px-2 py-0.5 font-mono text-[10px] text-[var(--ps-text-secondary)]">
+                    {t("settingsPage.voice.effectivePrefix", {
+                      engine:
+                        lastVoiceEngine === "custom"
+                          ? t("settingsPage.voice.engineCustom")
+                          : lastVoiceEngine === "edge"
+                            ? t("settingsPage.voice.engineEdge")
+                            : t("settingsPage.voice.engineSystem"),
+                    })}
+                  </span>
+                )}
                 <button
-                  key={item.style}
                   type="button"
-                  onClick={() =>
+                  disabled={testingVoice}
+                  onClick={() => void handleTestVoice()}
+                  className="ps-btn-secondary flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs disabled:opacity-50"
+                >
+                  <Volume2 className="h-3.5 w-3.5" />
+                  <span>{testingVoice ? t("settingsPage.voice.speaking") : t("settingsPage.voice.testVoice")}</span>
+                </button>
+              </div>
+            </div>
+
+            {lastVoiceError && (
+              <div
+                className="rounded-lg border px-3 py-2 text-xs"
+                style={{
+                  borderColor: "var(--ps-warning)",
+                  backgroundColor: "var(--ps-warning-soft)",
+                  color: "var(--ps-warning)",
+                }}
+              >
+                {t("settingsPage.voice.fallbackError", { error: lastVoiceError })}
+              </div>
+            )}
+
+            {/* 2-Way Voice Study Style Switcher: Quiz Voice vs Listening & Shadowing */}
+            <div className="space-y-2">
+              <div className="text-[11px] font-medium text-[var(--ps-text-secondary)]">
+                {t("settingsPage.shadowing.modeSwitcherLabel")}
+              </div>
+              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                {(
+                  [
+                    {
+                      style: "quiz" as VoiceStudyStyle,
+                      title: t("settingsPage.shadowing.modeQuizTitle"),
+                      desc: t("settingsPage.shadowing.modeQuizDesc"),
+                    },
+                    {
+                      style: "shadowing" as VoiceStudyStyle,
+                      title: t("settingsPage.shadowing.modeShadowingTitle"),
+                      desc: t("settingsPage.shadowing.modeShadowingDesc"),
+                    },
+                  ] as const
+                ).map((item) => {
+                  const active = voiceSettings.voiceStyle === item.style;
+                  return (
+                    <button
+                      key={item.style}
+                      type="button"
+                      onClick={() =>
+                        updateVoiceSettings({
+                          ...voiceSettings,
+                          voiceStyle: item.style,
+                        })
+                      }
+                      className="rounded-lg border p-3 text-left transition focus-visible:outline-none"
+                      style={{
+                        borderColor: active ? "var(--ps-accent)" : "var(--ps-hairline)",
+                        backgroundColor: active ? "var(--ps-accent-soft)" : "var(--ps-raised)",
+                      }}
+                    >
+                      <div
+                        className="text-xs font-semibold"
+                        style={{ color: active ? "var(--ps-accent)" : "var(--ps-text)" }}
+                      >
+                        {item.title}
+                      </div>
+                      <div className="mt-1 text-[11px] leading-relaxed text-[var(--ps-text-muted)]">
+                        {item.desc}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 gap-3 text-xs md:grid-cols-4">
+              <div>
+                <label className="mb-1 block text-[11px] font-medium text-[var(--ps-text-secondary)]">
+                  {t("settingsPage.voice.engineLabel")}
+                </label>
+                <select
+                  value={voiceSettings.engine}
+                  onChange={(e) =>
+                    updateVoiceSettings({ ...voiceSettings, engine: e.target.value as TtsEngineKind })
+                  }
+                  className="h-8 w-full rounded-lg border border-[var(--ps-hairline-strong)] bg-[var(--ps-raised)] px-2.5 text-xs text-[var(--ps-text)] focus-visible:outline-none"
+                >
+                  <option value="edge">{t("settingsPage.voice.optionEdge")}</option>
+                  <option value="custom">{t("settingsPage.voice.optionCustom")}</option>
+                  <option value="system">{t("settingsPage.voice.optionSystem")}</option>
+                </select>
+              </div>
+
+              <div>
+                <label className="mb-1 block text-[11px] font-medium text-[var(--ps-text-secondary)]">
+                  {t("settingsPage.voice.readoutLabel")}
+                </label>
+                <select
+                  value={voiceSettings.speechLangMode}
+                  onChange={(e) =>
                     updateVoiceSettings({
                       ...voiceSettings,
-                      voiceStyle: item.style,
+                      speechLangMode: e.target.value as SpeechLangMode,
                     })
                   }
-                  className="rounded-xl border p-3 text-left transition focus-visible:outline-none"
-                  style={{
-                    borderColor: active ? "var(--ps-accent)" : "var(--ps-hairline)",
-                    backgroundColor: active ? "var(--ps-accent-soft)" : "var(--ps-raised)",
-                  }}
+                  className="h-8 w-full rounded-lg border border-[var(--ps-hairline-strong)] bg-[var(--ps-raised)] px-2.5 text-xs text-[var(--ps-text)] focus-visible:outline-none"
                 >
-                  <div
-                    className="text-xs font-semibold"
-                    style={{ color: active ? "var(--ps-accent)" : "var(--ps-text)" }}
-                  >
-                    {item.title}
-                  </div>
-                  <div
-                    className="mt-1 text-[11px] leading-relaxed"
-                    style={{ color: "var(--ps-text-muted)" }}
-                  >
-                    {item.desc}
-                  </div>
-                </button>
-              );
-            })}
-          </div>
-        </div>
+                  <option value="both">{t("settingsPage.voice.readoutBoth")}</option>
+                  <option value="en">{t("settingsPage.voice.readoutEn")}</option>
+                  <option value="zh">{t("settingsPage.voice.readoutZh")}</option>
+                </select>
+              </div>
 
-        <div className="grid grid-cols-1 gap-3 text-xs md:grid-cols-4">
-          <div>
-            <label className="mb-1 block text-[11px] text-zinc-400">
-              {t("settingsPage.voice.engineLabel")}
-            </label>
-            <select
-              value={voiceSettings.engine}
-              onChange={(e) =>
-                updateVoiceSettings({ ...voiceSettings, engine: e.target.value as TtsEngineKind })
-              }
-              className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 text-zinc-100 focus-visible:outline-none"
-            >
-              <option value="edge">{t("settingsPage.voice.optionEdge")}</option>
-              <option value="custom">{t("settingsPage.voice.optionCustom")}</option>
-              <option value="system">{t("settingsPage.voice.optionSystem")}</option>
-            </select>
-          </div>
-
-          <div>
-            <label className="mb-1 block text-[11px] text-zinc-400">
-              {t("settingsPage.voice.readoutLabel")}
-            </label>
-            <select
-              value={voiceSettings.speechLangMode}
-              onChange={(e) =>
-                updateVoiceSettings({
-                  ...voiceSettings,
-                  speechLangMode: e.target.value as SpeechLangMode,
-                })
-              }
-              className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 text-zinc-100 focus-visible:outline-none"
-            >
-              <option value="both">{t("settingsPage.voice.readoutBoth")}</option>
-              <option value="en">{t("settingsPage.voice.readoutEn")}</option>
-              <option value="zh">{t("settingsPage.voice.readoutZh")}</option>
-            </select>
-          </div>
-
-          {voiceSettings.engine === "edge" && (
-            <div>
-              <label className="mb-1 block text-[11px] text-zinc-400">
-                {t("settingsPage.voice.edgeVoiceLabel")}
-              </label>
-              <select
-                value={voiceSettings.edgeVoice}
-                onChange={(e) =>
-                  updateVoiceSettings({ ...voiceSettings, edgeVoice: e.target.value })
-                }
-                className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 text-zinc-100 focus-visible:outline-none"
-              >
-                {EDGE_VOICE_OPTIONS.map((v) => (
-                  <option key={v.value} value={v.value}>
-                    {v.label}
-                  </option>
-                ))}
-              </select>
-            </div>
-          )}
-
-          {voiceSettings.engine === "system" && (
-            <div>
-              <label className="mb-1 block text-[11px] text-zinc-400">
-                {t("settingsPage.voice.systemVoiceLabel")}
-              </label>
-              <select
-                value={voiceSettings.systemVoiceName}
-                onChange={(e) =>
-                  updateVoiceSettings({ ...voiceSettings, systemVoiceName: e.target.value })
-                }
-                className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 text-zinc-100 focus-visible:outline-none"
-              >
-                <option value="">{t("settingsPage.voice.systemVoiceAuto")}</option>
-                {systemVoices.map((v) => (
-                  <option key={v.name} value={v.name}>
-                    {v.name} ({v.lang})
-                  </option>
-                ))}
-              </select>
-            </div>
-          )}
-
-          <div>
-            <div className="mb-1 flex justify-between text-[11px] text-zinc-400">
-              <span>{t("settingsPage.voice.rateLabel")}</span>
-              <span className="font-mono tabular-nums">
-                {voiceSettings.ratePercent >= 0 ? "+" : ""}
-                {voiceSettings.ratePercent}%
-              </span>
-            </div>
-            <input
-              type="range"
-              min={-30}
-              max={60}
-              step={5}
-              value={voiceSettings.ratePercent}
-              onChange={(e) =>
-                updateVoiceSettings({ ...voiceSettings, ratePercent: Number(e.target.value) })
-              }
-              className="w-full focus-visible:outline-none"
-              style={{ accentColor: "var(--ps-accent)" }}
-            />
-          </div>
-
-          {voiceSettings.voiceStyle === "quiz" && (
-            <>
-              <label className="flex cursor-pointer items-center justify-between gap-2 rounded-lg border border-zinc-800 bg-zinc-950/60 px-3 py-2 text-[11px] text-zinc-300 sm:col-span-2">
+              {voiceSettings.engine === "edge" && (
                 <div>
-                  <div className="font-medium text-zinc-200">
-                    {t("settingsPage.voice.autoAdvanceTitle")}
-                  </div>
-                  <div className="text-[10.5px] text-zinc-500">
-                    {t("settingsPage.voice.autoAdvanceDesc")}
-                  </div>
+                  <label className="mb-1 block text-[11px] font-medium text-[var(--ps-text-secondary)]">
+                    {t("settingsPage.voice.edgeVoiceLabel")}
+                  </label>
+                  <select
+                    value={voiceSettings.edgeVoice}
+                    onChange={(e) =>
+                      updateVoiceSettings({ ...voiceSettings, edgeVoice: e.target.value })
+                    }
+                    className="h-8 w-full rounded-lg border border-[var(--ps-hairline-strong)] bg-[var(--ps-raised)] px-2.5 text-xs text-[var(--ps-text)] focus-visible:outline-none"
+                  >
+                    {EDGE_VOICE_OPTIONS.map((v) => (
+                      <option key={v.value} value={v.value}>
+                        {v.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
+              {voiceSettings.engine === "system" && (
+                <div>
+                  <label className="mb-1 block text-[11px] font-medium text-[var(--ps-text-secondary)]">
+                    {t("settingsPage.voice.systemVoiceLabel")}
+                  </label>
+                  <select
+                    value={voiceSettings.systemVoiceName}
+                    onChange={(e) =>
+                      updateVoiceSettings({ ...voiceSettings, systemVoiceName: e.target.value })
+                    }
+                    className="h-8 w-full rounded-lg border border-[var(--ps-hairline-strong)] bg-[var(--ps-raised)] px-2.5 text-xs text-[var(--ps-text)] focus-visible:outline-none"
+                  >
+                    <option value="">{t("settingsPage.voice.systemVoiceAuto")}</option>
+                    {systemVoices.map((v) => (
+                      <option key={v.name} value={v.name}>
+                        {v.name} ({v.lang})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
+              <div>
+                <div className="mb-1 flex justify-between text-[11px] text-[var(--ps-text-secondary)]">
+                  <span>{t("settingsPage.voice.rateLabel")}</span>
+                  <span className="font-mono tabular-nums">
+                    {voiceSettings.ratePercent >= 0 ? "+" : ""}
+                    {voiceSettings.ratePercent}%
+                  </span>
                 </div>
                 <input
-                  type="checkbox"
-                  checked={Boolean(voiceSettings.autoAdvance)}
+                  type="range"
+                  min={-30}
+                  max={60}
+                  step={5}
+                  value={voiceSettings.ratePercent}
                   onChange={(e) =>
-                    updateVoiceSettings({ ...voiceSettings, autoAdvance: e.target.checked })
+                    updateVoiceSettings({ ...voiceSettings, ratePercent: Number(e.target.value) })
                   }
-                  className="h-4 w-4 focus-visible:outline-none"
-                  style={{ accentColor: "var(--ps-accent)" }}
+                  className="w-full focus-visible:outline-none"
                 />
-              </label>
+              </div>
+            </div>
 
-              {voiceSettings.autoAdvance && (
-                <>
+            {voiceSettings.voiceStyle === "quiz" && (
+              <div className="grid grid-cols-1 gap-3 border-t border-[var(--ps-hairline)] pt-4 text-xs sm:grid-cols-2">
+                <label className="flex cursor-pointer items-center justify-between gap-2 rounded-lg border border-[var(--ps-hairline)] bg-[var(--ps-raised)] px-3 py-2 text-[11px] text-[var(--ps-text-secondary)]">
                   <div>
-                    <div className="mb-1 flex justify-between text-[11px] text-zinc-400">
-                      <span>{t("settingsPage.voice.thinkPauseLabel")}</span>
+                    <div className="font-medium text-[var(--ps-text)]">
+                      {t("settingsPage.voice.autoAdvanceTitle")}
+                    </div>
+                    <div className="text-[10.5px] text-[var(--ps-text-muted)]">
+                      {t("settingsPage.voice.autoAdvanceDesc")}
+                    </div>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={Boolean(voiceSettings.autoAdvance)}
+                    onChange={(e) =>
+                      updateVoiceSettings({ ...voiceSettings, autoAdvance: e.target.checked })
+                    }
+                    className="h-4 w-4 shrink-0 focus-visible:outline-none"
+                  />
+                </label>
+
+                {voiceSettings.autoAdvance && (
+                  <>
+                    <label className="flex cursor-pointer items-center justify-between gap-2 rounded-lg border border-[var(--ps-hairline)] bg-[var(--ps-raised)] px-3 py-2 text-[11px] text-[var(--ps-text-secondary)]">
+                      <div>
+                        <div className="font-medium text-[var(--ps-text)]">
+                          {t("settingsPage.voice.autoGradeTitle")}
+                        </div>
+                        <div className="text-[10.5px] text-[var(--ps-text-muted)]">
+                          {t("settingsPage.voice.autoGradeDesc")}
+                        </div>
+                      </div>
+                      <input
+                        type="checkbox"
+                        checked={voiceSettings.autoGradeGood}
+                        onChange={(e) =>
+                          updateVoiceSettings({ ...voiceSettings, autoGradeGood: e.target.checked })
+                        }
+                        className="h-4 w-4 shrink-0 focus-visible:outline-none"
+                      />
+                    </label>
+
+                    <div className="sm:col-span-2 max-w-xs">
+                      <div className="mb-1 flex justify-between text-[11px] text-[var(--ps-text-secondary)]">
+                        <span>{t("settingsPage.voice.thinkPauseLabel")}</span>
+                        <span className="font-mono tabular-nums">
+                          {voiceSettings.thinkPauseSec}s
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min={2}
+                        max={10}
+                        step={1}
+                        value={Math.max(2, voiceSettings.thinkPauseSec)}
+                        onChange={(e) =>
+                          updateVoiceSettings({
+                            ...voiceSettings,
+                            thinkPauseSec: Number(e.target.value),
+                          })
+                        }
+                        className="w-full focus-visible:outline-none"
+                      />
+                    </div>
+                  </>
+                )}
+              </div>
+            )}
+
+            {/* Listening, Fluency & Shadowing Subsection */}
+            {voiceSettings.voiceStyle === "shadowing" && (
+              <div className="space-y-4 border-t border-[var(--ps-hairline)] pt-4 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="text-xs font-semibold text-[var(--ps-text)]">
+                    {t("settingsPage.shadowing.sectionTitle")}
+                  </div>
+                  <span
+                    className="rounded-full border px-2 py-0.5 text-[10px] font-medium"
+                    style={{
+                      borderColor: "var(--ps-accent)",
+                      backgroundColor: "var(--ps-accent-soft)",
+                      color: "var(--ps-accent)",
+                    }}
+                  >
+                    {t("settingsPage.shadowing.sectionBadge")}
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                  <div>
+                    <div className="mb-1 flex justify-between text-[11px] text-[var(--ps-text-secondary)]">
+                      <span>{t("settingsPage.shadowing.normalRepeatsLabel")}</span>
                       <span className="font-mono tabular-nums">
-                        {voiceSettings.thinkPauseSec}s
+                        {t("settingsPage.shadowing.repeatUnit", {
+                          count: voiceSettings.shadowingNormalRepeats,
+                        })}
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={1}
+                      max={3}
+                      step={1}
+                      value={voiceSettings.shadowingNormalRepeats}
+                      onChange={(e) =>
+                        updateVoiceSettings({
+                          ...voiceSettings,
+                          shadowingNormalRepeats: Number(e.target.value),
+                        })
+                      }
+                      className="w-full focus-visible:outline-none"
+                    />
+                  </div>
+
+                  <div>
+                    <div className="mb-1 flex justify-between text-[11px] text-[var(--ps-text-secondary)]">
+                      <span>{t("settingsPage.shadowing.slowRepeatsLabel")}</span>
+                      <span className="font-mono tabular-nums">
+                        {t("settingsPage.shadowing.repeatUnit", {
+                          count: voiceSettings.shadowingSlowRepeats,
+                        })}
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={3}
+                      step={1}
+                      value={voiceSettings.shadowingSlowRepeats}
+                      onChange={(e) =>
+                        updateVoiceSettings({
+                          ...voiceSettings,
+                          shadowingSlowRepeats: Number(e.target.value),
+                        })
+                      }
+                      className="w-full focus-visible:outline-none"
+                    />
+                  </div>
+
+                  <div>
+                    <div className="mb-1 flex justify-between text-[11px] text-[var(--ps-text-secondary)]">
+                      <span>{t("settingsPage.shadowing.slowRateLabel")}</span>
+                      <span className="font-mono tabular-nums">
+                        {voiceSettings.shadowingSlowRatePercent}%
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={-35}
+                      max={-5}
+                      step={5}
+                      value={voiceSettings.shadowingSlowRatePercent}
+                      onChange={(e) =>
+                        updateVoiceSettings({
+                          ...voiceSettings,
+                          shadowingSlowRatePercent: Number(e.target.value),
+                        })
+                      }
+                      className="w-full focus-visible:outline-none"
+                    />
+                  </div>
+
+                  <div>
+                    <div className="mb-1 flex justify-between text-[11px] text-[var(--ps-text-secondary)]">
+                      <span>{t("settingsPage.shadowing.pauseSecLabel")}</span>
+                      <span className="font-mono tabular-nums">
+                        {voiceSettings.shadowingPauseSec}s
                       </span>
                     </div>
                     <input
@@ -2557,2004 +3069,1555 @@ export function SettingsPage({
                       min={2}
                       max={10}
                       step={1}
-                      value={Math.max(2, voiceSettings.thinkPauseSec)}
+                      value={voiceSettings.shadowingPauseSec}
                       onChange={(e) =>
                         updateVoiceSettings({
                           ...voiceSettings,
-                          thinkPauseSec: Number(e.target.value),
+                          shadowingPauseSec: Number(e.target.value),
                         })
                       }
                       className="w-full focus-visible:outline-none"
-                      style={{ accentColor: "var(--ps-accent)" }}
                     />
                   </div>
+                </div>
 
-                  <label className="flex cursor-pointer items-center justify-between gap-2 rounded-lg border border-zinc-800 bg-zinc-950/60 px-3 py-2 text-[11px] text-zinc-300 sm:col-span-2">
+                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                  <label className="flex cursor-pointer items-center justify-between gap-2 rounded-lg border border-[var(--ps-hairline)] bg-[var(--ps-raised)] px-3 py-2 text-[11px] text-[var(--ps-text-secondary)]">
                     <div>
-                      <div className="font-medium text-zinc-200">
-                        {t("settingsPage.voice.autoGradeTitle")}
+                      <div className="font-medium text-[var(--ps-text)]">
+                        {t("settingsPage.shadowing.speakTranslationTitle")}
                       </div>
-                      <div className="text-[10.5px] text-zinc-500">
-                        {t("settingsPage.voice.autoGradeDesc")}
+                      <div className="text-[10.5px] text-[var(--ps-text-muted)]">
+                        {t("settingsPage.shadowing.speakTranslationDesc")}
                       </div>
                     </div>
                     <input
                       type="checkbox"
-                      checked={voiceSettings.autoGradeGood}
+                      checked={voiceSettings.shadowingSpeakTranslation}
                       onChange={(e) =>
-                        updateVoiceSettings({ ...voiceSettings, autoGradeGood: e.target.checked })
+                        updateVoiceSettings({
+                          ...voiceSettings,
+                          shadowingSpeakTranslation: e.target.checked,
+                        })
                       }
-                      className="h-4 w-4 focus-visible:outline-none"
-                      style={{ accentColor: "var(--ps-accent)" }}
+                      className="h-4 w-4 shrink-0 focus-visible:outline-none"
                     />
                   </label>
-                </>
-              )}
-            </>
-          )}
-        </div>
 
-        {/* Listening, Fluency & Shadowing Subsection */}
-        {voiceSettings.voiceStyle === "shadowing" && (
-          <div
-            className="space-y-3 rounded-xl border p-3.5 text-xs"
-            style={{
-              borderColor: "var(--ps-hairline)",
-              backgroundColor: "var(--ps-raised)",
-            }}
-          >
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div
-                className="text-xs font-semibold"
-                style={{ color: "var(--ps-text)" }}
-              >
-                {t("settingsPage.shadowing.sectionTitle")}
+                  <label className="flex cursor-pointer items-center justify-between gap-2 rounded-lg border border-[var(--ps-hairline)] bg-[var(--ps-raised)] px-3 py-2 text-[11px] text-[var(--ps-text-secondary)]">
+                    <div>
+                      <div className="font-medium text-[var(--ps-text)]">
+                        {t("settingsPage.shadowing.loopSingleCardTitle")}
+                      </div>
+                      <div className="text-[10.5px] text-[var(--ps-text-muted)]">
+                        {t("settingsPage.shadowing.loopSingleCardDesc")}
+                      </div>
+                    </div>
+                    <input
+                      type="checkbox"
+                      checked={voiceSettings.shadowingLoopSingleCard}
+                      onChange={(e) =>
+                        updateVoiceSettings({
+                          ...voiceSettings,
+                          shadowingLoopSingleCard: e.target.checked,
+                        })
+                      }
+                      className="h-4 w-4 shrink-0 focus-visible:outline-none"
+                    />
+                  </label>
+                </div>
+
+                <div
+                  className="rounded-lg border px-3 py-2 text-[11px]"
+                  style={{
+                    borderColor: "var(--ps-accent)",
+                    backgroundColor: "var(--ps-accent-soft)",
+                    color: "var(--ps-text-secondary)",
+                  }}
+                >
+                  {t("settingsPage.shadowing.neverAutoAdvanceNote")}
+                </div>
               </div>
-              <span
-                className="rounded-full border px-2 py-0.5 text-[10px] font-medium"
-                style={{
-                  borderColor: "var(--ps-accent)",
-                  backgroundColor: "var(--ps-accent-soft)",
-                  color: "var(--ps-accent)",
-                }}
-              >
-                {t("settingsPage.shadowing.sectionBadge")}
-              </span>
+            )}
+
+            {/* Custom Voice Cloning & Seiyuu Library Panel */}
+            {voiceSettings.engine === "custom" && (
+              <div className="space-y-4 border-t border-[var(--ps-hairline)] pt-4 text-xs">
+                {/* One-Click Cloning Backend Presets */}
+                <div className="space-y-2">
+                  <div className="text-[11px] font-medium text-[var(--ps-text-secondary)]">
+                    {t("settingsPage.voice.presetsLabel")}
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {CUSTOM_TTS_PRESETS.map((preset) => {
+                      const active =
+                        voiceSettings.customProtocol === preset.protocol &&
+                        voiceSettings.customBaseUrl.startsWith(preset.baseUrl.slice(0, 18));
+                      return (
+                        <button
+                          key={preset.id}
+                          type="button"
+                          onClick={() =>
+                            updateVoiceSettings({
+                              ...voiceSettings,
+                              customProtocol: preset.protocol,
+                              customBaseUrl: preset.baseUrl,
+                              customModel: preset.model,
+                              customVoice: preset.voice || voiceSettings.customVoice,
+                            })
+                          }
+                          className="rounded-md border px-2.5 py-1 text-[11px] transition"
+                          style={{
+                            borderColor: active ? "var(--ps-accent)" : "var(--ps-hairline-strong)",
+                            backgroundColor: active ? "var(--ps-accent-soft)" : "var(--ps-raised)",
+                            color: active ? "var(--ps-accent)" : "var(--ps-text-secondary)",
+                          }}
+                        >
+                          {preset.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <p className="text-[11px] text-[var(--ps-text-muted)]">
+                    {CUSTOM_TTS_PRESETS.find((p) => p.protocol === voiceSettings.customProtocol)?.hint}
+                  </p>
+                </div>
+
+                {/* Connection Parameters */}
+                <div className="grid grid-cols-1 gap-2.5 md:grid-cols-4">
+                  <div>
+                    <label className="mb-1 block text-[11px] font-medium text-[var(--ps-text-secondary)]">
+                      {t("settingsPage.voice.protocolLabel")}
+                    </label>
+                    <select
+                      value={voiceSettings.customProtocol}
+                      onChange={(e) =>
+                        updateVoiceSettings({
+                          ...voiceSettings,
+                          customProtocol: e.target.value as CustomTtsProtocol,
+                        })
+                      }
+                      className="h-8 w-full rounded-lg border border-[var(--ps-hairline-strong)] bg-[var(--ps-raised)] px-2.5 text-xs text-[var(--ps-text)] focus-visible:outline-none"
+                    >
+                      <option value="gpt_sovits">{t("settingsPage.voice.protocolGptSovits")}</option>
+                      <option value="fish_audio">{t("settingsPage.voice.protocolFishAudio")}</option>
+                      <option value="openai">{t("settingsPage.voice.protocolOpenai")}</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-[11px] font-medium text-[var(--ps-text-secondary)]">
+                      {t("settingsPage.voice.baseUrlLabel")}
+                    </label>
+                    <input
+                      value={voiceSettings.customBaseUrl}
+                      onChange={(e) =>
+                        updateVoiceSettings({ ...voiceSettings, customBaseUrl: e.target.value })
+                      }
+                      placeholder="http://127.0.0.1:9880"
+                      className="h-8 w-full rounded-lg border border-[var(--ps-hairline-strong)] bg-[var(--ps-raised)] px-2.5 font-mono text-xs text-[var(--ps-text)] focus-visible:outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-[11px] font-medium text-[var(--ps-text-secondary)]">
+                      {voiceSettings.customProtocol === "gpt_sovits"
+                        ? t("settingsPage.voice.apiKeyLocalOptional")
+                        : t("settingsPage.models.apiKeyLabel")}
+                    </label>
+                    <input
+                      type="password"
+                      value={voiceSettings.customApiKey}
+                      onChange={(e) =>
+                        updateVoiceSettings({ ...voiceSettings, customApiKey: e.target.value })
+                      }
+                      placeholder={
+                        voiceSettings.customProtocol === "gpt_sovits"
+                          ? t("settingsPage.voice.apiKeyLocalPlaceholder")
+                          : "sk-..."
+                      }
+                      className="h-8 w-full rounded-lg border border-[var(--ps-hairline-strong)] bg-[var(--ps-raised)] px-2.5 font-mono text-xs text-[var(--ps-text)] focus-visible:outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-[11px] font-medium text-[var(--ps-text-secondary)]">
+                      {voiceSettings.customProtocol === "fish_audio"
+                        ? t("settingsPage.voice.modelFishLabel")
+                        : t("settingsPage.voice.modelLabel")}
+                    </label>
+                    <input
+                      value={voiceSettings.customModel}
+                      onChange={(e) =>
+                        updateVoiceSettings({ ...voiceSettings, customModel: e.target.value })
+                      }
+                      placeholder="s1 / tts-1"
+                      className="h-8 w-full rounded-lg border border-[var(--ps-hairline-strong)] bg-[var(--ps-raised)] px-2.5 font-mono text-xs text-[var(--ps-text)] focus-visible:outline-none"
+                    />
+                  </div>
+                </div>
+
+                {/* Imported Custom Voice Library */}
+                <div className="space-y-3 border-t border-[var(--ps-hairline)] pt-3">
+                  <div>
+                    <div className="text-xs font-semibold text-[var(--ps-text)]">
+                      {t("settingsPage.voice.libraryTitle")}
+                    </div>
+                    <div className="text-[11px] text-[var(--ps-text-muted)]">
+                      {t("settingsPage.voice.libraryDesc")}
+                    </div>
+                  </div>
+
+                  {voiceSettings.voiceProfiles.length > 0 && (
+                    <div className="flex flex-wrap gap-2">
+                      {voiceSettings.voiceProfiles.map((vp) => {
+                        const active = voiceSettings.activeVoiceProfileId === vp.id;
+                        return (
+                          <div
+                            key={vp.id}
+                            className="flex items-center gap-2 rounded-lg border px-2.5 py-1.5 text-xs"
+                            style={{
+                              borderColor: active ? "var(--ps-accent)" : "var(--ps-hairline-strong)",
+                              backgroundColor: active ? "var(--ps-accent-soft)" : "var(--ps-raised)",
+                            }}
+                          >
+                            <button
+                              type="button"
+                              onClick={() =>
+                                updateVoiceSettings({
+                                  ...voiceSettings,
+                                  activeVoiceProfileId: vp.id,
+                                  customProtocol: vp.protocol,
+                                })
+                              }
+                              className="flex items-center gap-1.5 text-left"
+                              style={{ color: active ? "var(--ps-accent)" : "var(--ps-text)" }}
+                            >
+                              <span className="font-medium">{vp.name}</span>
+                              <span className="font-mono text-[10px] opacity-70">
+                                {vp.refAudioName
+                                  ? `${vp.refAudioName} (${vp.refLang ?? "ja"})`
+                                  : vp.remoteVoiceId}
+                              </span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void handleDeleteVoiceProfile(vp)}
+                              className="text-[var(--ps-text-muted)] hover:text-[var(--ps-negative)]"
+                              title={t("settingsPage.voice.deleteVoiceTitle")}
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  {/* Add / Import New Voice Form */}
+                  <div className="grid grid-cols-1 gap-2 rounded-lg border border-dashed border-[var(--ps-hairline-strong)] p-3 md:grid-cols-12">
+                    <input
+                      value={newVoiceName}
+                      onChange={(e) => setNewVoiceName(e.target.value)}
+                      placeholder={t("settingsPage.voice.voiceNamePlaceholder")}
+                      className="h-8 rounded-lg border border-[var(--ps-hairline-strong)] bg-[var(--ps-raised)] px-2.5 text-xs text-[var(--ps-text)] focus-visible:outline-none md:col-span-3"
+                    />
+                    {voiceSettings.customProtocol === "gpt_sovits" ? (
+                      <>
+                        <input
+                          value={newVoiceRefText}
+                          onChange={(e) => setNewVoiceRefText(e.target.value)}
+                          placeholder={t("settingsPage.voice.refTextPlaceholder")}
+                          className="h-8 rounded-lg border border-[var(--ps-hairline-strong)] bg-[var(--ps-raised)] px-2.5 text-xs text-[var(--ps-text)] focus-visible:outline-none md:col-span-4"
+                        />
+                        <select
+                          value={newVoiceRefLang}
+                          onChange={(e) => setNewVoiceRefLang(e.target.value as "ja" | "zh" | "en")}
+                          className="h-8 rounded-lg border border-[var(--ps-hairline-strong)] bg-[var(--ps-raised)] px-2 text-xs text-[var(--ps-text)] focus-visible:outline-none md:col-span-2"
+                        >
+                          <option value="ja">{t("settingsPage.voice.refLangJa")}</option>
+                          <option value="zh">{t("settingsPage.voice.refLangZh")}</option>
+                          <option value="en">{t("settingsPage.voice.refLangEn")}</option>
+                        </select>
+                        <label className="ps-btn-primary flex h-8 cursor-pointer items-center justify-center gap-1.5 rounded-lg px-3 text-xs font-medium md:col-span-3">
+                          <Upload className="h-3.5 w-3.5" />
+                          <span>
+                            {importingVoice
+                              ? t("settingsPage.voice.importingAudio")
+                              : t("settingsPage.voice.importAudio")}
+                          </span>
+                          <input
+                            type="file"
+                            accept=".wav,.mp3,.flac,.ogg,.m4a"
+                            disabled={importingVoice}
+                            onChange={(e) => void handleImportVoiceAudio(e)}
+                            className="hidden"
+                          />
+                        </label>
+                      </>
+                    ) : (
+                      <>
+                        <input
+                          value={newVoiceRemoteId}
+                          onChange={(e) => setNewVoiceRemoteId(e.target.value)}
+                          placeholder={
+                            voiceSettings.customProtocol === "fish_audio"
+                              ? t("settingsPage.voice.fishPlaceholder")
+                              : t("settingsPage.voice.openaiVoicePlaceholder")
+                          }
+                          className="h-8 rounded-lg border border-[var(--ps-hairline-strong)] bg-[var(--ps-raised)] px-2.5 font-mono text-xs text-[var(--ps-text)] focus-visible:outline-none md:col-span-6"
+                        />
+                        <button
+                          type="button"
+                          disabled={!newVoiceName.trim() || !newVoiceRemoteId.trim()}
+                          onClick={handleAddCloudVoiceProfile}
+                          className="ps-btn-primary flex h-8 items-center justify-center gap-1.5 rounded-lg px-3 text-xs font-medium disabled:opacity-40 md:col-span-3"
+                        >
+                          <Plus className="h-3.5 w-3.5" />
+                          <span>{t("settingsPage.voice.addToLibrary")}</span>
+                        </button>
+                      </>
+                    )}
+                  </div>
+                </div>
+              </div>
+            )}
+          </section>
+
+          {/* WASAPI Game Audio Auto-Ducking */}
+          <section id="audio-ducking-settings" className="ps-surface-card space-y-4 p-5 text-xs">
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <div className="space-y-0.5">
+                <div className="flex items-center gap-2">
+                  <h2 className="text-sm font-semibold text-[var(--ps-text)]">
+                    {t("settingsPage.audioDucking.title")}
+                  </h2>
+                  <span
+                    className="rounded px-1.5 py-0.5 font-mono text-[10px]"
+                    style={{
+                      backgroundColor: audioDucking.enabled
+                        ? "var(--ps-accent-soft)"
+                        : "var(--ps-raised)",
+                      color: audioDucking.enabled
+                        ? "var(--ps-accent)"
+                        : "var(--ps-text-muted)",
+                    }}
+                  >
+                    {audioDucking.enabled
+                      ? t("settingsPage.audioDucking.badgeOn")
+                      : t("settingsPage.audioDucking.badgeOff")}
+                  </span>
+                </div>
+                <p className="text-xs text-[var(--ps-text-secondary)]">
+                  {t("settingsPage.audioDucking.desc")}
+                </p>
+              </div>
+
+              <label className="flex cursor-pointer items-center gap-2 text-xs text-[var(--ps-text)]">
+                <span>{t("settingsPage.audioDucking.enableLabel")}</span>
+                <input
+                  type="checkbox"
+                  checked={audioDucking.enabled}
+                  onChange={(e) =>
+                    updateAudioDucking({ ...audioDucking, enabled: e.target.checked })
+                  }
+                  className="h-4 w-4"
+                />
+              </label>
             </div>
 
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+            {audioDucking.enabled && (
+              <div className="grid grid-cols-1 gap-4 border-t border-[var(--ps-hairline)] pt-4 md:grid-cols-3">
+                <div>
+                  <div className="mb-1 flex justify-between text-[11px] text-[var(--ps-text-secondary)]">
+                    <span>{t("settingsPage.audioDucking.thresholdLabel")}</span>
+                    <span className="font-mono text-[var(--ps-accent)]">
+                      {Math.round(audioDucking.threshold * 100)}%
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={2}
+                    max={80}
+                    step={1}
+                    value={Math.round(audioDucking.threshold * 100)}
+                    onChange={(e) =>
+                      updateAudioDucking({
+                        ...audioDucking,
+                        threshold: Number(e.target.value) / 100,
+                      })
+                    }
+                    className="w-full"
+                  />
+                </div>
+
+                <div>
+                  <div className="mb-1 flex justify-between text-[11px] text-[var(--ps-text-secondary)]">
+                    <span>{t("settingsPage.audioDucking.duckedVolumeLabel")}</span>
+                    <span className="font-mono text-[var(--ps-accent)]">
+                      {Math.round(audioDucking.duckedVolume * 100)}%
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0}
+                    max={80}
+                    step={5}
+                    value={Math.round(audioDucking.duckedVolume * 100)}
+                    onChange={(e) =>
+                      updateAudioDucking({
+                        ...audioDucking,
+                        duckedVolume: Number(e.target.value) / 100,
+                      })
+                    }
+                    className="w-full"
+                  />
+                </div>
+
+                <div>
+                  <div className="mb-1 flex justify-between text-[11px] text-[var(--ps-text-secondary)]">
+                    <span>{t("settingsPage.audioDucking.restoreDelayLabel")}</span>
+                    <span className="font-mono text-[var(--ps-accent)]">
+                      {(audioDucking.restoreDelayMs / 1000).toFixed(1)}s
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={500}
+                    max={5000}
+                    step={100}
+                    value={audioDucking.restoreDelayMs}
+                    onChange={(e) =>
+                      updateAudioDucking({
+                        ...audioDucking,
+                        restoreDelayMs: Number(e.target.value),
+                      })
+                    }
+                    className="w-full"
+                  />
+                </div>
+              </div>
+            )}
+
+            <p className="text-[11px] text-[var(--ps-text-muted)]">
+              {t("settingsPage.audioDucking.zeroInjectionNote")}
+            </p>
+          </section>
+        </div>
+      )}
+
+      {activeTab === "fsrs" && (
+        <div
+          role="tabpanel"
+          id="settings-tabpanel-fsrs"
+          aria-labelledby="settings-tab-fsrs"
+          className="space-y-6"
+        >
+          {/* FSRS Scheduling Parameters */}
+          <section id="fsrs-settings" className="ps-surface-card space-y-4 p-5">
+            <div>
+              <h2 className="text-sm font-semibold text-[var(--ps-text)]">
+                {t("settingsPage.fsrsBackup.fsrsCardTitle")}
+              </h2>
+              <p className="mt-0.5 text-xs text-[var(--ps-text-muted)]">
+                {t("settingsPage.fsrsBackup.fsrsCardDesc")}
+              </p>
+            </div>
+
+            <div className="grid grid-cols-1 gap-5 text-xs sm:grid-cols-3">
               <div>
-                <div
-                  className="mb-1 flex justify-between text-[11px]"
-                  style={{ color: "var(--ps-text-secondary)" }}
+                <div className="mb-1 flex justify-between text-[11px] text-[var(--ps-text-secondary)]">
+                  <span>{t("settingsPage.fsrsBackup.standardRetention")}</span>
+                  <span className="tnum font-mono text-[var(--ps-accent)]">
+                    {Math.round(fsrsPrefs.targetRetention * 100)}%
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={80}
+                  max={97}
+                  step={1}
+                  value={Math.round(fsrsPrefs.targetRetention * 100)}
+                  onChange={(e) => {
+                    const next = { ...fsrsPrefs, targetRetention: Number(e.target.value) / 100 };
+                    setFsrsPrefs(next);
+                    saveFsrsPrefs(next);
+                  }}
+                  className="w-full"
+                />
+              </div>
+
+              <div>
+                <div className="mb-1 flex justify-between text-[11px] text-[var(--ps-text-secondary)]">
+                  <span>{t("settingsPage.fsrsBackup.crunchRetention")}</span>
+                  <span className="tnum font-mono text-[var(--ps-accent)]">
+                    {Math.round(fsrsPrefs.crunchRetention * 100)}%
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={85}
+                  max={98}
+                  step={1}
+                  value={Math.round(fsrsPrefs.crunchRetention * 100)}
+                  onChange={(e) => {
+                    const next = { ...fsrsPrefs, crunchRetention: Number(e.target.value) / 100 };
+                    setFsrsPrefs(next);
+                    saveFsrsPrefs(next);
+                  }}
+                  className="w-full"
+                />
+              </div>
+
+              <div>
+                <div className="mb-1 flex justify-between text-[11px] text-[var(--ps-text-secondary)]">
+                  <span>{t("settingsPage.fsrsBackup.maxIntervalLabel")}</span>
+                  <span className="tnum font-mono text-[var(--ps-accent)]">
+                    {t("settingsPage.fsrsBackup.maxIntervalDays", {
+                      days: fsrsPrefs.maxIntervalDays,
+                    })}
+                  </span>
+                </div>
+                <input
+                  type="number"
+                  min={7}
+                  max={36500}
+                  step={1}
+                  value={fsrsPrefs.maxIntervalDays}
+                  onChange={(e) => {
+                    const raw = Number(e.target.value);
+                    const clamped = Number.isFinite(raw)
+                      ? Math.min(36500, Math.max(7, Math.round(raw)))
+                      : 36500;
+                    const next = { ...fsrsPrefs, maxIntervalDays: clamped };
+                    setFsrsPrefs(next);
+                    saveFsrsPrefs(next);
+                  }}
+                  className="h-8 w-full rounded-lg border border-[var(--ps-hairline-strong)] bg-[var(--ps-raised)] px-2.5 font-mono text-xs text-[var(--ps-text)] focus-visible:outline-none"
+                />
+              </div>
+            </div>
+          </section>
+
+          {/* Offline FSRS Personalized Weight Optimizer */}
+          <section id="fsrs-optimizer-settings" className="ps-surface-card space-y-4 p-5">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div className="space-y-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h2 className="text-sm font-semibold text-[var(--ps-text)]">
+                    {t("settingsPage.fsrsOptimizer.title")}
+                  </h2>
+                  <span
+                    className="rounded-full border px-2 py-0.5 text-[10px] font-medium tabular-nums"
+                    style={{
+                      borderColor: fsrsPrefs.customWeights
+                        ? "var(--ps-accent)"
+                        : "var(--ps-hairline-strong)",
+                      backgroundColor: fsrsPrefs.customWeights
+                        ? "var(--ps-accent-soft)"
+                        : "var(--ps-raised)",
+                      color: fsrsPrefs.customWeights
+                        ? "var(--ps-accent)"
+                        : "var(--ps-text-secondary)",
+                    }}
+                  >
+                    {fsrsPrefs.customWeights && fsrsPrefs.weightsMeta
+                      ? t("settingsPage.fsrsOptimizer.statusCustom", {
+                          count: fsrsPrefs.weightsMeta.sampleCount,
+                          before: fsrsPrefs.weightsMeta.baselineLogLoss.toFixed(4),
+                          after: fsrsPrefs.weightsMeta.optimizedLogLoss.toFixed(4),
+                        })
+                      : t("settingsPage.fsrsOptimizer.statusDefault")}
+                  </span>
+                </div>
+                <p className="text-xs text-[var(--ps-text-muted)]">
+                  {t("settingsPage.fsrsOptimizer.desc")}
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={fsrsOptBusy}
+                  onClick={async () => {
+                    setFsrsOptBusy(true);
+                    setFsrsOptNotice(null);
+                    try {
+                      const logs = await listReviewLogsForOptimizer();
+                      await new Promise<void>((resolve) => window.setTimeout(resolve, 0));
+                      const res = optimizeFsrsWeights(logs);
+                      setFsrsOptResult(res);
+                    } catch (err) {
+                      setFsrsOptResult(null);
+                      setFsrsOptNotice({
+                        ok: false,
+                        text: t("settingsPage.fsrsOptimizer.errorPrefix", {
+                          error: err instanceof Error ? err.message : String(err),
+                        }),
+                      });
+                    } finally {
+                      setFsrsOptBusy(false);
+                    }
+                  }}
+                  className="ps-btn-primary rounded-lg px-3 py-1.5 text-xs font-medium disabled:opacity-50"
                 >
-                  <span>{t("settingsPage.shadowing.normalRepeatsLabel")}</span>
-                  <span className="font-mono tabular-nums">
-                    {t("settingsPage.shadowing.repeatUnit", {
-                      count: voiceSettings.shadowingNormalRepeats,
+                  {fsrsOptBusy
+                    ? t("settingsPage.fsrsOptimizer.runningBtn")
+                    : t("settingsPage.fsrsOptimizer.runBtn")}
+                </button>
+                {fsrsPrefs.customWeights && (
+                  <button
+                    type="button"
+                    disabled={fsrsOptBusy}
+                    onClick={() => {
+                      const next: FsrsUserPreferences = {
+                        ...fsrsPrefs,
+                        customWeights: null,
+                        weightsMeta: null,
+                      };
+                      setFsrsPrefs(next);
+                      saveFsrsPrefs(next);
+                      setFsrsOptResult(null);
+                      setFsrsOptNotice({
+                        ok: true,
+                        text: t("settingsPage.fsrsOptimizer.resetNotice"),
+                      });
+                    }}
+                    className="ps-btn-secondary inline-flex items-center gap-1 rounded-lg px-3 py-1.5 text-xs font-medium disabled:opacity-50"
+                  >
+                    <RotateCcw className="h-3.5 w-3.5" />
+                    {t("settingsPage.fsrsOptimizer.resetBtn")}
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {fsrsOptNotice && (
+              <div
+                className="rounded-lg border px-3 py-2 text-xs"
+                style={{
+                  borderColor: fsrsOptNotice.ok ? "var(--ps-accent)" : "var(--ps-hairline-strong)",
+                  backgroundColor: fsrsOptNotice.ok ? "var(--ps-accent-soft)" : "var(--ps-raised)",
+                  color: fsrsOptNotice.ok ? "var(--ps-accent)" : "var(--ps-text-secondary)",
+                }}
+              >
+                {fsrsOptNotice.text}
+              </div>
+            )}
+
+            {fsrsOptResult && fsrsOptResult.insufficientData && (
+              <div className="rounded-lg border border-[var(--ps-hairline)] bg-[var(--ps-raised)] px-3 py-2 text-xs tabular-nums text-[var(--ps-text-secondary)]">
+                {t("settingsPage.fsrsOptimizer.insufficientData", {
+                  count: fsrsOptResult.sampleCount,
+                  min: fsrsOptResult.minRequiredSamples,
+                })}
+              </div>
+            )}
+
+            {fsrsOptResult && !fsrsOptResult.insufficientData && !fsrsOptResult.improved && (
+              <div className="rounded-lg border border-[var(--ps-hairline)] bg-[var(--ps-raised)] px-3 py-2 text-xs tabular-nums text-[var(--ps-text-secondary)]">
+                {t("settingsPage.fsrsOptimizer.alreadyOptimal", {
+                  count: fsrsOptResult.sampleCount,
+                  loss: fsrsOptResult.baselineLogLoss.toFixed(4),
+                })}
+              </div>
+            )}
+
+            {fsrsOptResult && !fsrsOptResult.insufficientData && fsrsOptResult.improved && (
+              <div
+                className="space-y-3 rounded-lg border p-3.5"
+                style={{
+                  borderColor: "var(--ps-accent)",
+                  backgroundColor: "var(--ps-raised)",
+                }}
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-medium tabular-nums text-[var(--ps-text)]">
+                    {t("settingsPage.fsrsOptimizer.previewTitle", {
+                      count: fsrsOptResult.sampleCount,
+                      ms: fsrsOptResult.elapsedMs,
+                    })}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const next: FsrsUserPreferences = {
+                        ...fsrsPrefs,
+                        customWeights: fsrsOptResult.weights,
+                        weightsMeta: {
+                          sampleCount: fsrsOptResult.sampleCount,
+                          baselineLogLoss: fsrsOptResult.baselineLogLoss,
+                          optimizedLogLoss: fsrsOptResult.optimizedLogLoss,
+                          optimizedAt: new Date().toISOString(),
+                        },
+                      };
+                      setFsrsPrefs(next);
+                      saveFsrsPrefs(next);
+                      setFsrsOptResult(null);
+                      setFsrsOptNotice({
+                        ok: true,
+                        text: t("settingsPage.fsrsOptimizer.appliedNotice"),
+                      });
+                    }}
+                    className="ps-btn-primary inline-flex items-center gap-1 rounded-lg px-3 py-1.5 text-xs font-medium"
+                  >
+                    <Check className="h-3.5 w-3.5" />
+                    {t("settingsPage.fsrsOptimizer.applyBtn")}
+                  </button>
+                </div>
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                  <div className="rounded-md border border-[var(--ps-hairline)] bg-[var(--ps-card)] px-3 py-2">
+                    <div className="text-[10.5px] text-[var(--ps-text-muted)]">
+                      {t("settingsPage.fsrsOptimizer.logLossLabel")}
+                    </div>
+                    <div className="mt-0.5 font-mono text-xs font-semibold tabular-nums text-[var(--ps-text)]">
+                      {fsrsOptResult.baselineLogLoss.toFixed(4)} →{" "}
+                      <span style={{ color: "var(--ps-accent)" }}>
+                        {fsrsOptResult.optimizedLogLoss.toFixed(4)}
+                      </span>
+                    </div>
+                  </div>
+                  <div className="rounded-md border border-[var(--ps-hairline)] bg-[var(--ps-card)] px-3 py-2">
+                    <div className="text-[10.5px] text-[var(--ps-text-muted)]">
+                      {t("settingsPage.fsrsOptimizer.rmseLabel")}
+                    </div>
+                    <div className="mt-0.5 font-mono text-xs font-semibold tabular-nums text-[var(--ps-text)]">
+                      {fsrsOptResult.baselineRmse.toFixed(4)} →{" "}
+                      <span style={{ color: "var(--ps-accent)" }}>
+                        {fsrsOptResult.optimizedRmse.toFixed(4)}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            )}
+          </section>
+        </div>
+      )}
+
+      {activeTab === "sync" && (
+        <div
+          role="tabpanel"
+          id="settings-tabpanel-sync"
+          aria-labelledby="settings-tab-sync"
+          className="space-y-6"
+        >
+
+          {/* Cloud Sync & Ecosystem Bridge (WebDAV / AnkiConnect) */}
+          <section
+            id="cloud-sync-settings"
+            className="ps-surface-card space-y-5 p-5"
+            style={
+              scrollToSection === "cloud-sync-settings"
+                ? { borderColor: "var(--ps-accent)" }
+                : undefined
+            }
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 className="flex items-center gap-2 text-sm font-semibold text-[var(--ps-text)]">
+                  <Cloud className="h-4 w-4 text-[var(--ps-accent)]" />
+                  <span>{t("settingsPage.sync.title")}</span>
+                </h2>
+                <p className="mt-0.5 text-xs text-[var(--ps-text-muted)]">
+                  {t("settingsPage.sync.desc")}
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                {syncSavedNotice && (
+                  <span className="text-xs font-medium text-[var(--ps-positive)]">
+                    {t("settingsPage.sync.savedNotice")}
+                  </span>
+                )}
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const saved = await saveSyncSettings(syncSettings);
+                    setSyncSettings(saved);
+                    setSyncSavedNotice(true);
+                    window.setTimeout(() => setSyncSavedNotice(false), 2200);
+                  }}
+                  className="ps-btn-primary inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium focus-visible:outline-none"
+                >
+                  <Save className="h-3.5 w-3.5" />
+                  {t("settingsPage.sync.saveBtn")}
+                </button>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 gap-6 border-t border-[var(--ps-hairline)] pt-4 lg:grid-cols-2">
+              {/* WebDAV Cloud Sync */}
+              <div className="space-y-3 lg:border-r lg:border-[var(--ps-hairline)] lg:pr-6">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <span className="text-xs font-semibold text-[var(--ps-text)]">
+                      {t("settingsPage.sync.webdavTitle")}
+                    </span>
+                    <span
+                      className="rounded px-1.5 py-0.5 text-[10px] font-medium"
+                      style={
+                        syncSettings.webdav.enabled
+                          ? {
+                              backgroundColor: "var(--ps-accent-soft)",
+                              color: "var(--ps-accent)",
+                            }
+                          : {
+                              backgroundColor: "var(--ps-raised)",
+                              color: "var(--ps-text-muted)",
+                            }
+                      }
+                    >
+                      {syncSettings.webdav.enabled
+                        ? t("settingsPage.sync.webdavBadgeOn")
+                        : t("settingsPage.sync.webdavBadgeOff")}
+                    </span>
+                  </div>
+                  <label className="inline-flex cursor-pointer items-center gap-1.5 text-[11px] text-[var(--ps-text-secondary)]">
+                    <input
+                      type="checkbox"
+                      checked={syncSettings.webdav.enabled}
+                      onChange={(e) =>
+                        setSyncSettings((prev) => ({
+                          ...prev,
+                          webdav: { ...prev.webdav, enabled: e.target.checked },
+                        }))
+                      }
+                    />
+                    {t("settingsPage.sync.webdavEnableLabel")}
+                  </label>
+                </div>
+
+                <div className="space-y-2.5 text-xs">
+                  <div>
+                    <label className="mb-1 block text-[11px] font-medium text-[var(--ps-text-secondary)]">
+                      {t("settingsPage.sync.webdavEndpointLabel")}
+                    </label>
+                    <input
+                      type="text"
+                      value={syncSettings.webdav.endpointUrl}
+                      placeholder={t("settingsPage.sync.webdavEndpointPlaceholder")}
+                      onChange={(e) =>
+                        setSyncSettings((prev) => ({
+                          ...prev,
+                          webdav: { ...prev.webdav, endpointUrl: e.target.value },
+                        }))
+                      }
+                      className="h-8 w-full rounded-lg border border-[var(--ps-hairline-strong)] bg-[var(--ps-raised)] px-2.5 font-mono text-xs text-[var(--ps-text)] focus-visible:outline-none"
+                    />
+                  </div>
+
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                    <div>
+                      <label className="mb-1 block text-[11px] font-medium text-[var(--ps-text-secondary)]">
+                        {t("settingsPage.sync.webdavUsernameLabel")}
+                      </label>
+                      <input
+                        type="text"
+                        value={syncSettings.webdav.username}
+                        onChange={(e) =>
+                          setSyncSettings((prev) => ({
+                            ...prev,
+                            webdav: { ...prev.webdav, username: e.target.value },
+                          }))
+                        }
+                        className="h-8 w-full rounded-lg border border-[var(--ps-hairline-strong)] bg-[var(--ps-raised)] px-2.5 text-xs text-[var(--ps-text)] focus-visible:outline-none"
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-[11px] font-medium text-[var(--ps-text-secondary)]">
+                        {t("settingsPage.sync.webdavPasswordLabel")}
+                      </label>
+                      <input
+                        type="password"
+                        value={syncSettings.webdav.password}
+                        onChange={(e) =>
+                          setSyncSettings((prev) => ({
+                            ...prev,
+                            webdav: { ...prev.webdav, password: e.target.value },
+                          }))
+                        }
+                        className="h-8 w-full rounded-lg border border-[var(--ps-hairline-strong)] bg-[var(--ps-raised)] px-2.5 font-mono text-xs text-[var(--ps-text)] focus-visible:outline-none"
+                      />
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="mb-1 block text-[11px] font-medium text-[var(--ps-text-secondary)]">
+                      {t("settingsPage.sync.webdavFilenameLabel")}
+                    </label>
+                    <input
+                      type="text"
+                      value={syncSettings.webdav.remoteFilename}
+                      onChange={(e) =>
+                        setSyncSettings((prev) => ({
+                          ...prev,
+                          webdav: { ...prev.webdav, remoteFilename: e.target.value },
+                        }))
+                      }
+                      className="h-8 w-full rounded-lg border border-[var(--ps-hairline-strong)] bg-[var(--ps-raised)] px-2.5 font-mono text-xs text-[var(--ps-text)] focus-visible:outline-none"
+                    />
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-4 pt-1 text-[11px] text-[var(--ps-text-secondary)]">
+                    <label className="inline-flex cursor-pointer items-center gap-1.5">
+                      <input
+                        type="checkbox"
+                        checked={syncSettings.webdav.autoPullOnStart}
+                        onChange={(e) =>
+                          setSyncSettings((prev) => ({
+                            ...prev,
+                            webdav: { ...prev.webdav, autoPullOnStart: e.target.checked },
+                          }))
+                        }
+                      />
+                      {t("settingsPage.sync.webdavAutoPullLabel")}
+                    </label>
+                    <label className="inline-flex cursor-pointer items-center gap-1.5">
+                      <input
+                        type="checkbox"
+                        checked={syncSettings.webdav.autoPushOnExit}
+                        onChange={(e) =>
+                          setSyncSettings((prev) => ({
+                            ...prev,
+                            webdav: { ...prev.webdav, autoPushOnExit: e.target.checked },
+                          }))
+                        }
+                      />
+                      {t("settingsPage.sync.webdavAutoPushLabel")}
+                    </label>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2 pt-1">
+                  <button
+                    type="button"
+                    disabled={webdavBusy !== null}
+                    onClick={async () => {
+                      setWebdavBusy("test");
+                      setWebdavStatus(null);
+                      try {
+                        const res = await testWebDavConnection(syncSettings.webdav);
+                        setWebdavStatus({ ok: res.ok, text: res.message });
+                      } catch (err) {
+                        setWebdavStatus({ ok: false, text: String(err) });
+                      } finally {
+                        setWebdavBusy(null);
+                      }
+                    }}
+                    className="ps-btn-secondary inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium focus-visible:outline-none disabled:opacity-50"
+                  >
+                    <PlugZap className="h-3.5 w-3.5" />
+                    {webdavBusy === "test"
+                      ? t("settingsPage.sync.webdavTestingBtn")
+                      : t("settingsPage.sync.webdavTestBtn")}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={webdavBusy !== null}
+                    onClick={async () => {
+                      setWebdavBusy("push");
+                      setWebdavStatus(null);
+                      try {
+                        await saveSyncSettings(syncSettings);
+                        const res = await webDavPushBackup(syncSettings.webdav);
+                        setSyncSettings((prev) => ({
+                          ...prev,
+                          webdav: { ...prev.webdav, lastSyncedAt: res.syncedAt },
+                        }));
+                        setWebdavStatus({
+                          ok: true,
+                          text: t("settingsPage.sync.webdavPushSuccess", {
+                            kb: Math.max(1, Math.round(res.bytesUploaded / 1024)),
+                            time: new Date(res.syncedAt).toLocaleTimeString(),
+                          }),
+                        });
+                      } catch (err) {
+                        setWebdavStatus({ ok: false, text: String(err) });
+                      } finally {
+                        setWebdavBusy(null);
+                      }
+                    }}
+                    className="ps-btn-primary inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium focus-visible:outline-none disabled:opacity-50"
+                  >
+                    <Upload className="h-3.5 w-3.5" />
+                    {webdavBusy === "push"
+                      ? t("settingsPage.sync.webdavPushingBtn")
+                      : t("settingsPage.sync.webdavPushBtn")}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={webdavBusy !== null}
+                    onClick={async () => {
+                      setWebdavBusy("pull");
+                      setWebdavStatus(null);
+                      try {
+                        await saveSyncSettings(syncSettings);
+                        const res = await webDavPullBackup(syncSettings.webdav);
+                        setSyncSettings((prev) => ({
+                          ...prev,
+                          webdav: { ...prev.webdav, lastSyncedAt: res.syncedAt },
+                        }));
+                        setWebdavStatus({
+                          ok: true,
+                          text: t("settingsPage.sync.webdavPullSuccess", {
+                            kb: Math.max(1, Math.round(res.bytesDownloaded / 1024)),
+                          }),
+                        });
+                      } catch (err) {
+                        setWebdavStatus({ ok: false, text: String(err) });
+                      } finally {
+                        setWebdavBusy(null);
+                      }
+                    }}
+                    className="ps-btn-secondary inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium focus-visible:outline-none disabled:opacity-50"
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                    {webdavBusy === "pull"
+                      ? t("settingsPage.sync.webdavPullingBtn")
+                      : t("settingsPage.sync.webdavPullBtn")}
+                  </button>
+                </div>
+
+                {syncSettings.webdav.lastSyncedAt && (
+                  <div className="text-[11px] tabular-nums text-[var(--ps-text-muted)]">
+                    {t("settingsPage.sync.webdavLastSynced", {
+                      time: new Date(syncSettings.webdav.lastSyncedAt).toLocaleString(),
+                    })}
+                  </div>
+                )}
+
+                {webdavStatus && (
+                  <div
+                    className="rounded-lg border px-2.5 py-1.5 text-[11px] tabular-nums"
+                    style={{
+                      borderColor: webdavStatus.ok ? "var(--ps-positive)" : "var(--ps-negative)",
+                      color: webdavStatus.ok ? "var(--ps-positive)" : "var(--ps-negative)",
+                      backgroundColor: webdavStatus.ok
+                        ? "var(--ps-positive-soft)"
+                        : "var(--ps-negative-soft)",
+                    }}
+                  >
+                    {webdavStatus.text}
+                  </div>
+                )}
+
+                <p className="text-[11px] leading-relaxed text-[var(--ps-text-muted)]">
+                  {t("settingsPage.sync.webdavScrubNote")}
+                </p>
+              </div>
+
+              {/* AnkiConnect Local Bridge */}
+              <div className="space-y-3 border-t border-[var(--ps-hairline)] pt-4 lg:border-t-0 lg:pt-0">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="flex items-center gap-1.5 text-xs font-semibold text-[var(--ps-text)]">
+                    <Link2 className="h-3.5 w-3.5 text-[var(--ps-accent)]" />
+                    {t("settingsPage.sync.ankiTitle")}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={ankiBusy !== null}
+                    onClick={async () => {
+                      setAnkiBusy("ping");
+                      setAnkiStatus(null);
+                      try {
+                        const res = await ankiConnectPing(
+                          syncSettings.ankiConnect.url,
+                          syncSettings.ankiConnect.apiKey,
+                        );
+                        if (res.ok) {
+                          setAnkiDecks(res.decks);
+                          if (res.decks.length > 0 && !syncSettings.ankiConnect.lastAnkiDeck) {
+                            setSyncSettings((prev) => ({
+                              ...prev,
+                              ankiConnect: { ...prev.ankiConnect, lastAnkiDeck: res.decks[0] },
+                            }));
+                          }
+                          setAnkiStatus({
+                            ok: true,
+                            text: t("settingsPage.sync.ankiConnected", {
+                              version: res.version ?? 6,
+                              count: res.decks.length,
+                            }),
+                          });
+                        } else {
+                          setAnkiStatus({ ok: false, text: res.error ?? "Connection failed" });
+                        }
+                      } catch (err) {
+                        setAnkiStatus({ ok: false, text: String(err) });
+                      } finally {
+                        setAnkiBusy(null);
+                      }
+                    }}
+                    className="ps-btn-secondary inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-[11px] font-medium focus-visible:outline-none disabled:opacity-50"
+                  >
+                    <PlugZap className="h-3 w-3" />
+                    {ankiBusy === "ping"
+                      ? t("settingsPage.sync.ankiPingingBtn")
+                      : t("settingsPage.sync.ankiPingBtn")}
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-1 gap-2 text-xs sm:grid-cols-2">
+                  <div>
+                    <label className="mb-1 block text-[11px] font-medium text-[var(--ps-text-secondary)]">
+                      {t("settingsPage.sync.ankiUrlLabel")}
+                    </label>
+                    <input
+                      type="text"
+                      value={syncSettings.ankiConnect.url}
+                      onChange={(e) =>
+                        setSyncSettings((prev) => ({
+                          ...prev,
+                          ankiConnect: { ...prev.ankiConnect, url: e.target.value },
+                        }))
+                      }
+                      className="h-8 w-full rounded-lg border border-[var(--ps-hairline-strong)] bg-[var(--ps-raised)] px-2.5 font-mono text-xs text-[var(--ps-text)] focus-visible:outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-[11px] font-medium text-[var(--ps-text-secondary)]">
+                      {t("settingsPage.sync.ankiKeyLabel")}
+                    </label>
+                    <input
+                      type="password"
+                      value={syncSettings.ankiConnect.apiKey}
+                      onChange={(e) =>
+                        setSyncSettings((prev) => ({
+                          ...prev,
+                          ankiConnect: { ...prev.ankiConnect, apiKey: e.target.value },
+                        }))
+                      }
+                      className="h-8 w-full rounded-lg border border-[var(--ps-hairline-strong)] bg-[var(--ps-raised)] px-2.5 font-mono text-xs text-[var(--ps-text)] focus-visible:outline-none"
+                    />
+                  </div>
+                </div>
+
+                {/* Pull from Anki */}
+                <div className="space-y-2.5 border-t border-[var(--ps-hairline)] pt-3 text-xs">
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                    <div>
+                      <label className="mb-1 block text-[11px] font-medium text-[var(--ps-text-secondary)]">
+                        {t("settingsPage.sync.ankiDeckLabel")}
+                      </label>
+                      <input
+                        type="text"
+                        list="anki-connect-deck-options"
+                        value={syncSettings.ankiConnect.lastAnkiDeck}
+                        placeholder={t("settingsPage.sync.ankiDeckPlaceholder")}
+                        onChange={(e) =>
+                          setSyncSettings((prev) => ({
+                            ...prev,
+                            ankiConnect: { ...prev.ankiConnect, lastAnkiDeck: e.target.value },
+                          }))
+                        }
+                        className="h-8 w-full rounded-lg border border-[var(--ps-hairline-strong)] bg-[var(--ps-raised)] px-2.5 text-xs text-[var(--ps-text)] focus-visible:outline-none"
+                      />
+                      <datalist id="anki-connect-deck-options">
+                        {ankiDecks.map((d) => (
+                          <option key={d} value={d} />
+                        ))}
+                      </datalist>
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-[11px] font-medium text-[var(--ps-text-secondary)]">
+                        {t("settingsPage.sync.ankiTargetDeckLabel")}
+                      </label>
+                      <input
+                        type="text"
+                        value={ankiTargetDeckName}
+                        placeholder={t("settingsPage.sync.ankiTargetDeckPlaceholder")}
+                        onChange={(e) => setAnkiTargetDeckName(e.target.value)}
+                        className="h-8 w-full rounded-lg border border-[var(--ps-hairline-strong)] bg-[var(--ps-raised)] px-2.5 text-xs text-[var(--ps-text)] focus-visible:outline-none"
+                      />
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={ankiBusy !== null || !syncSettings.ankiConnect.lastAnkiDeck.trim()}
+                    onClick={async () => {
+                      setAnkiBusy("pull");
+                      setAnkiStatus(null);
+                      try {
+                        const res = await ankiConnectPullDeck({
+                          url: syncSettings.ankiConnect.url,
+                          apiKey: syncSettings.ankiConnect.apiKey,
+                          ankiDeckName: syncSettings.ankiConnect.lastAnkiDeck.trim(),
+                          targetDeckName:
+                            ankiTargetDeckName.trim() || syncSettings.ankiConnect.lastAnkiDeck.trim(),
+                        });
+                        setAnkiStatus({
+                          ok: true,
+                          text: t("settingsPage.sync.ankiPullSuccess", {
+                            imported: res.imported,
+                            updated: res.updated,
+                            skipped: res.skipped,
+                          }),
+                        });
+                        void listDecks().then(setLocalDecks).catch(() => {});
+                      } catch (err) {
+                        setAnkiStatus({ ok: false, text: String(err) });
+                      } finally {
+                        setAnkiBusy(null);
+                      }
+                    }}
+                    className="ps-btn-primary inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium focus-visible:outline-none disabled:opacity-50"
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                    {ankiBusy === "pull"
+                      ? t("settingsPage.sync.ankiPullingBtn")
+                      : t("settingsPage.sync.ankiPullBtn")}
+                  </button>
+                </div>
+
+                {/* Push PlayScholar deck to Anki */}
+                <div className="flex flex-wrap items-end gap-2 border-t border-[var(--ps-hairline)] pt-3 text-xs">
+                  <div className="min-w-0 flex-1">
+                    <label className="mb-1 block text-[11px] font-medium text-[var(--ps-text-secondary)]">
+                      {t("settingsPage.sync.ankiSourceDeckLabel")}
+                    </label>
+                    <select
+                      value={ankiPushSourceDeckId}
+                      onChange={(e) => setAnkiPushSourceDeckId(e.target.value)}
+                      className="h-8 w-full rounded-lg border border-[var(--ps-hairline-strong)] bg-[var(--ps-raised)] px-2 text-xs text-[var(--ps-text)] focus-visible:outline-none"
+                    >
+                      <option value="">{t("settingsPage.sync.ankiSourceDeckPlaceholder")}</option>
+                      {localDecks.map((d) => (
+                        <option key={d.id} value={d.id}>
+                          {d.name} ({d.cardCount})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={ankiBusy !== null || !ankiPushSourceDeckId}
+                    onClick={async () => {
+                      const selected = localDecks.find((d) => d.id === ankiPushSourceDeckId);
+                      if (!selected) return;
+                      setAnkiBusy("push");
+                      setAnkiStatus(null);
+                      try {
+                        const targetAnki =
+                          syncSettings.ankiConnect.lastAnkiDeck.trim() || selected.name;
+                        const res = await ankiConnectPushDeck({
+                          url: syncSettings.ankiConnect.url,
+                          apiKey: syncSettings.ankiConnect.apiKey,
+                          deckId: selected.id,
+                          ankiDeckName: targetAnki,
+                        });
+                        setAnkiStatus({
+                          ok: true,
+                          text: t("settingsPage.sync.ankiPushSuccess", {
+                            added: res.added,
+                            skipped: res.skipped,
+                            failed: res.failed,
+                          }),
+                        });
+                      } catch (err) {
+                        setAnkiStatus({ ok: false, text: String(err) });
+                      } finally {
+                        setAnkiBusy(null);
+                      }
+                    }}
+                    className="ps-btn-secondary inline-flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium focus-visible:outline-none disabled:opacity-50"
+                  >
+                    <Upload className="h-3.5 w-3.5" />
+                    {ankiBusy === "push"
+                      ? t("settingsPage.sync.ankiPushingBtn")
+                      : t("settingsPage.sync.ankiPushBtn")}
+                  </button>
+                </div>
+
+                {ankiStatus && (
+                  <div
+                    className="rounded-lg border px-2.5 py-1.5 text-[11px] tabular-nums"
+                    style={{
+                      borderColor: ankiStatus.ok ? "var(--ps-positive)" : "var(--ps-negative)",
+                      color: ankiStatus.ok ? "var(--ps-positive)" : "var(--ps-negative)",
+                      backgroundColor: ankiStatus.ok
+                        ? "var(--ps-positive-soft)"
+                        : "var(--ps-negative-soft)",
+                    }}
+                  >
+                    {ankiStatus.text}
+                  </div>
+                )}
+
+                <p className="text-[11px] leading-relaxed text-[var(--ps-text-muted)]">
+                  {t("settingsPage.sync.ankiLoopbackNote")}
+                </p>
+              </div>
+            </div>
+          </section>
+
+          {/* Full Database Backup, Restore & Reset */}
+          <section id="backup-reset-settings" className="ps-surface-card space-y-4 p-5">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="text-sm font-semibold text-[var(--ps-text)]">
+                  {t("settingsPage.fsrsBackup.backupCardTitle")}
+                </h2>
+                <p className="mt-0.5 text-xs text-[var(--ps-text-muted)]">
+                  {t("settingsPage.fsrsBackup.backupCardDesc")}
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={backupBusy || resetBusy}
+                  onClick={async () => {
+                    setBackupBusy(true);
+                    setBackupNotice(null);
+                    try {
+                      const b64 = await exportFullBackupBase64();
+                      const stamp = new Date().toISOString().slice(0, 10);
+                      triggerBase64Download(`PlayScholar_Backup_${stamp}.playscholar.zip`, b64);
+                      setBackupNotice(t("settingsPage.fsrsBackup.exportSuccess"));
+                    } catch (err) {
+                      setBackupNotice(String(err));
+                    } finally {
+                      setBackupBusy(false);
+                    }
+                  }}
+                  className="ps-btn-primary rounded-lg px-3 py-1.5 text-xs font-medium disabled:opacity-50"
+                >
+                  {t("settingsPage.fsrsBackup.exportBtn")}
+                </button>
+                <label className="ps-btn-secondary cursor-pointer rounded-lg px-3 py-1.5 text-xs font-medium">
+                  {t("settingsPage.fsrsBackup.restoreBtn")}
+                  <input
+                    type="file"
+                    accept=".zip"
+                    disabled={backupBusy || resetBusy}
+                    className="hidden"
+                    onChange={async (e) => {
+                      const file = e.target.files?.[0];
+                      e.target.value = "";
+                      if (!file) return;
+                      setBackupBusy(true);
+                      setBackupNotice(null);
+                      try {
+                        const reader = new FileReader();
+                        const b64 = await new Promise<string>((resolve, reject) => {
+                          reader.onload = () => resolve(String(reader.result ?? ""));
+                          reader.onerror = () => reject(new Error("Read failed"));
+                          reader.readAsDataURL(file);
+                        });
+                        const count = await importFullBackupBase64(b64);
+                        setBackupNotice(t("settingsPage.fsrsBackup.restoreSuccess", { count }));
+                        void listDecks().then(setLocalDecks).catch(() => {});
+                      } catch (err) {
+                        setBackupNotice(String(err));
+                      } finally {
+                        setBackupBusy(false);
+                      }
+                    }}
+                  />
+                </label>
+
+                {!confirmResetDb ? (
+                  <button
+                    type="button"
+                    disabled={backupBusy || resetBusy}
+                    onClick={() => setConfirmResetDb(true)}
+                    className="rounded-lg border border-[var(--ps-hairline-strong)] bg-[var(--ps-raised)] px-3 py-1.5 text-xs font-medium text-[var(--ps-negative)] transition hover:border-[var(--ps-negative)] disabled:opacity-50"
+                  >
+                    {t("settingsPage.fsrsBackup.resetBtn")}
+                  </button>
+                ) : (
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      disabled={resetBusy}
+                      onClick={async () => {
+                        setResetBusy(true);
+                        setBackupNotice(null);
+                        try {
+                          const affected = await resetStudyProgress();
+                          setConfirmResetDb(false);
+                          setBackupNotice(
+                            t("settingsPage.fsrsBackup.resetSuccess", { count: affected }),
+                          );
+                          void listDecks().then(setLocalDecks).catch(() => {});
+                        } catch (err) {
+                          setBackupNotice(String(err));
+                        } finally {
+                          setResetBusy(false);
+                        }
+                      }}
+                      className="rounded-lg border px-3 py-1.5 text-xs font-medium disabled:opacity-50"
+                      style={{
+                        borderColor: "var(--ps-negative)",
+                        backgroundColor: "var(--ps-negative-soft)",
+                        color: "var(--ps-negative)",
+                      }}
+                    >
+                      {t("settingsPage.fsrsBackup.resetConfirmBtn")}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={resetBusy}
+                      onClick={() => setConfirmResetDb(false)}
+                      className="ps-btn-secondary rounded-lg px-2.5 py-1.5 text-xs font-medium"
+                    >
+                      {t("settingsPage.fsrsBackup.resetCancelBtn")}
+                    </button>
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {backupNotice && (
+              <div
+                className="rounded-lg border px-3 py-2 text-xs"
+                style={{
+                  borderColor: "var(--ps-positive)",
+                  backgroundColor: "var(--ps-positive-soft)",
+                  color: "var(--ps-positive)",
+                }}
+              >
+                {backupNotice}
+              </div>
+            )}
+          </section>
+
+          {/* Opt-In Game-Exit Study Session Report */}
+          <section id="session-report-settings" className="ps-surface-card space-y-4 p-5 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="space-y-0.5">
+                <div className="flex items-center gap-2">
+                  <h2 className="text-sm font-semibold text-[var(--ps-text)]">
+                    {t("settingsPage.sessionReport.title")}
+                  </h2>
+                  <span
+                    className="rounded px-1.5 py-0.5 font-mono text-[10px]"
+                    style={{
+                      backgroundColor: feedbackSettings.sessionReportEnabled
+                        ? "var(--ps-accent-soft)"
+                        : "var(--ps-raised)",
+                      color: feedbackSettings.sessionReportEnabled
+                        ? "var(--ps-accent)"
+                        : "var(--ps-text-muted)",
+                    }}
+                  >
+                    {feedbackSettings.sessionReportEnabled
+                      ? t("settingsPage.sessionReport.badgeOn")
+                      : t("settingsPage.sessionReport.badgeOff")}
+                  </span>
+                </div>
+                <p className="text-xs text-[var(--ps-text-secondary)]">
+                  {t("settingsPage.sessionReport.desc")}
+                </p>
+              </div>
+
+              <label className="flex cursor-pointer items-center gap-2 text-xs text-[var(--ps-text)]">
+                <span>{t("settingsPage.sessionReport.enableLabel")}</span>
+                <input
+                  type="checkbox"
+                  checked={feedbackSettings.sessionReportEnabled}
+                  onChange={(e) =>
+                    updateFeedbackSettings({
+                      ...feedbackSettings,
+                      sessionReportEnabled: e.target.checked,
+                    })
+                  }
+                  className="h-4 w-4"
+                />
+              </label>
+            </div>
+
+            {feedbackSettings.sessionReportEnabled && (
+              <div className="max-w-xs border-t border-[var(--ps-hairline)] pt-4">
+                <div className="mb-1 flex justify-between text-[11px] text-[var(--ps-text-secondary)]">
+                  <span>{t("settingsPage.sessionReport.minCardsLabel")}</span>
+                  <span className="font-mono tabular-nums text-[var(--ps-accent)]">
+                    {t("settingsPage.sessionReport.minCardsUnit", {
+                      count: Math.min(20, Math.max(1, feedbackSettings.minCardsForReport)),
                     })}
                   </span>
                 </div>
                 <input
                   type="range"
                   min={1}
-                  max={3}
+                  max={20}
                   step={1}
-                  value={voiceSettings.shadowingNormalRepeats}
+                  value={Math.min(20, Math.max(1, feedbackSettings.minCardsForReport))}
                   onChange={(e) =>
-                    updateVoiceSettings({
-                      ...voiceSettings,
-                      shadowingNormalRepeats: Number(e.target.value),
-                    })
-                  }
-                  className="w-full focus-visible:outline-none"
-                  style={{ accentColor: "var(--ps-accent)" }}
-                />
-              </div>
-
-              <div>
-                <div
-                  className="mb-1 flex justify-between text-[11px]"
-                  style={{ color: "var(--ps-text-secondary)" }}
-                >
-                  <span>{t("settingsPage.shadowing.slowRepeatsLabel")}</span>
-                  <span className="font-mono tabular-nums">
-                    {t("settingsPage.shadowing.repeatUnit", {
-                      count: voiceSettings.shadowingSlowRepeats,
-                    })}
-                  </span>
-                </div>
-                <input
-                  type="range"
-                  min={0}
-                  max={3}
-                  step={1}
-                  value={voiceSettings.shadowingSlowRepeats}
-                  onChange={(e) =>
-                    updateVoiceSettings({
-                      ...voiceSettings,
-                      shadowingSlowRepeats: Number(e.target.value),
-                    })
-                  }
-                  className="w-full focus-visible:outline-none"
-                  style={{ accentColor: "var(--ps-accent)" }}
-                />
-              </div>
-
-              <div>
-                <div
-                  className="mb-1 flex justify-between text-[11px]"
-                  style={{ color: "var(--ps-text-secondary)" }}
-                >
-                  <span>{t("settingsPage.shadowing.slowRateLabel")}</span>
-                  <span className="font-mono tabular-nums">
-                    {voiceSettings.shadowingSlowRatePercent}%
-                  </span>
-                </div>
-                <input
-                  type="range"
-                  min={-35}
-                  max={-5}
-                  step={5}
-                  value={voiceSettings.shadowingSlowRatePercent}
-                  onChange={(e) =>
-                    updateVoiceSettings({
-                      ...voiceSettings,
-                      shadowingSlowRatePercent: Number(e.target.value),
-                    })
-                  }
-                  className="w-full focus-visible:outline-none"
-                  style={{ accentColor: "var(--ps-accent)" }}
-                />
-              </div>
-
-              <div>
-                <div
-                  className="mb-1 flex justify-between text-[11px]"
-                  style={{ color: "var(--ps-text-secondary)" }}
-                >
-                  <span>{t("settingsPage.shadowing.pauseSecLabel")}</span>
-                  <span className="font-mono tabular-nums">
-                    {voiceSettings.shadowingPauseSec}s
-                  </span>
-                </div>
-                <input
-                  type="range"
-                  min={2}
-                  max={10}
-                  step={1}
-                  value={voiceSettings.shadowingPauseSec}
-                  onChange={(e) =>
-                    updateVoiceSettings({
-                      ...voiceSettings,
-                      shadowingPauseSec: Number(e.target.value),
-                    })
-                  }
-                  className="w-full focus-visible:outline-none"
-                  style={{ accentColor: "var(--ps-accent)" }}
-                />
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-              <label
-                className="flex cursor-pointer items-center justify-between gap-2 rounded-lg border px-3 py-2 text-[11px]"
-                style={{
-                  borderColor: "var(--ps-hairline)",
-                  backgroundColor: "var(--ps-card)",
-                  color: "var(--ps-text-secondary)",
-                }}
-              >
-                <div>
-                  <div className="font-medium" style={{ color: "var(--ps-text)" }}>
-                    {t("settingsPage.shadowing.speakTranslationTitle")}
-                  </div>
-                  <div className="text-[10.5px]" style={{ color: "var(--ps-text-muted)" }}>
-                    {t("settingsPage.shadowing.speakTranslationDesc")}
-                  </div>
-                </div>
-                <input
-                  type="checkbox"
-                  checked={voiceSettings.shadowingSpeakTranslation}
-                  onChange={(e) =>
-                    updateVoiceSettings({
-                      ...voiceSettings,
-                      shadowingSpeakTranslation: e.target.checked,
-                    })
-                  }
-                  className="h-4 w-4 shrink-0 focus-visible:outline-none"
-                  style={{ accentColor: "var(--ps-accent)" }}
-                />
-              </label>
-
-              <label
-                className="flex cursor-pointer items-center justify-between gap-2 rounded-lg border px-3 py-2 text-[11px]"
-                style={{
-                  borderColor: "var(--ps-hairline)",
-                  backgroundColor: "var(--ps-card)",
-                  color: "var(--ps-text-secondary)",
-                }}
-              >
-                <div>
-                  <div className="font-medium" style={{ color: "var(--ps-text)" }}>
-                    {t("settingsPage.shadowing.loopSingleCardTitle")}
-                  </div>
-                  <div className="text-[10.5px]" style={{ color: "var(--ps-text-muted)" }}>
-                    {t("settingsPage.shadowing.loopSingleCardDesc")}
-                  </div>
-                </div>
-                <input
-                  type="checkbox"
-                  checked={voiceSettings.shadowingLoopSingleCard}
-                  onChange={(e) =>
-                    updateVoiceSettings({
-                      ...voiceSettings,
-                      shadowingLoopSingleCard: e.target.checked,
-                    })
-                  }
-                  className="h-4 w-4 shrink-0 focus-visible:outline-none"
-                  style={{ accentColor: "var(--ps-accent)" }}
-                />
-              </label>
-            </div>
-
-            <div
-              className="rounded-lg border px-3 py-2 text-[11px]"
-              style={{
-                borderColor: "var(--ps-accent)",
-                backgroundColor: "var(--ps-accent-soft)",
-                color: "var(--ps-text-secondary)",
-              }}
-            >
-              {t("settingsPage.shadowing.neverAutoAdvanceNote")}
-            </div>
-          </div>
-        )}
-
-        {/* Custom Voice Cloning & Seiyuu Library Panel */}
-        {voiceSettings.engine === "custom" && (
-          <div className="space-y-4 rounded-xl border border-zinc-800 bg-zinc-950/50 p-4 text-xs">
-            {/* One-Click Cloning Backend Presets */}
-            <div className="space-y-2">
-              <div className="text-[11px] font-medium text-zinc-300">
-                {t("settingsPage.voice.presetsLabel")}
-              </div>
-              <div className="flex flex-wrap gap-1.5">
-                {CUSTOM_TTS_PRESETS.map((preset) => {
-                  const active =
-                    voiceSettings.customProtocol === preset.protocol &&
-                    voiceSettings.customBaseUrl.startsWith(preset.baseUrl.slice(0, 18));
-                  return (
-                    <button
-                      key={preset.id}
-                      type="button"
-                      onClick={() =>
-                        updateVoiceSettings({
-                          ...voiceSettings,
-                          customProtocol: preset.protocol,
-                          customBaseUrl: preset.baseUrl,
-                          customModel: preset.model,
-                          customVoice: preset.voice || voiceSettings.customVoice,
-                        })
-                      }
-                      className="rounded-md border px-2.5 py-1 text-[11px] transition"
-                      style={{
-                        borderColor: active ? "var(--ps-accent)" : "var(--ps-hairline-strong)",
-                        backgroundColor: active ? "var(--ps-accent-soft)" : "var(--ps-card)",
-                        color: active ? "var(--ps-accent)" : "var(--ps-text-secondary)",
-                      }}
-                    >
-                      {preset.label}
-                    </button>
-                  );
-                })}
-              </div>
-              <p className="text-[11px] text-zinc-400">
-                {CUSTOM_TTS_PRESETS.find((p) => p.protocol === voiceSettings.customProtocol)?.hint}
-              </p>
-            </div>
-
-            {/* Connection Parameters */}
-            <div className="grid grid-cols-1 gap-2.5 md:grid-cols-4">
-              <div>
-                <label className="mb-1 block text-[11px] text-zinc-400">
-                  {t("settingsPage.voice.protocolLabel")}
-                </label>
-                <select
-                  value={voiceSettings.customProtocol}
-                  onChange={(e) =>
-                    updateVoiceSettings({
-                      ...voiceSettings,
-                      customProtocol: e.target.value as CustomTtsProtocol,
-                    })
-                  }
-                  className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 text-zinc-100 focus-visible:outline-none"
-                >
-                  <option value="gpt_sovits">{t("settingsPage.voice.protocolGptSovits")}</option>
-                  <option value="fish_audio">{t("settingsPage.voice.protocolFishAudio")}</option>
-                  <option value="openai">{t("settingsPage.voice.protocolOpenai")}</option>
-                </select>
-              </div>
-              <div>
-                <label className="mb-1 block text-[11px] text-zinc-400">
-                  {t("settingsPage.voice.baseUrlLabel")}
-                </label>
-                <input
-                  value={voiceSettings.customBaseUrl}
-                  onChange={(e) =>
-                    updateVoiceSettings({ ...voiceSettings, customBaseUrl: e.target.value })
-                  }
-                  placeholder="http://127.0.0.1:9880"
-                  className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 font-mono text-zinc-100 focus-visible:outline-none"
-                />
-              </div>
-              <div>
-                <label className="mb-1 block text-[11px] text-zinc-400">
-                  {voiceSettings.customProtocol === "gpt_sovits"
-                    ? t("settingsPage.voice.apiKeyLocalOptional")
-                    : t("settingsPage.models.apiKeyLabel")}
-                </label>
-                <input
-                  type="password"
-                  value={voiceSettings.customApiKey}
-                  onChange={(e) =>
-                    updateVoiceSettings({ ...voiceSettings, customApiKey: e.target.value })
-                  }
-                  placeholder={
-                    voiceSettings.customProtocol === "gpt_sovits"
-                      ? t("settingsPage.voice.apiKeyLocalPlaceholder")
-                      : "sk-..."
-                  }
-                  className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 font-mono text-zinc-100 focus-visible:outline-none"
-                />
-              </div>
-              <div>
-                <label className="mb-1 block text-[11px] text-zinc-400">
-                  {voiceSettings.customProtocol === "fish_audio"
-                    ? t("settingsPage.voice.modelFishLabel")
-                    : t("settingsPage.voice.modelLabel")}
-                </label>
-                <input
-                  value={voiceSettings.customModel}
-                  onChange={(e) =>
-                    updateVoiceSettings({ ...voiceSettings, customModel: e.target.value })
-                  }
-                  placeholder="s1 / tts-1"
-                  className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 font-mono text-zinc-100 focus-visible:outline-none"
-                />
-              </div>
-            </div>
-
-            {/* Imported Custom Voice Library */}
-            <div className="space-y-3 border-t border-zinc-800 pt-3">
-              <div className="flex items-center justify-between">
-                <div>
-                  <div className="text-xs font-medium text-zinc-200">
-                    {t("settingsPage.voice.libraryTitle")}
-                  </div>
-                  <div className="text-[11px] text-zinc-400">
-                    {t("settingsPage.voice.libraryDesc")}
-                  </div>
-                </div>
-              </div>
-
-              {voiceSettings.voiceProfiles.length > 0 && (
-                <div className="flex flex-wrap gap-2">
-                  {voiceSettings.voiceProfiles.map((vp) => {
-                    const active = voiceSettings.activeVoiceProfileId === vp.id;
-                    return (
-                      <div
-                        key={vp.id}
-                        className="flex items-center gap-2 rounded-lg border px-2.5 py-1.5 text-xs"
-                        style={{
-                          borderColor: active ? "var(--ps-accent)" : "var(--ps-hairline-strong)",
-                          backgroundColor: active ? "var(--ps-accent-soft)" : "var(--ps-card)",
-                        }}
-                      >
-                        <button
-                          type="button"
-                          onClick={() =>
-                            updateVoiceSettings({
-                              ...voiceSettings,
-                              activeVoiceProfileId: vp.id,
-                              customProtocol: vp.protocol,
-                            })
-                          }
-                          className="flex items-center gap-1.5 text-left"
-                          style={{ color: active ? "var(--ps-accent)" : "var(--ps-text)" }}
-                        >
-                          <span className="font-medium">{vp.name}</span>
-                          <span className="font-mono text-[10px] opacity-70">
-                            {vp.refAudioName
-                              ? `${vp.refAudioName} (${vp.refLang ?? "ja"})`
-                              : vp.remoteVoiceId}
-                          </span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => void handleDeleteVoiceProfile(vp)}
-                          className="text-zinc-500 hover:text-[var(--ps-negative)]"
-                          title={t("settingsPage.voice.deleteVoiceTitle")}
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </button>
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-
-              {/* Add / Import New Voice Form */}
-              <div className="grid grid-cols-1 gap-2 rounded-lg border border-dashed border-zinc-800 p-3 md:grid-cols-12">
-                <input
-                  value={newVoiceName}
-                  onChange={(e) => setNewVoiceName(e.target.value)}
-                  placeholder={t("settingsPage.voice.voiceNamePlaceholder")}
-                  className="rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 text-xs text-zinc-100 focus-visible:outline-none md:col-span-3"
-                />
-                {voiceSettings.customProtocol === "gpt_sovits" ? (
-                  <>
-                    <input
-                      value={newVoiceRefText}
-                      onChange={(e) => setNewVoiceRefText(e.target.value)}
-                      placeholder={t("settingsPage.voice.refTextPlaceholder")}
-                      className="rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 text-xs text-zinc-100 focus-visible:outline-none md:col-span-4"
-                    />
-                    <select
-                      value={newVoiceRefLang}
-                      onChange={(e) => setNewVoiceRefLang(e.target.value as "ja" | "zh" | "en")}
-                      className="rounded-lg border border-zinc-800 bg-zinc-950 px-2 py-1.5 text-xs text-zinc-100 focus-visible:outline-none md:col-span-2"
-                    >
-                      <option value="ja">{t("settingsPage.voice.refLangJa")}</option>
-                      <option value="zh">{t("settingsPage.voice.refLangZh")}</option>
-                      <option value="en">{t("settingsPage.voice.refLangEn")}</option>
-                    </select>
-                    <label className="ps-btn-primary flex cursor-pointer items-center justify-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium md:col-span-3">
-                      <Upload className="h-3.5 w-3.5" />
-                      <span>
-                        {importingVoice
-                          ? t("settingsPage.voice.importingAudio")
-                          : t("settingsPage.voice.importAudio")}
-                      </span>
-                      <input
-                        type="file"
-                        accept=".wav,.mp3,.flac,.ogg,.m4a"
-                        disabled={importingVoice}
-                        onChange={(e) => void handleImportVoiceAudio(e)}
-                        className="hidden"
-                      />
-                    </label>
-                  </>
-                ) : (
-                  <>
-                    <input
-                      value={newVoiceRemoteId}
-                      onChange={(e) => setNewVoiceRemoteId(e.target.value)}
-                      placeholder={
-                        voiceSettings.customProtocol === "fish_audio"
-                          ? t("settingsPage.voice.fishPlaceholder")
-                          : t("settingsPage.voice.openaiVoicePlaceholder")
-                      }
-                      className="rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 font-mono text-xs text-zinc-100 focus-visible:outline-none md:col-span-6"
-                    />
-                    <button
-                      type="button"
-                      disabled={!newVoiceName.trim() || !newVoiceRemoteId.trim()}
-                      onClick={handleAddCloudVoiceProfile}
-                      className="ps-btn-primary flex items-center justify-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium disabled:opacity-40 md:col-span-3"
-                    >
-                      <Plus className="h-3.5 w-3.5" />
-                      <span>{t("settingsPage.voice.addToLibrary")}</span>
-                    </button>
-                  </>
-                )}
-              </div>
-            </div>
-          </div>
-        )}
-
-        {/* WASAPI Game Audio Auto-Ducking */}
-        <div
-          className="space-y-3 rounded-xl border p-3.5 text-xs"
-          style={{
-            borderColor: "var(--ps-hairline)",
-            backgroundColor: "var(--ps-raised)",
-          }}
-        >
-          <div className="flex flex-wrap items-start justify-between gap-2">
-            <div className="space-y-0.5">
-              <div className="flex items-center gap-2">
-                <span className="font-medium text-[var(--ps-text)]">
-                  {t("settingsPage.audioDucking.title")}
-                </span>
-                <span
-                  className="rounded px-1.5 py-0.5 font-mono text-[10px]"
-                  style={{
-                    backgroundColor: audioDucking.enabled
-                      ? "var(--ps-accent-soft)"
-                      : "var(--ps-card)",
-                    color: audioDucking.enabled
-                      ? "var(--ps-accent)"
-                      : "var(--ps-text-muted)",
-                  }}
-                >
-                  {audioDucking.enabled
-                    ? t("settingsPage.audioDucking.badgeOn")
-                    : t("settingsPage.audioDucking.badgeOff")}
-                </span>
-              </div>
-              <p className="text-[11px] text-[var(--ps-text-secondary)]">
-                {t("settingsPage.audioDucking.desc")}
-              </p>
-            </div>
-
-            <label className="flex cursor-pointer items-center gap-2 text-[11px] text-[var(--ps-text)]">
-              <span>{t("settingsPage.audioDucking.enableLabel")}</span>
-              <input
-                type="checkbox"
-                checked={audioDucking.enabled}
-                onChange={(e) =>
-                  updateAudioDucking({ ...audioDucking, enabled: e.target.checked })
-                }
-                className="h-4 w-4"
-              />
-            </label>
-          </div>
-
-          {audioDucking.enabled && (
-            <div className="grid grid-cols-1 gap-3 pt-1 md:grid-cols-3">
-              <div>
-                <div className="mb-1 flex justify-between text-[11px] text-[var(--ps-text-secondary)]">
-                  <span>{t("settingsPage.audioDucking.thresholdLabel")}</span>
-                  <span className="font-mono text-[var(--ps-accent)]">
-                    {Math.round(audioDucking.threshold * 100)}%
-                  </span>
-                </div>
-                <input
-                  type="range"
-                  min={2}
-                  max={80}
-                  step={1}
-                  value={Math.round(audioDucking.threshold * 100)}
-                  onChange={(e) =>
-                    updateAudioDucking({
-                      ...audioDucking,
-                      threshold: Number(e.target.value) / 100,
+                    updateFeedbackSettings({
+                      ...feedbackSettings,
+                      minCardsForReport: Number(e.target.value),
                     })
                   }
                   className="w-full"
                 />
               </div>
-
-              <div>
-                <div className="mb-1 flex justify-between text-[11px] text-[var(--ps-text-secondary)]">
-                  <span>{t("settingsPage.audioDucking.duckedVolumeLabel")}</span>
-                  <span className="font-mono text-[var(--ps-accent)]">
-                    {Math.round(audioDucking.duckedVolume * 100)}%
-                  </span>
-                </div>
-                <input
-                  type="range"
-                  min={0}
-                  max={80}
-                  step={5}
-                  value={Math.round(audioDucking.duckedVolume * 100)}
-                  onChange={(e) =>
-                    updateAudioDucking({
-                      ...audioDucking,
-                      duckedVolume: Number(e.target.value) / 100,
-                    })
-                  }
-                  className="w-full"
-                />
-              </div>
-
-              <div>
-                <div className="mb-1 flex justify-between text-[11px] text-[var(--ps-text-secondary)]">
-                  <span>{t("settingsPage.audioDucking.restoreDelayLabel")}</span>
-                  <span className="font-mono text-[var(--ps-accent)]">
-                    {(audioDucking.restoreDelayMs / 1000).toFixed(1)}s
-                  </span>
-                </div>
-                <input
-                  type="range"
-                  min={500}
-                  max={5000}
-                  step={100}
-                  value={audioDucking.restoreDelayMs}
-                  onChange={(e) =>
-                    updateAudioDucking({
-                      ...audioDucking,
-                      restoreDelayMs: Number(e.target.value),
-                    })
-                  }
-                  className="w-full"
-                />
-              </div>
-            </div>
-          )}
-
-          <p className="text-[10.5px] text-[var(--ps-text-muted)]">
-            {t("settingsPage.audioDucking.zeroInjectionNote")}
-          </p>
-        </div>
-
-        {/* Game-Exit Study Session Report (Independent Opt-In) */}
-        <div className="space-y-3 rounded-lg border border-[var(--ps-hairline)] bg-[var(--ps-raised)] p-3.5">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="space-y-0.5">
-              <div className="flex items-center gap-2">
-                <span className="text-xs font-medium text-[var(--ps-text)]">
-                  {t("settingsPage.sessionReport.title")}
-                </span>
-                <span
-                  className="rounded px-1.5 py-0.5 font-mono text-[10px]"
-                  style={{
-                    backgroundColor: feedbackSettings.sessionReportEnabled
-                      ? "var(--ps-accent-soft)"
-                      : "var(--ps-card)",
-                    color: feedbackSettings.sessionReportEnabled
-                      ? "var(--ps-accent)"
-                      : "var(--ps-text-muted)",
-                  }}
-                >
-                  {feedbackSettings.sessionReportEnabled
-                    ? t("settingsPage.sessionReport.badgeOn")
-                    : t("settingsPage.sessionReport.badgeOff")}
-                </span>
-              </div>
-              <p className="text-[11px] text-[var(--ps-text-secondary)]">
-                {t("settingsPage.sessionReport.desc")}
-              </p>
-            </div>
-
-            <label className="flex cursor-pointer items-center gap-2 text-[11px] text-[var(--ps-text)]">
-              <span>{t("settingsPage.sessionReport.enableLabel")}</span>
-              <input
-                type="checkbox"
-                checked={feedbackSettings.sessionReportEnabled}
-                onChange={(e) =>
-                  updateFeedbackSettings({
-                    ...feedbackSettings,
-                    sessionReportEnabled: e.target.checked,
-                  })
-                }
-                className="h-4 w-4"
-              />
-            </label>
-          </div>
-
-          {feedbackSettings.sessionReportEnabled && (
-            <div className="max-w-xs pt-1">
-              <div className="mb-1 flex justify-between text-[11px] text-[var(--ps-text-secondary)]">
-                <span>{t("settingsPage.sessionReport.minCardsLabel")}</span>
-                <span className="font-mono tabular-nums text-[var(--ps-accent)]">
-                  {t("settingsPage.sessionReport.minCardsUnit", {
-                    count: Math.min(20, Math.max(1, feedbackSettings.minCardsForReport)),
-                  })}
-                </span>
-              </div>
-              <input
-                type="range"
-                min={1}
-                max={20}
-                step={1}
-                value={Math.min(20, Math.max(1, feedbackSettings.minCardsForReport))}
-                onChange={(e) =>
-                  updateFeedbackSettings({
-                    ...feedbackSettings,
-                    minCardsForReport: Number(e.target.value),
-                  })
-                }
-                className="w-full"
-              />
-            </div>
-          )}
-
-          <p className="text-[10.5px] text-[var(--ps-text-muted)]">
-            {t("settingsPage.sessionReport.readOnlyNote")}
-          </p>
-        </div>
-      </section>
-
-      {/* FSRS Parameters & Full Offline Backup / Restore */}
-      <section className="space-y-4 rounded-xl border border-zinc-800/80 bg-zinc-900/40 p-5">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <h2 className="text-sm font-semibold text-zinc-100">
-              {t("settingsPage.fsrsBackup.title")}
-            </h2>
-            <p className="mt-0.5 text-[11px] text-zinc-400">
-              {t("settingsPage.fsrsBackup.desc")}
-            </p>
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              disabled={backupBusy}
-              onClick={async () => {
-                setBackupBusy(true);
-                setBackupNotice(null);
-                try {
-                  const b64 = await exportFullBackupBase64();
-                  const stamp = new Date().toISOString().slice(0, 10);
-                  triggerBase64Download(`PlayScholar_Backup_${stamp}.playscholar.zip`, b64);
-                  setBackupNotice(t("settingsPage.fsrsBackup.exportSuccess"));
-                } catch (err) {
-                  setBackupNotice(String(err));
-                } finally {
-                  setBackupBusy(false);
-                }
-              }}
-              className="ps-btn-primary rounded-lg px-3 py-1.5 text-xs font-medium disabled:opacity-50"
-            >
-              {t("settingsPage.fsrsBackup.exportBtn")}
-            </button>
-            <label className="ps-btn-secondary cursor-pointer rounded-lg px-3 py-1.5 text-xs font-medium">
-              {t("settingsPage.fsrsBackup.restoreBtn")}
-              <input
-                type="file"
-                accept=".zip"
-                disabled={backupBusy}
-                className="hidden"
-                onChange={async (e) => {
-                  const file = e.target.files?.[0];
-                  e.target.value = "";
-                  if (!file) return;
-                  setBackupBusy(true);
-                  setBackupNotice(null);
-                  try {
-                    const reader = new FileReader();
-                    const b64 = await new Promise<string>((resolve, reject) => {
-                      reader.onload = () => resolve(String(reader.result ?? ""));
-                      reader.onerror = () => reject(new Error("Read failed"));
-                      reader.readAsDataURL(file);
-                    });
-                    const count = await importFullBackupBase64(b64);
-                    setBackupNotice(t("settingsPage.fsrsBackup.restoreSuccess", { count }));
-                  } catch (err) {
-                    setBackupNotice(String(err));
-                  } finally {
-                    setBackupBusy(false);
-                  }
-                }}
-              />
-            </label>
-          </div>
-        </div>
-
-        {backupNotice && (
-          <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-300">
-            {backupNotice}
-          </div>
-        )}
-
-        <div className="grid grid-cols-1 gap-4 text-xs sm:grid-cols-2">
-          <div>
-            <div className="mb-1 flex justify-between text-[11px] text-zinc-400">
-              <span>{t("settingsPage.fsrsBackup.standardRetention")}</span>
-              <span className="tnum font-mono">{Math.round(fsrsPrefs.targetRetention * 100)}%</span>
-            </div>
-            <input
-              type="range"
-              min={80}
-              max={97}
-              step={1}
-              value={Math.round(fsrsPrefs.targetRetention * 100)}
-              onChange={(e) => {
-                const next = { ...fsrsPrefs, targetRetention: Number(e.target.value) / 100 };
-                setFsrsPrefs(next);
-                saveFsrsPrefs(next);
-              }}
-              className="w-full"
-            />
-          </div>
-          <div>
-            <div className="mb-1 flex justify-between text-[11px] text-zinc-400">
-              <span>{t("settingsPage.fsrsBackup.crunchRetention")}</span>
-              <span className="tnum font-mono">{Math.round(fsrsPrefs.crunchRetention * 100)}%</span>
-            </div>
-            <input
-              type="range"
-              min={85}
-              max={98}
-              step={1}
-              value={Math.round(fsrsPrefs.crunchRetention * 100)}
-              onChange={(e) => {
-                const next = { ...fsrsPrefs, crunchRetention: Number(e.target.value) / 100 };
-                setFsrsPrefs(next);
-                saveFsrsPrefs(next);
-              }}
-              className="w-full"
-            />
-          </div>
-        </div>
-
-        {/* Offline FSRS Personalized Weight Optimizer */}
-        <div
-          className="space-y-3 rounded-lg border p-4"
-          style={{
-            borderColor: "var(--ps-hairline)",
-            backgroundColor: "var(--ps-raised)",
-          }}
-        >
-          <div className="flex flex-wrap items-start justify-between gap-3">
-            <div className="space-y-1">
-              <div className="flex flex-wrap items-center gap-2">
-                <h3
-                  className="text-xs font-semibold"
-                  style={{ color: "var(--ps-text-primary)" }}
-                >
-                  {t("settingsPage.fsrsOptimizer.title")}
-                </h3>
-                <span
-                  className="rounded-full border px-2 py-0.5 text-[10px] font-medium tabular-nums"
-                  style={{
-                    borderColor: fsrsPrefs.customWeights
-                      ? "var(--ps-accent)"
-                      : "var(--ps-hairline-strong)",
-                    backgroundColor: fsrsPrefs.customWeights
-                      ? "var(--ps-accent-soft)"
-                      : "var(--ps-card)",
-                    color: fsrsPrefs.customWeights
-                      ? "var(--ps-accent)"
-                      : "var(--ps-text-secondary)",
-                  }}
-                >
-                  {fsrsPrefs.customWeights && fsrsPrefs.weightsMeta
-                    ? t("settingsPage.fsrsOptimizer.statusCustom", {
-                        count: fsrsPrefs.weightsMeta.sampleCount,
-                        before: fsrsPrefs.weightsMeta.baselineLogLoss.toFixed(4),
-                        after: fsrsPrefs.weightsMeta.optimizedLogLoss.toFixed(4),
-                      })
-                    : t("settingsPage.fsrsOptimizer.statusDefault")}
-                </span>
-              </div>
-              <p className="text-[11px]" style={{ color: "var(--ps-text-muted)" }}>
-                {t("settingsPage.fsrsOptimizer.desc")}
-              </p>
-            </div>
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                disabled={fsrsOptBusy}
-                onClick={async () => {
-                  setFsrsOptBusy(true);
-                  setFsrsOptNotice(null);
-                  try {
-                    const logs = await listReviewLogsForOptimizer();
-                    await new Promise<void>((resolve) => window.setTimeout(resolve, 0));
-                    const res = optimizeFsrsWeights(logs);
-                    setFsrsOptResult(res);
-                  } catch (err) {
-                    setFsrsOptResult(null);
-                    setFsrsOptNotice({
-                      ok: false,
-                      text: t("settingsPage.fsrsOptimizer.errorPrefix", {
-                        error: err instanceof Error ? err.message : String(err),
-                      }),
-                    });
-                  } finally {
-                    setFsrsOptBusy(false);
-                  }
-                }}
-                className="ps-btn-primary rounded-lg px-3 py-1.5 text-xs font-medium disabled:opacity-50"
-              >
-                {fsrsOptBusy
-                  ? t("settingsPage.fsrsOptimizer.runningBtn")
-                  : t("settingsPage.fsrsOptimizer.runBtn")}
-              </button>
-              {fsrsPrefs.customWeights && (
-                <button
-                  type="button"
-                  disabled={fsrsOptBusy}
-                  onClick={() => {
-                    const next: FsrsUserPreferences = {
-                      ...fsrsPrefs,
-                      customWeights: null,
-                      weightsMeta: null,
-                    };
-                    setFsrsPrefs(next);
-                    saveFsrsPrefs(next);
-                    setFsrsOptResult(null);
-                    setFsrsOptNotice({
-                      ok: true,
-                      text: t("settingsPage.fsrsOptimizer.resetNotice"),
-                    });
-                  }}
-                  className="ps-btn-secondary inline-flex items-center gap-1 rounded-lg px-3 py-1.5 text-xs font-medium disabled:opacity-50"
-                >
-                  <RotateCcw className="h-3.5 w-3.5" />
-                  {t("settingsPage.fsrsOptimizer.resetBtn")}
-                </button>
-              )}
-            </div>
-          </div>
-
-          {fsrsOptNotice && (
-            <div
-              className="rounded-lg border px-3 py-2 text-xs"
-              style={{
-                borderColor: fsrsOptNotice.ok ? "var(--ps-accent)" : "var(--ps-hairline-strong)",
-                backgroundColor: fsrsOptNotice.ok ? "var(--ps-accent-soft)" : "var(--ps-card)",
-                color: fsrsOptNotice.ok ? "var(--ps-accent)" : "var(--ps-text-secondary)",
-              }}
-            >
-              {fsrsOptNotice.text}
-            </div>
-          )}
-
-          {fsrsOptResult && fsrsOptResult.insufficientData && (
-            <div
-              className="rounded-lg border px-3 py-2 text-xs tabular-nums"
-              style={{
-                borderColor: "var(--ps-hairline-strong)",
-                backgroundColor: "var(--ps-card)",
-                color: "var(--ps-text-secondary)",
-              }}
-            >
-              {t("settingsPage.fsrsOptimizer.insufficientData", {
-                count: fsrsOptResult.sampleCount,
-                min: fsrsOptResult.minRequiredSamples,
-              })}
-            </div>
-          )}
-
-          {fsrsOptResult && !fsrsOptResult.insufficientData && !fsrsOptResult.improved && (
-            <div
-              className="rounded-lg border px-3 py-2 text-xs tabular-nums"
-              style={{
-                borderColor: "var(--ps-hairline-strong)",
-                backgroundColor: "var(--ps-card)",
-                color: "var(--ps-text-secondary)",
-              }}
-            >
-              {t("settingsPage.fsrsOptimizer.alreadyOptimal", {
-                count: fsrsOptResult.sampleCount,
-                loss: fsrsOptResult.baselineLogLoss.toFixed(4),
-              })}
-            </div>
-          )}
-
-          {fsrsOptResult && !fsrsOptResult.insufficientData && fsrsOptResult.improved && (
-            <div
-              className="space-y-3 rounded-lg border p-3"
-              style={{
-                borderColor: "var(--ps-accent)",
-                backgroundColor: "var(--ps-card)",
-              }}
-            >
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <span
-                  className="text-xs font-medium tabular-nums"
-                  style={{ color: "var(--ps-text-primary)" }}
-                >
-                  {t("settingsPage.fsrsOptimizer.previewTitle", {
-                    count: fsrsOptResult.sampleCount,
-                    ms: fsrsOptResult.elapsedMs,
-                  })}
-                </span>
-                <button
-                  type="button"
-                  onClick={() => {
-                    const next: FsrsUserPreferences = {
-                      ...fsrsPrefs,
-                      customWeights: fsrsOptResult.weights,
-                      weightsMeta: {
-                        sampleCount: fsrsOptResult.sampleCount,
-                        baselineLogLoss: fsrsOptResult.baselineLogLoss,
-                        optimizedLogLoss: fsrsOptResult.optimizedLogLoss,
-                        optimizedAt: new Date().toISOString(),
-                      },
-                    };
-                    setFsrsPrefs(next);
-                    saveFsrsPrefs(next);
-                    setFsrsOptResult(null);
-                    setFsrsOptNotice({
-                      ok: true,
-                      text: t("settingsPage.fsrsOptimizer.appliedNotice"),
-                    });
-                  }}
-                  className="ps-btn-primary inline-flex items-center gap-1 rounded-lg px-3 py-1.5 text-xs font-medium"
-                >
-                  <Check className="h-3.5 w-3.5" />
-                  {t("settingsPage.fsrsOptimizer.applyBtn")}
-                </button>
-              </div>
-              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                <div
-                  className="rounded-md border px-3 py-2"
-                  style={{
-                    borderColor: "var(--ps-hairline)",
-                    backgroundColor: "var(--ps-raised)",
-                  }}
-                >
-                  <div className="text-[10.5px]" style={{ color: "var(--ps-text-muted)" }}>
-                    {t("settingsPage.fsrsOptimizer.logLossLabel")}
-                  </div>
-                  <div
-                    className="mt-0.5 font-mono text-xs font-semibold tabular-nums"
-                    style={{ color: "var(--ps-text-primary)" }}
-                  >
-                    {fsrsOptResult.baselineLogLoss.toFixed(4)} →{" "}
-                    <span style={{ color: "var(--ps-accent)" }}>
-                      {fsrsOptResult.optimizedLogLoss.toFixed(4)}
-                    </span>
-                  </div>
-                </div>
-                <div
-                  className="rounded-md border px-3 py-2"
-                  style={{
-                    borderColor: "var(--ps-hairline)",
-                    backgroundColor: "var(--ps-raised)",
-                  }}
-                >
-                  <div className="text-[10.5px]" style={{ color: "var(--ps-text-muted)" }}>
-                    {t("settingsPage.fsrsOptimizer.rmseLabel")}
-                  </div>
-                  <div
-                    className="mt-0.5 font-mono text-xs font-semibold tabular-nums"
-                    style={{ color: "var(--ps-text-primary)" }}
-                  >
-                    {fsrsOptResult.baselineRmse.toFixed(4)} →{" "}
-                    <span style={{ color: "var(--ps-accent)" }}>
-                      {fsrsOptResult.optimizedRmse.toFixed(4)}
-                    </span>
-                  </div>
-                </div>
-              </div>
-            </div>
-          )}
-        </div>
-      </section>
-
-      {/* Cloud Sync & Ecosystem Bridge (WebDAV / AnkiConnect) */}
-      <section
-        id="cloud-sync-settings"
-        className="space-y-4 rounded-xl border p-5"
-        style={{
-          borderColor:
-            scrollToSection === "cloud-sync-settings"
-              ? "var(--ps-accent)"
-              : "var(--ps-hairline)",
-          backgroundColor: "var(--ps-card)",
-        }}
-      >
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <h3
-              className="flex items-center gap-2 text-sm font-semibold"
-              style={{ color: "var(--ps-text)" }}
-            >
-              <Cloud className="h-4 w-4" style={{ color: "var(--ps-accent)" }} />
-              {t("settingsPage.sync.title")}
-            </h3>
-            <p className="mt-0.5 text-xs" style={{ color: "var(--ps-text-muted)" }}>
-              {t("settingsPage.sync.desc")}
-            </p>
-          </div>
-          <div className="flex items-center gap-2">
-            {syncSavedNotice && (
-              <span className="text-xs font-medium" style={{ color: "var(--ps-positive)" }}>
-                {t("settingsPage.sync.savedNotice")}
-              </span>
-            )}
-            <button
-              type="button"
-              onClick={async () => {
-                const saved = await saveSyncSettings(syncSettings);
-                setSyncSettings(saved);
-                setSyncSavedNotice(true);
-                window.setTimeout(() => setSyncSavedNotice(false), 2200);
-              }}
-              className="ps-btn-primary inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium focus-visible:outline-none"
-            >
-              <Save className="h-3.5 w-3.5" />
-              {t("settingsPage.sync.saveBtn")}
-            </button>
-          </div>
-        </div>
-
-        <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-          {/* WebDAV Cloud Sync sub-card */}
-          <div
-            className="space-y-3 rounded-lg border p-4"
-            style={{
-              borderColor: "var(--ps-hairline)",
-              backgroundColor: "var(--ps-raised)",
-            }}
-          >
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <span className="text-xs font-semibold" style={{ color: "var(--ps-text)" }}>
-                  {t("settingsPage.sync.webdavTitle")}
-                </span>
-                <span
-                  className="rounded px-1.5 py-0.5 text-[10px] font-medium"
-                  style={
-                    syncSettings.webdav.enabled
-                      ? {
-                          backgroundColor: "var(--ps-accent-soft)",
-                          color: "var(--ps-accent)",
-                        }
-                      : {
-                          backgroundColor: "var(--ps-card)",
-                          color: "var(--ps-text-muted)",
-                        }
-                  }
-                >
-                  {syncSettings.webdav.enabled
-                    ? t("settingsPage.sync.webdavBadgeOn")
-                    : t("settingsPage.sync.webdavBadgeOff")}
-                </span>
-              </div>
-              <label className="inline-flex cursor-pointer items-center gap-1.5 text-[11px]" style={{ color: "var(--ps-text-secondary)" }}>
-                <input
-                  type="checkbox"
-                  checked={syncSettings.webdav.enabled}
-                  onChange={(e) =>
-                    setSyncSettings((prev) => ({
-                      ...prev,
-                      webdav: { ...prev.webdav, enabled: e.target.checked },
-                    }))
-                  }
-                  style={{ accentColor: "var(--ps-accent)" }}
-                />
-                {t("settingsPage.sync.webdavEnableLabel")}
-              </label>
-            </div>
-
-            <div className="space-y-2 text-xs">
-              <div>
-                <label className="mb-1 block text-[11px]" style={{ color: "var(--ps-text-secondary)" }}>
-                  {t("settingsPage.sync.webdavEndpointLabel")}
-                </label>
-                <input
-                  type="text"
-                  value={syncSettings.webdav.endpointUrl}
-                  placeholder={t("settingsPage.sync.webdavEndpointPlaceholder")}
-                  onChange={(e) =>
-                    setSyncSettings((prev) => ({
-                      ...prev,
-                      webdav: { ...prev.webdav, endpointUrl: e.target.value },
-                    }))
-                  }
-                  className="h-8 w-full rounded-md border px-2.5 font-mono text-xs focus-visible:outline-none"
-                  style={{
-                    borderColor: "var(--ps-hairline-strong)",
-                    backgroundColor: "var(--ps-card)",
-                    color: "var(--ps-text)",
-                  }}
-                />
-              </div>
-
-              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                <div>
-                  <label className="mb-1 block text-[11px]" style={{ color: "var(--ps-text-secondary)" }}>
-                    {t("settingsPage.sync.webdavUsernameLabel")}
-                  </label>
-                  <input
-                    type="text"
-                    value={syncSettings.webdav.username}
-                    onChange={(e) =>
-                      setSyncSettings((prev) => ({
-                        ...prev,
-                        webdav: { ...prev.webdav, username: e.target.value },
-                      }))
-                    }
-                    className="h-8 w-full rounded-md border px-2.5 text-xs focus-visible:outline-none"
-                    style={{
-                      borderColor: "var(--ps-hairline-strong)",
-                      backgroundColor: "var(--ps-card)",
-                      color: "var(--ps-text)",
-                    }}
-                  />
-                </div>
-                <div>
-                  <label className="mb-1 block text-[11px]" style={{ color: "var(--ps-text-secondary)" }}>
-                    {t("settingsPage.sync.webdavPasswordLabel")}
-                  </label>
-                  <input
-                    type="password"
-                    value={syncSettings.webdav.password}
-                    onChange={(e) =>
-                      setSyncSettings((prev) => ({
-                        ...prev,
-                        webdav: { ...prev.webdav, password: e.target.value },
-                      }))
-                    }
-                    className="h-8 w-full rounded-md border px-2.5 font-mono text-xs focus-visible:outline-none"
-                    style={{
-                      borderColor: "var(--ps-hairline-strong)",
-                      backgroundColor: "var(--ps-card)",
-                      color: "var(--ps-text)",
-                    }}
-                  />
-                </div>
-              </div>
-
-              <div>
-                <label className="mb-1 block text-[11px]" style={{ color: "var(--ps-text-secondary)" }}>
-                  {t("settingsPage.sync.webdavFilenameLabel")}
-                </label>
-                <input
-                  type="text"
-                  value={syncSettings.webdav.remoteFilename}
-                  onChange={(e) =>
-                    setSyncSettings((prev) => ({
-                      ...prev,
-                      webdav: { ...prev.webdav, remoteFilename: e.target.value },
-                    }))
-                  }
-                  className="h-8 w-full rounded-md border px-2.5 font-mono text-xs focus-visible:outline-none"
-                  style={{
-                    borderColor: "var(--ps-hairline-strong)",
-                    backgroundColor: "var(--ps-card)",
-                    color: "var(--ps-text)",
-                  }}
-                />
-              </div>
-
-              <div className="flex flex-wrap items-center gap-4 pt-1 text-[11px]" style={{ color: "var(--ps-text-secondary)" }}>
-                <label className="inline-flex cursor-pointer items-center gap-1.5">
-                  <input
-                    type="checkbox"
-                    checked={syncSettings.webdav.autoPullOnStart}
-                    onChange={(e) =>
-                      setSyncSettings((prev) => ({
-                        ...prev,
-                        webdav: { ...prev.webdav, autoPullOnStart: e.target.checked },
-                      }))
-                    }
-                    style={{ accentColor: "var(--ps-accent)" }}
-                  />
-                  {t("settingsPage.sync.webdavAutoPullLabel")}
-                </label>
-                <label className="inline-flex cursor-pointer items-center gap-1.5">
-                  <input
-                    type="checkbox"
-                    checked={syncSettings.webdav.autoPushOnExit}
-                    onChange={(e) =>
-                      setSyncSettings((prev) => ({
-                        ...prev,
-                        webdav: { ...prev.webdav, autoPushOnExit: e.target.checked },
-                      }))
-                    }
-                    style={{ accentColor: "var(--ps-accent)" }}
-                  />
-                  {t("settingsPage.sync.webdavAutoPushLabel")}
-                </label>
-              </div>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2 pt-1">
-              <button
-                type="button"
-                disabled={webdavBusy !== null}
-                onClick={async () => {
-                  setWebdavBusy("test");
-                  setWebdavStatus(null);
-                  try {
-                    const res = await testWebDavConnection(syncSettings.webdav);
-                    setWebdavStatus({ ok: res.ok, text: res.message });
-                  } catch (err) {
-                    setWebdavStatus({ ok: false, text: String(err) });
-                  } finally {
-                    setWebdavBusy(null);
-                  }
-                }}
-                className="ps-btn-secondary inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium focus-visible:outline-none disabled:opacity-50"
-              >
-                <PlugZap className="h-3.5 w-3.5" />
-                {webdavBusy === "test"
-                  ? t("settingsPage.sync.webdavTestingBtn")
-                  : t("settingsPage.sync.webdavTestBtn")}
-              </button>
-              <button
-                type="button"
-                disabled={webdavBusy !== null}
-                onClick={async () => {
-                  setWebdavBusy("push");
-                  setWebdavStatus(null);
-                  try {
-                    await saveSyncSettings(syncSettings);
-                    const res = await webDavPushBackup(syncSettings.webdav);
-                    setSyncSettings((prev) => ({
-                      ...prev,
-                      webdav: { ...prev.webdav, lastSyncedAt: res.syncedAt },
-                    }));
-                    setWebdavStatus({
-                      ok: true,
-                      text: t("settingsPage.sync.webdavPushSuccess", {
-                        kb: Math.max(1, Math.round(res.bytesUploaded / 1024)),
-                        time: new Date(res.syncedAt).toLocaleTimeString(),
-                      }),
-                    });
-                  } catch (err) {
-                    setWebdavStatus({ ok: false, text: String(err) });
-                  } finally {
-                    setWebdavBusy(null);
-                  }
-                }}
-                className="ps-btn-primary inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium focus-visible:outline-none disabled:opacity-50"
-              >
-                <Upload className="h-3.5 w-3.5" />
-                {webdavBusy === "push"
-                  ? t("settingsPage.sync.webdavPushingBtn")
-                  : t("settingsPage.sync.webdavPushBtn")}
-              </button>
-              <button
-                type="button"
-                disabled={webdavBusy !== null}
-                onClick={async () => {
-                  setWebdavBusy("pull");
-                  setWebdavStatus(null);
-                  try {
-                    await saveSyncSettings(syncSettings);
-                    const res = await webDavPullBackup(syncSettings.webdav);
-                    setSyncSettings((prev) => ({
-                      ...prev,
-                      webdav: { ...prev.webdav, lastSyncedAt: res.syncedAt },
-                    }));
-                    setWebdavStatus({
-                      ok: true,
-                      text: t("settingsPage.sync.webdavPullSuccess", {
-                        kb: Math.max(1, Math.round(res.bytesDownloaded / 1024)),
-                      }),
-                    });
-                  } catch (err) {
-                    setWebdavStatus({ ok: false, text: String(err) });
-                  } finally {
-                    setWebdavBusy(null);
-                  }
-                }}
-                className="ps-btn-secondary inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium focus-visible:outline-none disabled:opacity-50"
-              >
-                <Download className="h-3.5 w-3.5" />
-                {webdavBusy === "pull"
-                  ? t("settingsPage.sync.webdavPullingBtn")
-                  : t("settingsPage.sync.webdavPullBtn")}
-              </button>
-            </div>
-
-            {syncSettings.webdav.lastSyncedAt && (
-              <div className="text-[11px] tabular-nums" style={{ color: "var(--ps-text-muted)" }}>
-                {t("settingsPage.sync.webdavLastSynced", {
-                  time: new Date(syncSettings.webdav.lastSyncedAt).toLocaleString(),
-                })}
-              </div>
             )}
 
-            {webdavStatus && (
-              <div
-                className="rounded-md border px-2.5 py-1.5 text-[11px] tabular-nums"
-                style={{
-                  borderColor: webdavStatus.ok ? "var(--ps-positive)" : "var(--ps-negative)",
-                  color: webdavStatus.ok ? "var(--ps-positive)" : "var(--ps-negative)",
-                  backgroundColor: "var(--ps-card)",
-                }}
-              >
-                {webdavStatus.text}
-              </div>
-            )}
-
-            <p className="text-[11px] leading-relaxed" style={{ color: "var(--ps-text-muted)" }}>
-              {t("settingsPage.sync.webdavScrubNote")}
+            <p className="text-[11px] text-[var(--ps-text-muted)]">
+              {t("settingsPage.sessionReport.readOnlyNote")}
             </p>
-          </div>
+          </section>
 
-          {/* AnkiConnect Local Bridge sub-card */}
-          <div
-            className="space-y-3 rounded-lg border p-4"
-            style={{
-              borderColor: "var(--ps-hairline)",
-              backgroundColor: "var(--ps-raised)",
-            }}
-          >
-            <div className="flex items-center justify-between gap-2">
-              <span
-                className="flex items-center gap-1.5 text-xs font-semibold"
-                style={{ color: "var(--ps-text)" }}
-              >
-                <Link2 className="h-3.5 w-3.5" style={{ color: "var(--ps-accent)" }} />
-                {t("settingsPage.sync.ankiTitle")}
-              </span>
-              <button
-                type="button"
-                disabled={ankiBusy !== null}
-                onClick={async () => {
-                  setAnkiBusy("ping");
-                  setAnkiStatus(null);
-                  try {
-                    const res = await ankiConnectPing(
-                      syncSettings.ankiConnect.url,
-                      syncSettings.ankiConnect.apiKey,
-                    );
-                    if (res.ok) {
-                      setAnkiDecks(res.decks);
-                      if (res.decks.length > 0 && !syncSettings.ankiConnect.lastAnkiDeck) {
-                        setSyncSettings((prev) => ({
-                          ...prev,
-                          ankiConnect: { ...prev.ankiConnect, lastAnkiDeck: res.decks[0] },
-                        }));
-                      }
-                      setAnkiStatus({
-                        ok: true,
-                        text: t("settingsPage.sync.ankiConnected", {
-                          version: res.version ?? 6,
-                          count: res.decks.length,
-                        }),
-                      });
-                    } else {
-                      setAnkiStatus({ ok: false, text: res.error ?? "Connection failed" });
-                    }
-                  } catch (err) {
-                    setAnkiStatus({ ok: false, text: String(err) });
-                  } finally {
-                    setAnkiBusy(null);
-                  }
-                }}
-                className="ps-btn-secondary inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-[11px] font-medium focus-visible:outline-none disabled:opacity-50"
-              >
-                <PlugZap className="h-3 w-3" />
-                {ankiBusy === "ping"
-                  ? t("settingsPage.sync.ankiPingingBtn")
-                  : t("settingsPage.sync.ankiPingBtn")}
-              </button>
-            </div>
-
-            <div className="grid grid-cols-1 gap-2 text-xs sm:grid-cols-2">
-              <div>
-                <label className="mb-1 block text-[11px]" style={{ color: "var(--ps-text-secondary)" }}>
-                  {t("settingsPage.sync.ankiUrlLabel")}
-                </label>
-                <input
-                  type="text"
-                  value={syncSettings.ankiConnect.url}
-                  onChange={(e) =>
-                    setSyncSettings((prev) => ({
-                      ...prev,
-                      ankiConnect: { ...prev.ankiConnect, url: e.target.value },
-                    }))
-                  }
-                  className="h-8 w-full rounded-md border px-2.5 font-mono text-xs focus-visible:outline-none"
-                  style={{
-                    borderColor: "var(--ps-hairline-strong)",
-                    backgroundColor: "var(--ps-card)",
-                    color: "var(--ps-text)",
-                  }}
-                />
-              </div>
-              <div>
-                <label className="mb-1 block text-[11px]" style={{ color: "var(--ps-text-secondary)" }}>
-                  {t("settingsPage.sync.ankiKeyLabel")}
-                </label>
-                <input
-                  type="password"
-                  value={syncSettings.ankiConnect.apiKey}
-                  onChange={(e) =>
-                    setSyncSettings((prev) => ({
-                      ...prev,
-                      ankiConnect: { ...prev.ankiConnect, apiKey: e.target.value },
-                    }))
-                  }
-                  className="h-8 w-full rounded-md border px-2.5 font-mono text-xs focus-visible:outline-none"
-                  style={{
-                    borderColor: "var(--ps-hairline-strong)",
-                    backgroundColor: "var(--ps-card)",
-                    color: "var(--ps-text)",
-                  }}
-                />
-              </div>
-            </div>
-
-            {/* Pull from Anki */}
-            <div
-              className="space-y-2 rounded-md border p-2.5 text-xs"
-              style={{
-                borderColor: "var(--ps-hairline)",
-                backgroundColor: "var(--ps-card)",
-              }}
-            >
-              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                <div>
-                  <label className="mb-1 block text-[11px]" style={{ color: "var(--ps-text-secondary)" }}>
-                    {t("settingsPage.sync.ankiDeckLabel")}
-                  </label>
-                  <input
-                    type="text"
-                    list="anki-connect-deck-options"
-                    value={syncSettings.ankiConnect.lastAnkiDeck}
-                    placeholder={t("settingsPage.sync.ankiDeckPlaceholder")}
-                    onChange={(e) =>
-                      setSyncSettings((prev) => ({
-                        ...prev,
-                        ankiConnect: { ...prev.ankiConnect, lastAnkiDeck: e.target.value },
-                      }))
-                    }
-                    className="h-8 w-full rounded-md border px-2.5 text-xs focus-visible:outline-none"
-                    style={{
-                      borderColor: "var(--ps-hairline-strong)",
-                      backgroundColor: "var(--ps-raised)",
-                      color: "var(--ps-text)",
-                    }}
-                  />
-                  <datalist id="anki-connect-deck-options">
-                    {ankiDecks.map((d) => (
-                      <option key={d} value={d} />
-                    ))}
-                  </datalist>
-                </div>
-                <div>
-                  <label className="mb-1 block text-[11px]" style={{ color: "var(--ps-text-secondary)" }}>
-                    {t("settingsPage.sync.ankiTargetDeckLabel")}
-                  </label>
-                  <input
-                    type="text"
-                    value={ankiTargetDeckName}
-                    placeholder={t("settingsPage.sync.ankiTargetDeckPlaceholder")}
-                    onChange={(e) => setAnkiTargetDeckName(e.target.value)}
-                    className="h-8 w-full rounded-md border px-2.5 text-xs focus-visible:outline-none"
-                    style={{
-                      borderColor: "var(--ps-hairline-strong)",
-                      backgroundColor: "var(--ps-raised)",
-                      color: "var(--ps-text)",
-                    }}
-                  />
-                </div>
-              </div>
-              <button
-                type="button"
-                disabled={ankiBusy !== null || !syncSettings.ankiConnect.lastAnkiDeck.trim()}
-                onClick={async () => {
-                  setAnkiBusy("pull");
-                  setAnkiStatus(null);
-                  try {
-                    const res = await ankiConnectPullDeck({
-                      url: syncSettings.ankiConnect.url,
-                      apiKey: syncSettings.ankiConnect.apiKey,
-                      ankiDeckName: syncSettings.ankiConnect.lastAnkiDeck.trim(),
-                      targetDeckName:
-                        ankiTargetDeckName.trim() || syncSettings.ankiConnect.lastAnkiDeck.trim(),
-                    });
-                    setAnkiStatus({
-                      ok: true,
-                      text: t("settingsPage.sync.ankiPullSuccess", {
-                        imported: res.imported,
-                        updated: res.updated,
-                        skipped: res.skipped,
-                      }),
-                    });
-                    void listDecks().then(setLocalDecks).catch(() => {});
-                  } catch (err) {
-                    setAnkiStatus({ ok: false, text: String(err) });
-                  } finally {
-                    setAnkiBusy(null);
-                  }
-                }}
-                className="ps-btn-primary inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium focus-visible:outline-none disabled:opacity-50"
-              >
-                <Download className="h-3.5 w-3.5" />
-                {ankiBusy === "pull"
-                  ? t("settingsPage.sync.ankiPullingBtn")
-                  : t("settingsPage.sync.ankiPullBtn")}
-              </button>
-            </div>
-
-            {/* Push PlayScholar deck to Anki */}
-            <div
-              className="flex flex-wrap items-end gap-2 rounded-md border p-2.5 text-xs"
-              style={{
-                borderColor: "var(--ps-hairline)",
-                backgroundColor: "var(--ps-card)",
-              }}
-            >
-              <div className="min-w-0 flex-1">
-                <label className="mb-1 block text-[11px]" style={{ color: "var(--ps-text-secondary)" }}>
-                  {t("settingsPage.sync.ankiSourceDeckLabel")}
-                </label>
-                <select
-                  value={ankiPushSourceDeckId}
-                  onChange={(e) => setAnkiPushSourceDeckId(e.target.value)}
-                  className="h-8 w-full rounded-md border px-2 text-xs focus-visible:outline-none"
-                  style={{
-                    borderColor: "var(--ps-hairline-strong)",
-                    backgroundColor: "var(--ps-raised)",
-                    color: "var(--ps-text)",
-                  }}
-                >
-                  <option value="">{t("settingsPage.sync.ankiSourceDeckPlaceholder")}</option>
-                  {localDecks.map((d) => (
-                    <option key={d.id} value={d.id}>
-                      {d.name} ({d.cardCount})
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <button
-                type="button"
-                disabled={ankiBusy !== null || !ankiPushSourceDeckId}
-                onClick={async () => {
-                  const selected = localDecks.find((d) => d.id === ankiPushSourceDeckId);
-                  if (!selected) return;
-                  setAnkiBusy("push");
-                  setAnkiStatus(null);
-                  try {
-                    const targetAnki =
-                      syncSettings.ankiConnect.lastAnkiDeck.trim() || selected.name;
-                    const res = await ankiConnectPushDeck({
-                      url: syncSettings.ankiConnect.url,
-                      apiKey: syncSettings.ankiConnect.apiKey,
-                      deckId: selected.id,
-                      ankiDeckName: targetAnki,
-                    });
-                    setAnkiStatus({
-                      ok: true,
-                      text: t("settingsPage.sync.ankiPushSuccess", {
-                        added: res.added,
-                        skipped: res.skipped,
-                        failed: res.failed,
-                      }),
-                    });
-                  } catch (err) {
-                    setAnkiStatus({ ok: false, text: String(err) });
-                  } finally {
-                    setAnkiBusy(null);
-                  }
-                }}
-                className="ps-btn-secondary inline-flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium focus-visible:outline-none disabled:opacity-50"
-              >
-                <Upload className="h-3.5 w-3.5" />
-                {ankiBusy === "push"
-                  ? t("settingsPage.sync.ankiPushingBtn")
-                  : t("settingsPage.sync.ankiPushBtn")}
-              </button>
-            </div>
-
-            {ankiStatus && (
-              <div
-                className="rounded-md border px-2.5 py-1.5 text-[11px] tabular-nums"
-                style={{
-                  borderColor: ankiStatus.ok ? "var(--ps-positive)" : "var(--ps-negative)",
-                  color: ankiStatus.ok ? "var(--ps-positive)" : "var(--ps-negative)",
-                  backgroundColor: "var(--ps-card)",
-                }}
-              >
-                {ankiStatus.text}
-              </div>
-            )}
-
-            <p className="text-[11px] leading-relaxed" style={{ color: "var(--ps-text-muted)" }}>
-              {t("settingsPage.sync.ankiLoopbackNote")}
-            </p>
-          </div>
-        </div>
-      </section>
-
-      {/* Dynamic Real-Time AI Quiz Settings */}
-      <section
-        id="dynamic-quiz-settings"
-        className="space-y-4 rounded-xl border p-5"
-        style={{
-          borderColor:
-            scrollToSection === "dynamic-quiz-settings"
-              ? "var(--ps-accent)"
-              : "var(--ps-hairline)",
-          backgroundColor: "var(--ps-card)",
-        }}
-      >
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <h3 className="text-sm font-semibold" style={{ color: "var(--ps-text)" }}>
-              {t("settingsPage.dynamicQuiz.title")}
-            </h3>
-            <p className="mt-0.5 text-xs" style={{ color: "var(--ps-text-muted)" }}>
-              {t("settingsPage.dynamicQuiz.desc")}
-            </p>
-          </div>
-          {dynSavedNotice && (
-            <span className="text-xs font-medium" style={{ color: "var(--ps-positive)" }}>
-              {t("settingsPage.dynamicQuiz.saved")}
-            </span>
-          )}
-        </div>
-
-        <div className="grid grid-cols-1 gap-4 text-xs sm:grid-cols-3">
-          <div>
-            <div className="mb-1 flex justify-between text-[11px]" style={{ color: "var(--ps-text-secondary)" }}>
-              <span>{t("settingsPage.dynamicQuiz.targetBuffer")}</span>
-              <span className="font-mono tabular-nums">{dynSettings.targetBufferSize}</span>
-            </div>
-            <input
-              type="range"
-              min={2}
-              max={10}
-              step={1}
-              value={dynSettings.targetBufferSize}
-              onChange={(e) => {
-                const next = { ...dynSettings, targetBufferSize: Number(e.target.value) };
-                setDynSettings(next);
-                void saveDynamicQuizSettings(next);
-              }}
-              className="w-full"
-              style={{ accentColor: "var(--ps-accent)" }}
-            />
-          </div>
-
-          <div>
-            <div className="mb-1 flex justify-between text-[11px]" style={{ color: "var(--ps-text-secondary)" }}>
-              <span>{t("settingsPage.dynamicQuiz.batchSize")}</span>
-              <span className="font-mono tabular-nums">{dynSettings.batchSize}</span>
-            </div>
-            <input
-              type="range"
-              min={1}
-              max={5}
-              step={1}
-              value={dynSettings.batchSize}
-              onChange={(e) => {
-                const next = { ...dynSettings, batchSize: Number(e.target.value) };
-                setDynSettings(next);
-                void saveDynamicQuizSettings(next);
-              }}
-              className="w-full"
-              style={{ accentColor: "var(--ps-accent)" }}
-            />
-          </div>
-
-          <div>
-            <label className="mb-1 block text-[11px]" style={{ color: "var(--ps-text-secondary)" }}>
-              {t("settingsPage.dynamicQuiz.dailyLimit")}
-            </label>
-            <input
-              type="number"
-              min={0}
-              max={1000}
-              value={dynSettings.dailyGenerationLimit}
-              onChange={(e) => {
-                const next = {
-                  ...dynSettings,
-                  dailyGenerationLimit: Math.max(0, Number(e.target.value) || 0),
-                };
-                setDynSettings(next);
-                void saveDynamicQuizSettings(next);
-              }}
-              className="h-8 w-full rounded-md border px-2.5 text-xs focus-visible:outline-none"
-              style={{
-                borderColor: "var(--ps-hairline-strong)",
-                backgroundColor: "var(--ps-raised)",
-                color: "var(--ps-text)",
-              }}
-            />
-          </div>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2 text-xs">
-          <span className="text-[11px]" style={{ color: "var(--ps-text-secondary)" }}>
-            {t("settingsPage.dynamicQuiz.enabledAngles")}
-          </span>
-          {ALL_PROBE_ANGLES.map((angle: ProbeAngle) => {
-            const active = dynSettings.enabledAngles.includes(angle);
-            return (
-              <button
-                key={angle}
-                type="button"
-                onClick={() => {
-                  if (active && dynSettings.enabledAngles.length <= 1) return;
-                  const nextAngles = active
-                    ? dynSettings.enabledAngles.filter((a) => a !== angle)
-                    : [...dynSettings.enabledAngles, angle];
-                  const next = { ...dynSettings, enabledAngles: nextAngles };
-                  setDynSettings(next);
-                  void saveDynamicQuizSettings(next);
-                }}
-                className="rounded-md border px-2.5 py-1 text-[11px] font-medium transition"
-                style={
-                  active
-                    ? {
-                        borderColor: "var(--ps-accent)",
-                        backgroundColor: "var(--ps-accent-soft)",
-                        color: "var(--ps-text)",
-                      }
-                    : {
-                        borderColor: "var(--ps-hairline)",
-                        backgroundColor: "transparent",
-                        color: "var(--ps-text-muted)",
-                      }
-                }
-              >
-                {t(`settingsPage.probeAngles.${angle}`)}
-              </button>
-            );
-          })}
-        </div>
-
-        <div
-          className="space-y-3 pt-3"
-          style={{ borderTop: "1px solid var(--ps-hairline)" }}
-        >
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="text-xs font-medium" style={{ color: "var(--ps-text)" }}>
-              {t("settingsPage.dynamicQuiz.modelSourceLabel")}
-            </span>
-            <div
-              className="inline-flex rounded-lg border p-0.5 text-[11px]"
-              style={{
-                borderColor: "var(--ps-hairline)",
-                backgroundColor: "var(--ps-raised)",
-              }}
-            >
-              {(
-                [
-                  ["main", t("settingsPage.dynamicQuiz.sourceMain")],
-                  ["profile", t("settingsPage.dynamicQuiz.sourceProfile")],
-                  ["custom", t("settingsPage.dynamicQuiz.sourceCustom")],
-                ] as [DynamicModelSource, string][]
-              ).map(([src, label]) => {
-                const active = dynSettings.modelSource === src;
-                return (
-                  <button
-                    key={src}
-                    type="button"
-                    onClick={() => {
-                      const next: DynamicQuizSettings = {
-                        ...dynSettings,
-                        modelSource: src,
-                        useCustomModel: src === "custom",
-                      };
-                      setDynSettings(next);
-                      void saveDynamicQuizSettings(next);
-                    }}
-                    className="rounded-md px-2.5 py-1 transition"
+          {/* Windows Autostart & Tray Startup */}
+          <section id="autostart-settings" className="ps-surface-card p-5">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="space-y-0.5">
+                <div className="flex items-center gap-2 text-sm font-semibold text-[var(--ps-text)]">
+                  <span>{t("settingsPage.autostart.title")}</span>
+                  <span
+                    className="rounded border px-1.5 py-0.5 text-[10px] font-medium"
                     style={
-                      active
+                      autostartEnabled
                         ? {
-                            backgroundColor: "var(--ps-card)",
-                            color: "var(--ps-text)",
-                            fontWeight: 500,
-                            boxShadow: "0 1px 2px rgba(0, 0, 0, 0.12)",
+                            borderColor: "var(--ps-positive)",
+                            backgroundColor: "var(--ps-positive-soft)",
+                            color: "var(--ps-positive)",
                           }
                         : {
-                            backgroundColor: "transparent",
-                            color: "var(--ps-text-secondary)",
+                            borderColor: "var(--ps-hairline-strong)",
+                            backgroundColor: "var(--ps-raised)",
+                            color: "var(--ps-text-muted)",
                           }
                     }
                   >
-                    {label}
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-
-          {/* Reasoning Effort selector — always available regardless of model source */}
-          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-            <label style={{ color: "var(--ps-text-secondary)" }}>
-              {t("settingsPage.dynamicQuiz.reasoningLabel")}
-            </label>
-            <select
-              value={dynSettings.reasoningEffort || "inherit"}
-              onChange={(e) => {
-                const next: DynamicQuizSettings = {
-                  ...dynSettings,
-                  reasoningEffort: e.target.value as DynamicReasoningEffort,
-                };
-                setDynSettings(next);
-                void saveDynamicQuizSettings(next);
-              }}
-              className="h-8 min-w-[240px] rounded-md border px-2.5 text-xs focus-visible:outline-none"
-              style={{
-                borderColor: "var(--ps-hairline-strong)",
-                backgroundColor: "var(--ps-raised)",
-                color: "var(--ps-text)",
-              }}
-            >
-              <option value="inherit">{t("settingsPage.dynamicQuiz.reasoningInherit")}</option>
-              <option value="default">{t("settingsPage.dynamicQuiz.reasoningDefault")}</option>
-              <option value="none">{t("settingsPage.models.reasoningNone")}</option>
-              <option value="low">{t("settingsPage.models.reasoningLow")}</option>
-              <option value="medium">{t("settingsPage.models.reasoningMedium")}</option>
-              <option value="high">{t("settingsPage.models.reasoningHigh")}</option>
-            </select>
-          </div>
-
-          {dynSettings.modelSource === "profile" && (
-            <div className="flex flex-wrap items-center gap-2 text-xs">
-              {(settings.savedProfiles?.length ?? 0) === 0 ? (
-                <span className="text-[11px]" style={{ color: "var(--ps-text-muted)" }}>
-                  {t("settingsPage.dynamicQuiz.noSavedProfiles")}
-                </span>
-              ) : (
-                <select
-                  value={dynSettings.selectedProfileId}
-                  onChange={(e) => {
-                    const next = { ...dynSettings, selectedProfileId: e.target.value };
-                    setDynSettings(next);
-                    void saveDynamicQuizSettings(next);
-                  }}
-                  className="h-8 min-w-[260px] rounded-md border px-2.5 text-xs focus-visible:outline-none"
-                  style={{
-                    borderColor: "var(--ps-hairline-strong)",
-                    backgroundColor: "var(--ps-raised)",
-                    color: "var(--ps-text)",
-                  }}
-                >
-                  <option value="">{t("settingsPage.dynamicQuiz.selectProfilePlaceholder")}</option>
-                  {settings.savedProfiles.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.name} ({p.textModel}
-                      {p.textReasoningEffort && p.textReasoningEffort !== "default"
-                        ? ` · ${p.textReasoningEffort}`
-                        : ""}
-                      )
-                    </option>
-                  ))}
-                </select>
-              )}
-            </div>
-          )}
-
-          {dynSettings.modelSource === "custom" && (
-            <div className="grid grid-cols-1 gap-3 text-xs sm:grid-cols-3">
-              <input
-                type="text"
-                placeholder={t("settingsPage.models.baseUrlLabel")}
-                value={dynSettings.customBaseUrl}
-                onChange={(e) =>
-                  setDynSettings((p) => ({ ...p, customBaseUrl: e.target.value }))
-                }
-                className="h-8 rounded-md border px-2.5 font-mono text-xs focus-visible:outline-none"
-                style={{
-                  borderColor: "var(--ps-hairline-strong)",
-                  backgroundColor: "var(--ps-raised)",
-                  color: "var(--ps-text)",
-                }}
-              />
-              <input
-                type="password"
-                placeholder={t("settingsPage.models.apiKeyLabel")}
-                value={dynSettings.customApiKey}
-                onChange={(e) =>
-                  setDynSettings((p) => ({ ...p, customApiKey: e.target.value }))
-                }
-                className="h-8 rounded-md border px-2.5 font-mono text-xs focus-visible:outline-none"
-                style={{
-                  borderColor: "var(--ps-hairline-strong)",
-                  backgroundColor: "var(--ps-raised)",
-                  color: "var(--ps-text)",
-                }}
-              />
-              <div className="flex gap-2">
-                <input
-                  type="text"
-                  placeholder={t("settingsPage.models.modelIdLabel")}
-                  value={dynSettings.customModel}
-                  onChange={(e) =>
-                    setDynSettings((p) => ({ ...p, customModel: e.target.value }))
-                  }
-                  className="h-8 min-w-0 flex-1 rounded-md border px-2.5 font-mono text-xs focus-visible:outline-none"
-                  style={{
-                    borderColor: "var(--ps-hairline-strong)",
-                    backgroundColor: "var(--ps-raised)",
-                    color: "var(--ps-text)",
-                  }}
-                />
-                <button
-                  type="button"
-                  onClick={() => {
-                    void saveDynamicQuizSettings(dynSettings);
-                    setDynSavedNotice(true);
-                    window.setTimeout(() => setDynSavedNotice(false), 2000);
-                  }}
-                  className="ps-btn-primary rounded-md px-3 text-xs font-medium"
-                >
-                  {t("settingsPage.dynamicQuiz.saveCustomBtn")}
-                </button>
+                    {autostartEnabled ? t("settingsPage.autostart.on") : t("settingsPage.autostart.off")}
+                  </span>
+                </div>
+                <p className="text-xs text-[var(--ps-text-secondary)]">
+                  {t("settingsPage.autostart.desc")}
+                </p>
               </div>
+              <button
+                type="button"
+                disabled={autostartBusy}
+                onClick={async () => {
+                  setAutostartBusy(true);
+                  try {
+                    const next = await setAutostartEnabled(!autostartEnabled);
+                    setAutostartEnabledState(next);
+                  } finally {
+                    setAutostartBusy(false);
+                  }
+                }}
+                className="rounded-lg border px-3 py-1.5 text-xs font-medium transition disabled:opacity-50"
+                style={
+                  autostartEnabled
+                    ? {
+                        borderColor: "var(--ps-positive)",
+                        backgroundColor: "var(--ps-positive-soft)",
+                        color: "var(--ps-positive)",
+                      }
+                    : {
+                        borderColor: "var(--ps-hairline-strong)",
+                        backgroundColor: "var(--ps-raised)",
+                        color: "var(--ps-text)",
+                      }
+                }
+              >
+                {autostartEnabled
+                  ? t("settingsPage.autostart.disable")
+                  : t("settingsPage.autostart.enable")}
+              </button>
             </div>
-          )}
+          </section>
         </div>
-      </section>
+      )}
     </div>
   );
 }

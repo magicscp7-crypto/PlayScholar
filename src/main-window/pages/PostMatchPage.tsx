@@ -530,7 +530,7 @@ export function PostMatchPage({ flaggedCards, onRefresh }: PostMatchPageProps) {
     drillTotal > 0 ? Math.min(100, Math.round((clearedCount / drillTotal) * 100)) : 0;
 
   return (
-    <div className="space-y-6">
+    <div className="mx-auto max-w-[1160px] space-y-6">
       <header className="flex flex-wrap items-center justify-between gap-3">
         <div className="space-y-1">
           <h1 className="text-[20px] font-semibold tracking-tight text-[var(--ps-text)]">
@@ -581,11 +581,11 @@ export function PostMatchPage({ flaggedCards, onRefresh }: PostMatchPageProps) {
       </header>
 
       {drillActive ? (
-        <div className="space-y-4">
+        <div className="space-y-5">
           {/* Compact Drill Progress Header */}
-          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--ps-hairline)] bg-[var(--ps-card)] px-4 py-3">
+          <div className="ps-surface-card flex flex-wrap items-center justify-between gap-3 px-5 py-3.5">
             <div className="flex flex-wrap items-center gap-3">
-              <span className="rounded-md border border-[var(--ps-positive)]/40 bg-[var(--ps-positive-soft)] px-2 py-0.5 text-xs font-medium text-[var(--ps-positive)] tabular-nums">
+              <span className="rounded-md border border-[var(--ps-positive)]/40 bg-[var(--ps-positive-soft)] px-2.5 py-0.5 font-mono text-xs font-medium text-[var(--ps-positive)] tabular-nums">
                 {t("postMatchPage.drillClearedProgress", {
                   cleared: clearedCount,
                   total: drillTotal,
@@ -594,12 +594,6 @@ export function PostMatchPage({ flaggedCards, onRefresh }: PostMatchPageProps) {
               <span className="text-xs text-[var(--ps-text-secondary)] tabular-nums">
                 · {t("postMatchPage.drillRemaining", { remaining: drillQueue.length })}
               </span>
-              <div className="hidden h-1.5 w-32 overflow-hidden rounded-full bg-[var(--ps-raised)] sm:block">
-                <div
-                  className="h-full rounded-full bg-[var(--ps-positive)] transition-all duration-300"
-                  style={{ width: `${drillProgressPct}%` }}
-                />
-              </div>
             </div>
             <button
               type="button"
@@ -613,7 +607,7 @@ export function PostMatchPage({ flaggedCards, onRefresh }: PostMatchPageProps) {
 
           {drillCurrentCard === null ? (
             /* Calm Completion Summary Card */
-            <div className="mx-auto max-w-xl rounded-2xl border border-[var(--ps-positive)]/40 bg-[var(--ps-card)] p-8 text-center shadow-sm">
+            <div className="ps-surface-card mx-auto max-w-xl border-[var(--ps-positive)]/40 p-8 text-center">
               <div className="mx-auto mb-3 flex h-11 w-11 items-center justify-center rounded-full border border-[var(--ps-positive)]/40 bg-[var(--ps-positive-soft)] text-[var(--ps-positive)]">
                 <CheckCircle2 className="h-6 w-6" />
               </div>
@@ -635,57 +629,75 @@ export function PostMatchPage({ flaggedCards, onRefresh }: PostMatchPageProps) {
               </button>
             </div>
           ) : (
-            <div className="grid grid-cols-12 gap-5">
-              {/* Active Drill Card */}
-              <div className="col-span-12 space-y-4 rounded-xl border border-[var(--ps-hairline)] bg-[var(--ps-card)] p-5 lg:col-span-7">
-                <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--ps-text-secondary)]">
-                  <div className="flex items-center gap-2">
-                    <span className="rounded border border-[var(--ps-hairline)] bg-[var(--ps-raised)] px-1.5 py-0.5 font-mono text-[var(--ps-warning)]">
-                      {drillCurrentCard.cardType === "mcq"
-                        ? t("postMatchPage.typeMcq")
-                        : t("postMatchPage.typeCloze")}
-                    </span>
-                    <span>{drillCurrentCard.sourceTitle}</span>
-                    <span className="tabular-nums">
-                      · {t("common.sourcePage", { page: drillCurrentCard.pageNumber })}
-                    </span>
-                  </div>
-                  <span className="text-[11px] text-[var(--ps-text-muted)]">
-                    {drillCurrentCard.cardType === "mcq"
-                      ? t("postMatchPage.drillHotkeyHint")
-                      : t("postMatchPage.drillClozeHotkeyHint")}
-                  </span>
-                </div>
-
-                <div className="text-sm leading-relaxed text-[var(--ps-text)]">
-                  <RichText
-                    text={drillCurrentCard.question}
-                    revealCloze={
-                      drillCurrentCard.cardType === "cloze" ? drillClozeRevealed : true
-                    }
+            <div className="flex flex-col gap-6 lg:flex-row lg:items-start">
+              {/* Left/Center Editorial Reading Card */}
+              <div className="ps-surface-card min-w-0 flex-1 max-w-[720px] overflow-hidden">
+                {/* Top 2px progress bar */}
+                <div className="h-[2px] w-full bg-[var(--ps-hairline)]">
+                  <div
+                    className="h-full transition-all duration-300"
+                    style={{
+                      width: `${drillProgressPct}%`,
+                      backgroundColor: "var(--ps-accent)",
+                    }}
                   />
                 </div>
 
-                {drillCurrentCard.cardType === "mcq" && drillCurrentCard.options ? (
-                  <div className="space-y-3">
-                    <div className="grid grid-cols-1 gap-2">
+                <div className="space-y-5 p-6">
+                  {/* Card Meta Header */}
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--ps-text-secondary)]">
+                    <div className="flex min-w-0 items-center gap-2.5">
+                      <span className="shrink-0 rounded border border-[var(--ps-accent)]/35 bg-[var(--ps-accent-soft)] px-2 py-0.5 font-mono text-[11px] font-medium text-[var(--ps-accent)]">
+                        {drillCurrentCard.cardType === "mcq"
+                          ? t("postMatchPage.typeMcq")
+                          : t("postMatchPage.typeCloze")}
+                      </span>
+                      <span className="truncate text-[var(--ps-text-secondary)]">
+                        {drillCurrentCard.sourceTitle}
+                      </span>
+                    </div>
+                    <span className="shrink-0 font-mono text-xs text-[var(--ps-text-muted)] tabular-nums">
+                      {t("common.sourcePage", { page: drillCurrentCard.pageNumber })}
+                    </span>
+                  </div>
+
+                  {/* Question Stem */}
+                  <div className="text-[16px] leading-relaxed font-medium text-[var(--ps-text)] sm:text-[17px]">
+                    <RichText
+                      text={drillCurrentCard.question}
+                      revealCloze={
+                        drillCurrentCard.cardType === "cloze" ? drillClozeRevealed : true
+                      }
+                    />
+                  </div>
+
+                  {/* MCQ Option Rows */}
+                  {drillCurrentCard.cardType === "mcq" && drillCurrentCard.options && (
+                    <div className="space-y-2.5">
                       {drillOptionOrder.map((originalIdx, displayIdx) => {
                         const optText = drillCurrentCard.options?.[originalIdx] ?? "";
                         const isChosen = drillSelectedOriginalIdx === originalIdx;
                         const isCorrectOpt = originalIdx === drillCurrentCard.correctOptionIndex;
 
                         let optionStyle =
-                          "border-[var(--ps-hairline)] bg-[var(--ps-raised)] text-[var(--ps-text)] hover:border-[var(--ps-accent)]";
+                          "border-[var(--ps-hairline)] bg-[var(--ps-raised)]/40 text-[var(--ps-text)] hover:border-[var(--ps-accent)] hover:bg-[var(--ps-raised)]";
+                        let keycapStyle =
+                          "border-[var(--ps-hairline-strong)] bg-[var(--ps-raised)] text-[var(--ps-text-secondary)]";
+
                         if (drillMcqAnswered) {
                           if (isCorrectOpt) {
                             optionStyle =
                               "border-[var(--ps-positive)] bg-[var(--ps-positive-soft)] text-[var(--ps-text)]";
+                            keycapStyle =
+                              "border-[var(--ps-positive)]/60 bg-[var(--ps-positive)] text-[var(--ps-accent-ink)]";
                           } else if (isChosen) {
                             optionStyle =
                               "border-[var(--ps-negative)] bg-[var(--ps-negative-soft)] text-[var(--ps-text)]";
+                            keycapStyle =
+                              "border-[var(--ps-negative)]/60 bg-[var(--ps-negative)] text-white";
                           } else {
                             optionStyle =
-                              "border-[var(--ps-hairline)] bg-[var(--ps-raised)]/50 text-[var(--ps-text-muted)]";
+                              "border-[var(--ps-hairline)] bg-transparent text-[var(--ps-text-muted)]";
                           }
                         }
 
@@ -695,123 +707,139 @@ export function PostMatchPage({ flaggedCards, onRefresh }: PostMatchPageProps) {
                             type="button"
                             disabled={drillMcqAnswered || drillSubmitting}
                             onClick={() => void handleSelectDrillMcqOption(displayIdx)}
-                            className={`flex w-full items-start gap-2.5 rounded-lg border px-3 py-2.5 text-left text-xs transition focus-visible:outline-none ${optionStyle}`}
+                            className={`flex w-full items-center gap-3.5 rounded-xl border px-4 py-3.5 text-left text-[14px] transition-colors focus-visible:outline-none ${optionStyle}`}
                           >
-                            <span className="ps-kbd mt-0.5 shrink-0 tabular-nums">
+                            <span
+                              className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-md border font-mono text-[11px] font-medium tabular-nums ${keycapStyle}`}
+                            >
                               {displayIdx + 1}
                             </span>
                             <span className="flex-1 leading-relaxed">
                               <RichText text={optText} revealCloze />
                             </span>
+                            {drillMcqAnswered && isCorrectOpt && (
+                              <span className="shrink-0 text-xs font-medium text-[var(--ps-positive)]">
+                                ✓ {t("postMatchPage.optionCorrectTag")}
+                              </span>
+                            )}
+                            {drillMcqAnswered && isChosen && !isCorrectOpt && (
+                              <span className="shrink-0 text-xs font-medium text-[var(--ps-negative)]">
+                                ✕ {t("postMatchPage.optionWrongTag")}
+                              </span>
+                            )}
                           </button>
                         );
                       })}
                     </div>
+                  )}
 
-                    {drillMcqAnswered && (
-                      <div className="space-y-3 border-t border-[var(--ps-hairline)] pt-3">
-                        <div
-                          className={`rounded-lg border px-3 py-2 text-xs font-medium ${
-                            drillMcqIsCorrect
-                              ? "border-[var(--ps-positive)]/40 bg-[var(--ps-positive-soft)] text-[var(--ps-positive)]"
-                              : "border-[var(--ps-negative)]/40 bg-[var(--ps-negative-soft)] text-[var(--ps-negative)]"
-                          }`}
-                        >
-                          {drillMcqIsCorrect
-                            ? t("postMatchPage.drillCorrectNotice")
-                            : t("postMatchPage.drillWrongNotice")}
-                        </div>
-
-                        {drillCurrentCard.explanation && (
-                          <div className="whitespace-pre-wrap rounded-lg border border-[var(--ps-hairline)] bg-[var(--ps-raised)] p-3 text-xs leading-relaxed text-[var(--ps-text-secondary)]">
-                            <RichText text={drillCurrentCard.explanation} revealCloze />
-                          </div>
-                        )}
-
-                        {!drillMcqIsCorrect && (
-                          <div className="space-y-2">
-                            <div className="flex flex-wrap items-center justify-between gap-2">
-                              <button
-                                type="button"
-                                disabled={diagnosingCardId === drillCurrentCard.id}
-                                onClick={() =>
-                                  void handleDiagnoseCard(
-                                    drillCurrentCard,
-                                    drillSelectedOriginalIdx,
-                                  )
-                                }
-                                className="ps-btn-secondary flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium focus-visible:outline-none disabled:opacity-50"
-                              >
-                                {diagnosingCardId === drillCurrentCard.id ? (
-                                  <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--ps-accent)]" />
-                                ) : (
-                                  <Sparkles className="h-3.5 w-3.5 text-[var(--ps-accent)]" />
-                                )}
-                                <span>
-                                  {diagnosingCardId === drillCurrentCard.id
-                                    ? t("postMatchPage.aiDiagnosing")
-                                    : t("postMatchPage.aiDiagnoseBtn")}
-                                </span>
-                              </button>
-
-                              <button
-                                type="button"
-                                onClick={handleRequeueCurrentCard}
-                                className="ps-btn-primary flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-medium focus-visible:outline-none"
-                              >
-                                <RotateCcw className="h-3.5 w-3.5" />
-                                <span>{t("postMatchPage.drillRequeueContinue")}</span>
-                              </button>
-                            </div>
-
-                            {diagnosisErrorByCard[drillCurrentCard.id] && (
-                              <div className="rounded-lg border border-[var(--ps-negative)]/40 bg-[var(--ps-negative-soft)] px-3 py-2 text-xs text-[var(--ps-negative)]">
-                                {diagnosisErrorByCard[drillCurrentCard.id]}
-                              </div>
-                            )}
-
-                            {diagnosisByCard[drillCurrentCard.id] && (
-                              <DiagnosisCallout
-                                diagnosis={diagnosisByCard[drillCurrentCard.id]}
-                                alreadyAppended={isDiagnosisAlreadyAppended(
-                                  drillCurrentCard,
-                                  diagnosisByCard[drillCurrentCard.id],
-                                )}
-                                appending={appendingCardId === drillCurrentCard.id}
-                                onAppend={() =>
-                                  void handleAppendDiagnosis(
-                                    drillCurrentCard,
-                                    diagnosisByCard[drillCurrentCard.id],
-                                  )
-                                }
-                                labels={diagnosisCalloutLabels}
-                              />
-                            )}
-                          </div>
-                        )}
-
-                        {drillMcqIsCorrect && (
-                          <div className="flex justify-end">
-                            <button
-                              type="button"
-                              disabled={drillSubmitting}
-                              onClick={handleAdvanceClearedCard}
-                              className="ps-btn-primary flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-medium focus-visible:outline-none disabled:opacity-50"
-                            >
-                              <span>{t("postMatchPage.drillNextEnter")}</span>
-                              <span className="ps-kbd">{t("postMatchPage.drillEnterKey")}</span>
-                              <ArrowRight className="h-3.5 w-3.5" />
-                            </button>
-                          </div>
-                        )}
+                  {/* Cloze Revealed Answer */}
+                  {drillCurrentCard.cardType === "cloze" &&
+                    drillClozeRevealed &&
+                    drillCurrentCard.clozeAnswer && (
+                      <div className="rounded-xl border border-[var(--ps-positive)]/40 bg-[var(--ps-positive-soft)] px-4 py-3 text-sm text-[var(--ps-text)]">
+                        <RichText text={drillCurrentCard.clozeAnswer} revealCloze />
                       </div>
                     )}
-                  </div>
-                ) : (
-                  /* Cloze Card in Drill */
-                  <div className="space-y-3">
-                    {!drillClozeRevealed ? (
-                      <div className="flex justify-start pt-1">
+
+                  {/* Inline Explanation Callout */}
+                  {(drillMcqAnswered || drillClozeRevealed) && drillCurrentCard.explanation && (
+                    <div className="rounded-xl border border-[var(--ps-hairline)] bg-[var(--ps-raised)]/40 p-4">
+                      <div className="border-l-2 border-[var(--ps-accent)] pl-3.5">
+                        <div className="text-[11px] font-semibold tracking-wide text-[var(--ps-text)]">
+                          {t("postMatchPage.coreExplanationLabel")}
+                        </div>
+                        <div className="mt-1 whitespace-pre-wrap text-[13px] leading-relaxed text-[var(--ps-text-secondary)]">
+                          <RichText text={drillCurrentCard.explanation} revealCloze />
+                        </div>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Wrong/Correct Feedback & AI Misconception Diagnosis */}
+                  {drillMcqAnswered && !drillMcqIsCorrect && (
+                    <div className="rounded-xl border border-[var(--ps-negative)]/35 bg-[var(--ps-negative-soft)] px-3.5 py-2.5 text-xs font-medium text-[var(--ps-negative)]">
+                      {t("postMatchPage.drillWrongNotice")}
+                    </div>
+                  )}
+
+                  {(drillMcqAnswered && !drillMcqIsCorrect) || drillClozeRevealed ? (
+                    <>
+                      {diagnosisErrorByCard[drillCurrentCard.id] && (
+                        <div className="rounded-xl border border-[var(--ps-negative)]/40 bg-[var(--ps-negative-soft)] px-3.5 py-2.5 text-xs text-[var(--ps-negative)]">
+                          {diagnosisErrorByCard[drillCurrentCard.id]}
+                        </div>
+                      )}
+
+                      {diagnosisByCard[drillCurrentCard.id] && (
+                        <DiagnosisCallout
+                          diagnosis={diagnosisByCard[drillCurrentCard.id]}
+                          alreadyAppended={isDiagnosisAlreadyAppended(
+                            drillCurrentCard,
+                            diagnosisByCard[drillCurrentCard.id],
+                          )}
+                          appending={appendingCardId === drillCurrentCard.id}
+                          onAppend={() =>
+                            void handleAppendDiagnosis(
+                              drillCurrentCard,
+                              diagnosisByCard[drillCurrentCard.id],
+                            )
+                          }
+                          labels={diagnosisCalloutLabels}
+                        />
+                      )}
+                    </>
+                  ) : null}
+
+                  {/* Bottom Action & Grading Bar */}
+                  <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[var(--ps-hairline)] pt-4">
+                    <div className="flex flex-wrap items-center gap-2.5">
+                      {drillCurrentCard.cardType === "mcq" && !drillMcqAnswered && (
+                        <span className="text-xs text-[var(--ps-text-muted)]">
+                          {t("postMatchPage.drillHotkeyHint")}
+                        </span>
+                      )}
+                      {drillCurrentCard.cardType === "cloze" && !drillClozeRevealed && (
+                        <span className="text-xs text-[var(--ps-text-muted)]">
+                          {t("postMatchPage.drillClozeHotkeyHint")}
+                        </span>
+                      )}
+                      {drillMcqAnswered && drillMcqIsCorrect && (
+                        <span className="flex items-center gap-1.5 text-xs font-medium text-[var(--ps-positive)]">
+                          <CheckCircle2 className="h-3.5 w-3.5" />
+                          <span>{t("postMatchPage.drillCorrectNotice")}</span>
+                        </span>
+                      )}
+                      {((drillMcqAnswered && !drillMcqIsCorrect) || drillClozeRevealed) && (
+                        <button
+                          type="button"
+                          disabled={diagnosingCardId === drillCurrentCard.id}
+                          onClick={() =>
+                            void handleDiagnoseCard(
+                              drillCurrentCard,
+                              drillCurrentCard.cardType === "mcq"
+                                ? drillSelectedOriginalIdx
+                                : null,
+                            )
+                          }
+                          className="ps-btn-secondary flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium focus-visible:outline-none disabled:opacity-50"
+                        >
+                          {diagnosingCardId === drillCurrentCard.id ? (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--ps-accent)]" />
+                          ) : (
+                            <Sparkles className="h-3.5 w-3.5 text-[var(--ps-accent)]" />
+                          )}
+                          <span>
+                            {diagnosingCardId === drillCurrentCard.id
+                              ? t("postMatchPage.aiDiagnosing")
+                              : t("postMatchPage.aiDiagnoseBtn")}
+                          </span>
+                        </button>
+                      )}
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      {drillCurrentCard.cardType === "cloze" && !drillClozeRevealed && (
                         <button
                           type="button"
                           onClick={() => setDrillClozeRevealed(true)}
@@ -821,117 +849,154 @@ export function PostMatchPage({ flaggedCards, onRefresh }: PostMatchPageProps) {
                           <span>{t("postMatchPage.drillRevealAnswer")}</span>
                           <span className="ps-kbd">{t("postMatchPage.drillSpaceHint")}</span>
                         </button>
-                      </div>
-                    ) : (
-                      <div className="space-y-3 border-t border-[var(--ps-hairline)] pt-3">
-                        {drillCurrentCard.clozeAnswer && (
-                          <div className="rounded-lg border border-[var(--ps-positive)]/40 bg-[var(--ps-positive-soft)] px-3 py-2 text-xs text-[var(--ps-text)]">
-                            <RichText text={drillCurrentCard.clozeAnswer} revealCloze />
-                          </div>
-                        )}
+                      )}
 
-                        {drillCurrentCard.explanation && (
-                          <div className="whitespace-pre-wrap rounded-lg border border-[var(--ps-hairline)] bg-[var(--ps-raised)] p-3 text-xs leading-relaxed text-[var(--ps-text-secondary)]">
-                            <RichText text={drillCurrentCard.explanation} revealCloze />
-                          </div>
-                        )}
-
-                        <div className="flex flex-wrap items-center justify-between gap-2">
+                      {drillCurrentCard.cardType === "cloze" && drillClozeRevealed && (
+                        <>
                           <button
                             type="button"
-                            disabled={diagnosingCardId === drillCurrentCard.id}
-                            onClick={() => void handleDiagnoseCard(drillCurrentCard, null)}
-                            className="ps-btn-secondary flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium focus-visible:outline-none disabled:opacity-50"
+                            disabled={drillSubmitting}
+                            onClick={handleRequeueCurrentCard}
+                            className="ps-btn-secondary flex items-center gap-1.5 rounded-lg border-[var(--ps-warning)]/40 bg-[var(--ps-warning-soft)] px-3 py-1.5 text-xs font-medium text-[var(--ps-warning)] focus-visible:outline-none disabled:opacity-50"
                           >
-                            {diagnosingCardId === drillCurrentCard.id ? (
-                              <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--ps-accent)]" />
-                            ) : (
-                              <Sparkles className="h-3.5 w-3.5 text-[var(--ps-accent)]" />
-                            )}
-                            <span>
-                              {diagnosingCardId === drillCurrentCard.id
-                                ? t("postMatchPage.aiDiagnosing")
-                                : t("postMatchPage.aiDiagnoseBtn")}
-                            </span>
+                            <RotateCcw className="h-3.5 w-3.5" />
+                            <span>{t("postMatchPage.drillStillShakyRequeue")}</span>
                           </button>
+                          <button
+                            type="button"
+                            disabled={drillSubmitting}
+                            onClick={() => void handleMasteredClozeCard()}
+                            className="ps-btn-primary flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-medium focus-visible:outline-none disabled:opacity-50"
+                          >
+                            <CheckCircle2 className="h-3.5 w-3.5" />
+                            <span>{t("postMatchPage.drillMasteredClear")}</span>
+                          </button>
+                        </>
+                      )}
 
-                          <div className="flex flex-wrap items-center gap-2">
-                            <button
-                              type="button"
-                              disabled={drillSubmitting}
-                              onClick={handleRequeueCurrentCard}
-                              className="ps-btn-secondary flex items-center gap-1.5 rounded-lg border-[var(--ps-warning)]/40 bg-[var(--ps-warning-soft)] px-3 py-1.5 text-xs font-medium text-[var(--ps-warning)] focus-visible:outline-none disabled:opacity-50"
-                            >
-                              <RotateCcw className="h-3.5 w-3.5" />
-                              <span>{t("postMatchPage.drillStillShakyRequeue")}</span>
-                            </button>
-                            <button
-                              type="button"
-                              disabled={drillSubmitting}
-                              onClick={() => void handleMasteredClozeCard()}
-                              className="ps-btn-primary flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-medium focus-visible:outline-none disabled:opacity-50"
-                            >
-                              <CheckCircle2 className="h-3.5 w-3.5" />
-                              <span>{t("postMatchPage.drillMasteredClear")}</span>
-                            </button>
-                          </div>
-                        </div>
+                      {drillMcqAnswered && !drillMcqIsCorrect && (
+                        <button
+                          type="button"
+                          onClick={handleRequeueCurrentCard}
+                          className="ps-btn-primary flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-medium focus-visible:outline-none"
+                        >
+                          <RotateCcw className="h-3.5 w-3.5" />
+                          <span>{t("postMatchPage.drillRequeueContinue")}</span>
+                        </button>
+                      )}
 
-                        {diagnosisErrorByCard[drillCurrentCard.id] && (
-                          <div className="rounded-lg border border-[var(--ps-negative)]/40 bg-[var(--ps-negative-soft)] px-3 py-2 text-xs text-[var(--ps-negative)]">
-                            {diagnosisErrorByCard[drillCurrentCard.id]}
-                          </div>
-                        )}
+                      {drillMcqAnswered && drillMcqIsCorrect && (
+                        <button
+                          type="button"
+                          disabled={drillSubmitting}
+                          onClick={handleAdvanceClearedCard}
+                          className="ps-btn-primary flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-medium focus-visible:outline-none disabled:opacity-50"
+                        >
+                          <span>{t("postMatchPage.drillNextEnter")}</span>
+                          <span className="ps-kbd">{t("postMatchPage.drillEnterKey")}</span>
+                          <ArrowRight className="h-3.5 w-3.5" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              </div>
 
-                        {diagnosisByCard[drillCurrentCard.id] && (
-                          <DiagnosisCallout
-                            diagnosis={diagnosisByCard[drillCurrentCard.id]}
-                            alreadyAppended={isDiagnosisAlreadyAppended(
-                              drillCurrentCard,
-                              diagnosisByCard[drillCurrentCard.id],
-                            )}
-                            appending={appendingCardId === drillCurrentCard.id}
-                            onAppend={() =>
-                              void handleAppendDiagnosis(
-                                drillCurrentCard,
-                                diagnosisByCard[drillCurrentCard.id],
-                              )
-                            }
-                            labels={diagnosisCalloutLabels}
-                          />
-                        )}
+              {/* Right Card Inspector */}
+              <aside className="hidden w-[280px] shrink-0 space-y-4 lg:block">
+                <div className="ps-surface-card p-4">
+                  <div className="flex items-center justify-between gap-2 pb-3">
+                    <span className="text-xs font-semibold text-[var(--ps-text)]">
+                      {t("postMatchPage.inspectorTitle")}
+                    </span>
+                    <span className="font-mono text-[11px] text-[var(--ps-text-muted)] tabular-nums">
+                      P.{drillCurrentCard.pageNumber}
+                    </span>
+                  </div>
+
+                  <div className="pb-1.5 text-[11px] text-[var(--ps-text-muted)]">
+                    {t("postMatchPage.inspectorMetadata")}
+                  </div>
+
+                  <dl className="divide-y divide-[var(--ps-hairline)] text-xs">
+                    <div className="flex items-center justify-between gap-2 py-2">
+                      <dt className="text-[var(--ps-text-secondary)]">
+                        {t("postMatchPage.metaSourcePage")}
+                      </dt>
+                      <dd className="font-mono font-medium text-[var(--ps-text)] tabular-nums">
+                        P.{drillCurrentCard.pageNumber}
+                      </dd>
+                    </div>
+                    <div className="flex items-center justify-between gap-2 py-2">
+                      <dt className="text-[var(--ps-text-secondary)]">
+                        {t("postMatchPage.metaStability")}
+                      </dt>
+                      <dd className="font-mono font-medium text-[var(--ps-text)] tabular-nums">
+                        {drillCurrentCard.stability.toFixed(1)} {t("postMatchPage.unitDays")}
+                      </dd>
+                    </div>
+                    <div className="flex items-center justify-between gap-2 py-2">
+                      <dt className="text-[var(--ps-text-secondary)]">
+                        {t("postMatchPage.metaDifficulty")}
+                      </dt>
+                      <dd className="font-mono font-medium text-[var(--ps-text)] tabular-nums">
+                        {drillCurrentCard.difficulty.toFixed(1)}
+                      </dd>
+                    </div>
+                    <div className="flex items-center justify-between gap-2 py-2">
+                      <dt className="text-[var(--ps-text-secondary)]">
+                        {t("postMatchPage.metaReps")}
+                      </dt>
+                      <dd className="font-mono font-medium text-[var(--ps-text)] tabular-nums">
+                        {drillCurrentCard.reps} {t("postMatchPage.unitTimes")}
+                      </dd>
+                    </div>
+                    <div className="flex items-center justify-between gap-2 py-2">
+                      <dt className="text-[var(--ps-text-secondary)]">
+                        {t("postMatchPage.metaLapses")}
+                      </dt>
+                      <dd
+                        className="font-mono font-medium tabular-nums"
+                        style={{
+                          color:
+                            drillCurrentCard.lapses > 0
+                              ? "var(--ps-negative)"
+                              : "var(--ps-positive)",
+                        }}
+                      >
+                        {drillCurrentCard.lapses} {t("postMatchPage.unitTimes")}
+                      </dd>
+                    </div>
+                  </dl>
+                </div>
+
+                {/* Cached Source Slide Thumbnail (revealed after answering) */}
+                {drillCurrentCard.documentId && (
+                  <div className="ps-surface-card space-y-2.5 p-4">
+                    <div className="flex items-center gap-1.5 text-xs text-[var(--ps-text-secondary)]">
+                      <BookOpen className="h-3.5 w-3.5 shrink-0 text-[var(--ps-accent)]" />
+                      <span className="truncate font-medium tabular-nums">
+                        {`${drillCurrentCard.sourceTitle} · P.${drillCurrentCard.pageNumber}`}
+                      </span>
+                    </div>
+                    {!drillSlideUnlocked ? (
+                      <div className="flex h-36 items-center justify-center rounded-lg border border-dashed border-[var(--ps-hairline-strong)] bg-[var(--ps-raised)]/40 p-4 text-center text-[11px] leading-relaxed text-[var(--ps-text-muted)]">
+                        {t("postMatchPage.drillSlideRevealHint")}
+                      </div>
+                    ) : drillSlideImg ? (
+                      <img
+                        src={drillSlideImg}
+                        alt="Original Slide"
+                        className="w-full rounded-lg border border-[var(--ps-hairline)] object-contain"
+                      />
+                    ) : (
+                      <div className="flex h-36 items-center justify-center rounded-lg border border-dashed border-[var(--ps-hairline-strong)] p-4 text-center text-[11px] leading-relaxed text-[var(--ps-text-muted)]">
+                        {t("postMatchPage.noSlideImageHint")}
                       </div>
                     )}
                   </div>
                 )}
-              </div>
-
-              {/* Drill Slide Preview (revealed after answering so it does not spoil the prompt) */}
-              <div className="col-span-12 space-y-2.5 rounded-xl border border-[var(--ps-hairline)] bg-[var(--ps-card)] p-4 lg:col-span-5">
-                <div className="flex items-center justify-between text-xs text-[var(--ps-text-secondary)]">
-                  <span className="flex items-center gap-1.5 font-medium">
-                    <BookOpen className="h-3.5 w-3.5 text-[var(--ps-accent)]" />
-                    <span className="tabular-nums">
-                      {`${drillCurrentCard.sourceTitle} · P.${drillCurrentCard.pageNumber}`}
-                    </span>
-                  </span>
-                </div>
-                {!drillSlideUnlocked ? (
-                  <div className="flex h-64 items-center justify-center rounded-lg border border-dashed border-[var(--ps-hairline-strong)] bg-[var(--ps-raised)]/40 p-6 text-center text-xs text-[var(--ps-text-muted)]">
-                    {t("postMatchPage.drillSlideRevealHint")}
-                  </div>
-                ) : drillSlideImg ? (
-                  <img
-                    src={drillSlideImg}
-                    alt="Original Slide"
-                    className="w-full rounded-lg border border-[var(--ps-hairline)] object-contain"
-                  />
-                ) : (
-                  <div className="flex h-64 items-center justify-center rounded-lg border border-dashed border-[var(--ps-hairline-strong)] p-6 text-center text-xs text-[var(--ps-text-muted)]">
-                    {t("postMatchPage.noSlideImageHint")}
-                  </div>
-                )}
-              </div>
+              </aside>
             </div>
           )}
         </div>

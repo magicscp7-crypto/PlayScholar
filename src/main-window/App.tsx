@@ -146,6 +146,7 @@ export function App() {
   const [resetNotice, setResetNotice] = useState<string | null>(null);
   const [sessionReport, setSessionReport] = useState<GameSessionReport | null>(null);
   const [hoveredDayIdx, setHoveredDayIdx] = useState<number | null>(null);
+  const [deckFilter, setDeckFilter] = useState<"all" | "due">("all");
 
   const [stats, setStats] = useState<TodayStats>({
     reviewedToday: 0,
@@ -459,12 +460,73 @@ export function App() {
     [...studyNav, ...systemNav].find((n) => n.id === activeTab)?.label ?? t("appName");
 
   const totalSafe = Math.max(1, progress.totalCards);
-  const masteryPct = Math.round((progress.masteredCards / totalSafe) * 100);
+  const masteredPct =
+    progress.totalCards > 0
+      ? Number(((progress.masteredCards / totalSafe) * 100).toFixed(1))
+      : 0;
   const historyPoints =
     progress.dailyHistory.length > 0
       ? progress.dailyHistory
       : Array.from({ length: 14 }, (_, i) => ({ date: `${i + 1}`, count: 0 }));
   const maxDailyCount = Math.max(1, ...historyPoints.map((d) => d.count));
+  const avgDailyCount = (
+    historyPoints.reduce((acc, d) => acc + d.count, 0) / Math.max(1, historyPoints.length)
+  ).toFixed(1);
+  const activeProfile = profiles.find((p) => p.id === overlay.activeProfileId) ?? profiles[0] ?? null;
+  const formattedToday = new Intl.DateTimeFormat(i18n.language || "zh-CN", {
+    year: "numeric",
+    month: "long",
+    day: "numeric",
+    weekday: "short",
+  }).format(new Date());
+  const sortedDecks = [...decks].sort(
+    (a, b) => b.dueCount - a.dueCount || b.cardCount - a.cardCount,
+  );
+  const dueDecksCount = decks.filter((d) => d.dueCount > 0).length;
+  const visibleDecks =
+    deckFilter === "due" ? sortedDecks.filter((d) => d.dueCount > 0) : sortedDecks;
+  const stabilityRows = [
+    {
+      key: "mastered",
+      label: t("mainApp.distMastered"),
+      count: progress.masteredCards,
+      color: "var(--ps-positive)",
+    },
+    {
+      key: "learning",
+      label: t("mainApp.distLearning"),
+      count: progress.learningCards,
+      color: "var(--ps-warning)",
+    },
+    {
+      key: "new",
+      label: t("mainApp.distNew"),
+      count: progress.newCards,
+      color: "var(--ps-info)",
+    },
+    {
+      key: "flagged",
+      label: t("mainApp.distFlagged"),
+      count: progress.flaggedCount,
+      color: "var(--ps-negative)",
+    },
+  ];
+
+  const handleStartDeckReview = (deck: DeckRecord) => {
+    setSelectedDeckId(deck.id);
+    if (deck.dueCount > 0) {
+      const nextIds = [deck.id];
+      setOverlayDeckIds(nextIds);
+      void saveOverlayDeckIds(nextIds).catch((err) => {
+        console.error("[App] saveOverlayDeckIds failed:", err);
+      });
+      if (!overlay.visible) {
+        void handleToggleOverlay();
+      }
+    } else {
+      setActiveTab("decks");
+    }
+  };
 
   const renderNavButton = (item: {
     id: NavTab;
@@ -477,24 +539,34 @@ export function App() {
     return (
       <button
         key={item.id}
-        data-active={active ? "true" : "false"}
         onClick={() => setActiveTab(item.id)}
-        className="ps-nav-item flex h-8 w-full items-center justify-between rounded-md px-2.5 text-[13.5px]"
+        className="relative flex h-9 w-full items-center justify-between rounded-md px-3 text-[13.5px] transition-colors hover:bg-[var(--ps-raised)]"
         style={{
+          backgroundColor: active ? "var(--ps-accent-soft)" : undefined,
           color: active ? "var(--ps-text)" : "var(--ps-text-secondary)",
           fontWeight: active ? 500 : 400,
         }}
       >
+        {active && (
+          <span
+            aria-hidden="true"
+            className="absolute top-1.5 bottom-1.5 left-0 w-[2px] rounded-r-full"
+            style={{ backgroundColor: "var(--ps-accent)" }}
+          />
+        )}
         <span className="flex items-center gap-2.5">
           <Icon
             className="h-4 w-4 shrink-0"
-            strokeWidth={1.5}
-            style={{ color: active ? "var(--ps-text)" : "var(--ps-text-muted)" }}
+            strokeWidth={1.6}
+            style={{ color: active ? "var(--ps-accent)" : "var(--ps-text-muted)" }}
           />
           <span>{item.label}</span>
         </span>
         {item.count !== undefined && item.count > 0 && (
-          <span className="font-mono text-[11px] tabular-nums" style={{ color: "var(--ps-text-muted)" }}>
+          <span
+            className="font-mono text-[11px] tabular-nums"
+            style={{ color: active ? "var(--ps-accent)" : "var(--ps-text-muted)" }}
+          >
             {item.count}
           </span>
         )}
@@ -504,164 +576,159 @@ export function App() {
 
   return (
     <div className="flex h-screen" style={{ backgroundColor: "var(--ps-page)", color: "var(--ps-text)" }}>
-      {/* Flat Native Sidebar — 228px, zero boxed cards */}
-      <aside className="ps-sidebar flex w-[228px] shrink-0 flex-col">
-        <div
-          className="flex h-13 items-center px-5"
-          style={{ borderBottom: "1px solid var(--ps-hairline)" }}
-        >
+      {/* Refined Sidebar — 224px editorial rail */}
+      <aside className="ps-sidebar flex w-[224px] shrink-0 flex-col">
+        <div className="flex h-14 items-center gap-2.5 px-4">
+          <span
+            className="flex h-6 w-6 shrink-0 items-center justify-center rounded-[6px]"
+            style={{ backgroundColor: "var(--ps-accent)", color: "var(--ps-accent-ink)" }}
+          >
+            <BookOpen className="h-3.5 w-3.5" strokeWidth={2.2} />
+          </span>
           <span className="text-[15px] font-semibold tracking-tight">{t("appName")}</span>
         </div>
 
-        <nav className="flex-1 overflow-y-auto px-3 py-4">
-          <div className="mb-1.5 px-2.5 text-[11px]" style={{ color: "var(--ps-text-muted)" }}>
+        <nav className="flex-1 overflow-y-auto px-3 py-3">
+          <div className="mb-1.5 px-3 text-[11px]" style={{ color: "var(--ps-text-muted)" }}>
             {t("mainApp.navStudyGroup")}
           </div>
           <div className="space-y-0.5">{studyNav.map(renderNavButton)}</div>
 
-          <div className="mb-1.5 mt-6 px-2.5 text-[11px]" style={{ color: "var(--ps-text-muted)" }}>
+          <div className="mt-6 mb-1.5 px-3 text-[11px]" style={{ color: "var(--ps-text-muted)" }}>
             {t("mainApp.navSystemGroup")}
           </div>
           <div className="space-y-0.5">{systemNav.map(renderNavButton)}</div>
         </nav>
 
-        {/* Bottom-Left Controls: Compact Overlay Config Trigger + Launcher + Global Preferences */}
+        {/* Clean Sidebar Footer: FSRS-5 Ready + Compact Overlay & Preferences */}
         <div
-          className="space-y-2 p-3"
+          className="space-y-2.5 px-3.5 py-3"
           style={{ borderTop: "1px solid var(--ps-hairline)" }}
         >
-          <button
-            type="button"
-            onClick={() => setShowOverlayConfig(true)}
-            className="ps-row-hover flex w-full items-center justify-between gap-2 rounded-md border px-2.5 py-2 text-left transition"
-            style={{
-              borderColor: "var(--ps-hairline)",
-              backgroundColor: "var(--ps-card)",
-            }}
-            title={t("mainApp.overlayConfigTitle")}
-          >
-            <div className="min-w-0 flex-1">
-              <div className="text-[12px] font-medium leading-tight" style={{ color: "var(--ps-text)" }}>
-                {t("mainApp.overlayConfigLabel")}
-              </div>
-              <div
-                className="mt-0.5 truncate text-[10.5px] leading-tight"
-                style={{ color: "var(--ps-text-muted)" }}
-              >
-                {(() => {
-                  const deckLabel =
-                    overlayDeckIds.length === 0
-                      ? t("mainApp.allDecks")
-                      : overlayDeckIds.length === 1
-                        ? decks.find((d) => d.id === overlayDeckIds[0])?.name ?? "1"
-                        : t("mainApp.deckCount", { count: overlayDeckIds.length });
-                  const modeLabel =
-                    overlayStudyMode === "dynamic"
-                      ? t("mainApp.modeDynamic")
-                      : overlayStudyMode === "mixed"
-                        ? t("mainApp.modeMixed")
-                        : t("mainApp.modeStatic");
-                  return `${deckLabel} / ${modeLabel}`;
-                })()}
-              </div>
+          <div className="flex items-center justify-between gap-2 px-0.5">
+            <div
+              className="flex min-w-0 items-center gap-1.5 text-xs font-medium"
+              style={{ color: "var(--ps-text-secondary)" }}
+            >
+              <span
+                className="h-2 w-2 shrink-0 rounded-full"
+                style={{
+                  backgroundColor: overlay.visible
+                    ? "var(--ps-positive)"
+                    : "var(--ps-text-muted)",
+                }}
+              />
+              <span className="whitespace-nowrap">
+                {overlay.visible ? t("mainApp.sidebarOverlayActive") : t("mainApp.sidebarStandby")}
+              </span>
             </div>
-            <SlidersHorizontal
-              className="h-3.5 w-3.5 shrink-0"
-              strokeWidth={1.6}
-              style={{ color: "var(--ps-text-muted)" }}
-            />
-          </button>
 
-          <button
-            onClick={() => void handleToggleOverlay()}
-            className="ps-btn-primary flex h-9 w-full items-center justify-center gap-1.5 rounded-md px-3 text-xs font-medium"
-          >
-            {overlay.visible ? (
-              <EyeOff className="h-3.5 w-3.5" strokeWidth={1.5} />
-            ) : (
-              <Eye className="h-3.5 w-3.5" strokeWidth={1.5} />
+            <div className="flex shrink-0 items-center gap-0.5">
+              <button
+                type="button"
+                onClick={toggleTheme}
+                className="flex h-7 w-7 items-center justify-center rounded-md transition-colors hover:bg-[var(--ps-raised)]"
+                style={{ color: "var(--ps-text-muted)" }}
+                title={effectiveMode === "dark" ? t("mainApp.switchToLight") : t("mainApp.switchToDark")}
+                aria-label={effectiveMode === "dark" ? t("mainApp.switchToLight") : t("mainApp.switchToDark")}
+              >
+                {effectiveMode === "dark" ? (
+                  <Sun className="h-3.5 w-3.5" strokeWidth={1.6} />
+                ) : (
+                  <Moon className="h-3.5 w-3.5" strokeWidth={1.6} />
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={toggleLanguage}
+                className="flex h-7 w-7 items-center justify-center rounded-md transition-colors hover:bg-[var(--ps-raised)]"
+                style={{ color: "var(--ps-text-muted)" }}
+                title={t("common.language")}
+                aria-label={t("common.language")}
+              >
+                <Languages className="h-3.5 w-3.5" strokeWidth={1.6} />
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowOverlayConfig(true)}
+                className="flex h-7 w-7 items-center justify-center rounded-md transition-colors hover:bg-[var(--ps-raised)]"
+                style={{ color: "var(--ps-text-muted)" }}
+                title={t("mainApp.overlayConfigTitle")}
+                aria-label={t("mainApp.overlayConfigLabel")}
+              >
+                <SlidersHorizontal className="h-3.5 w-3.5" strokeWidth={1.6} />
+              </button>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => void handleToggleOverlay()}
+              className="ps-btn-secondary flex h-8 flex-1 items-center justify-center gap-1.5 rounded-md px-2.5 text-xs font-medium"
+              style={
+                overlay.visible
+                  ? {
+                      backgroundColor: "var(--ps-accent-soft)",
+                      borderColor: "color-mix(in srgb, var(--ps-accent) 45%, transparent)",
+                      color: "var(--ps-accent)",
+                    }
+                  : undefined
+              }
+            >
+              {overlay.visible ? (
+                <EyeOff className="h-3.5 w-3.5 shrink-0" strokeWidth={1.6} />
+              ) : (
+                <Eye className="h-3.5 w-3.5 shrink-0" strokeWidth={1.6} />
+              )}
+              <span className="truncate">{overlay.visible ? t("overlay.hide") : t("overlay.show")}</span>
+            </button>
+
+            {overlay.visible && (
+              <button
+                type="button"
+                onClick={() => void handleToggleLock()}
+                className="ps-btn-secondary flex h-8 w-8 shrink-0 items-center justify-center rounded-md"
+                style={{ color: overlay.clickThrough ? "var(--ps-text-secondary)" : "var(--ps-accent)" }}
+                title={overlay.clickThrough ? t("mainApp.unlockOverlayHint") : t("mainApp.lockOverlayHint")}
+                aria-label={overlay.clickThrough ? t("mainApp.lockedShort") : t("mainApp.unlockedShort")}
+              >
+                {overlay.clickThrough ? (
+                  <Lock className="h-3.5 w-3.5" strokeWidth={1.6} />
+                ) : (
+                  <Unlock className="h-3.5 w-3.5" strokeWidth={1.6} />
+                )}
+              </button>
             )}
-            <span>{overlay.visible ? t("overlay.hide") : t("overlay.show")}</span>
-          </button>
-
-          {overlay.visible && (
-            <button
-              onClick={() => void handleToggleLock()}
-              className="ps-btn-secondary flex h-8 w-full items-center justify-center gap-1.5 rounded-md px-2.5 text-xs"
-              style={{ color: overlay.clickThrough ? "var(--ps-text-secondary)" : "var(--ps-accent)" }}
-              title={overlay.clickThrough ? t("mainApp.unlockOverlayHint") : t("mainApp.lockOverlayHint")}
-            >
-              {overlay.clickThrough ? (
-                <Lock className="h-3.5 w-3.5" strokeWidth={1.5} />
-              ) : (
-                <Unlock className="h-3.5 w-3.5" strokeWidth={1.5} />
-              )}
-              <span>{overlay.clickThrough ? t("mainApp.lockedShort") : t("mainApp.unlockedShort")}</span>
-            </button>
-          )}
-
-          <div className="grid grid-cols-2 gap-1.5">
-            <button
-              onClick={toggleTheme}
-              className="ps-btn-secondary flex h-8 items-center justify-center gap-1.5 rounded-md px-2 text-xs"
-              style={{ color: "var(--ps-text-secondary)" }}
-              title={effectiveMode === "dark" ? t("mainApp.switchToLight") : t("mainApp.switchToDark")}
-            >
-              {effectiveMode === "dark" ? (
-                <>
-                  <Sun className="h-3.5 w-3.5 shrink-0" strokeWidth={1.5} />
-                  <span>{t("theme.modeLight")}</span>
-                </>
-              ) : (
-                <>
-                  <Moon className="h-3.5 w-3.5 shrink-0" strokeWidth={1.5} />
-                  <span>{t("theme.modeDark")}</span>
-                </>
-              )}
-            </button>
-
-            <button
-              onClick={toggleLanguage}
-              className="ps-btn-secondary flex h-8 items-center justify-center gap-1 rounded-md px-2 text-xs"
-              style={{ color: "var(--ps-text-secondary)" }}
-            >
-              <Languages className="h-3.5 w-3.5 shrink-0" strokeWidth={1.5} />
-              <span>{t("common.language")}</span>
-            </button>
           </div>
         </div>
       </aside>
 
-      {/* Right Workspace: Minimal Top Header + Flat Canvas */}
+      {/* Right Workspace */}
       <div className="flex min-w-0 flex-1 flex-col">
-        <header
-          className="flex h-13 shrink-0 items-center justify-between px-8"
-          style={{ borderBottom: "1px solid var(--ps-hairline)" }}
-        >
-          <div className="flex items-center gap-3">
+        {activeTab !== "dashboard" && (
+          <header
+            className="flex h-13 shrink-0 items-center justify-between px-8"
+            style={{ borderBottom: "1px solid var(--ps-hairline)" }}
+          >
             <span className="text-sm font-medium">{currentTabTitle}</span>
-            {activeTab === "dashboard" && (
-              <span className="text-xs" style={{ color: "var(--ps-text-muted)" }}>
-                {t("mainApp.localFsrsTag")}
-              </span>
-            )}
-          </div>
-          <div className="flex items-center gap-2">
-            {overlay.visible && (
-              <button
-                onClick={() =>
-                  void resetOverlayPosition()
-                    .then(setOverlay)
-                    .catch((err) => console.error("[App] resetOverlayPosition failed:", err))
-                }
-                className="ps-btn-secondary h-7 rounded-md px-2.5 text-[11px]"
-                title={t("mainApp.resetOverlayPosHint")}
-              >
-                {t("mainApp.resetOverlayPos")}
-              </button>
-            )}
-          </div>
-        </header>
+            <div className="flex items-center gap-2">
+              {overlay.visible && (
+                <button
+                  onClick={() =>
+                    void resetOverlayPosition()
+                      .then(setOverlay)
+                      .catch((err) => console.error("[App] resetOverlayPosition failed:", err))
+                  }
+                  className="ps-btn-secondary h-7 rounded-md px-2.5 text-[11px]"
+                  title={t("mainApp.resetOverlayPosHint")}
+                >
+                  {t("mainApp.resetOverlayPos")}
+                </button>
+              )}
+            </div>
+          </header>
+        )}
 
         {(overlay.uipiBlocked || (overlay.hotkeyConflicts && overlay.hotkeyConflicts.length > 0)) && (
           <div
@@ -681,134 +748,222 @@ export function App() {
           </div>
         )}
 
-        <main className="flex-1 overflow-y-auto px-10 py-9">
-          <div className="mx-auto max-w-4xl">
-            {activeTab === "dashboard" ? (
-              <div className="space-y-10">
-                {resetNotice && (
-                  <div
-                    className="border-b pb-3 text-xs"
-                    style={{ borderColor: "var(--ps-hairline)", color: "var(--ps-text-secondary)" }}
-                  >
-                    {resetNotice}
-                  </div>
-                )}
+        <main className="flex-1 overflow-y-auto">
+          {activeTab === "dashboard" ? (
+            <div className="mx-auto max-w-[1160px] space-y-6 px-7 py-6">
+              {/* Top Editorial Header */}
+              <div className="flex flex-wrap items-start justify-between gap-4">
+                <div>
+                  <h1 className="text-[22px] font-semibold tracking-tight leading-tight">
+                    {t("mainApp.overviewTitle")}
+                  </h1>
+                  <p className="mt-1 text-xs" style={{ color: "var(--ps-text-muted)" }}>
+                    {formattedToday} · {t("mainApp.localFsrsTag")}
+                  </p>
+                </div>
 
-                {/* 1. Flat 4-Column Ledger Strip (Zero rounded stat boxes) */}
-                <section
-                  className="grid grid-cols-4 divide-x py-5"
+                <div className="flex flex-wrap items-center gap-2.5">
+                  {overlay.visible && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void resetOverlayPosition()
+                          .then(setOverlay)
+                          .catch((err) => console.error("[App] resetOverlayPosition failed:", err))
+                      }
+                      className="ps-btn-secondary h-9 rounded-lg px-3 text-xs"
+                      title={t("mainApp.resetOverlayPosHint")}
+                    >
+                      {t("mainApp.resetOverlayPos")}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab("decks")}
+                    className="ps-btn-secondary h-9 rounded-lg px-3.5 text-xs font-medium"
+                  >
+                    {t("mainApp.importDeck")}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleToggleOverlay()}
+                    className="ps-btn-primary h-9 rounded-lg px-4 text-xs font-medium"
+                  >
+                    {overlay.visible
+                      ? t("overlay.hide")
+                      : progress.dueCount > 0
+                        ? t("mainApp.startTodayReview")
+                        : t("overlay.show")}
+                  </button>
+                </div>
+              </div>
+
+              {resetNotice && (
+                <div
+                  className="rounded-lg border px-4 py-2.5 text-xs"
                   style={{
-                    borderTop: "1px solid var(--ps-hairline)",
-                    borderBottom: "1px solid var(--ps-hairline)",
                     borderColor: "var(--ps-hairline)",
+                    backgroundColor: "var(--ps-card)",
+                    color: "var(--ps-text-secondary)",
                   }}
                 >
-                  <div className="pr-6">
-                    <div className="text-xs" style={{ color: "var(--ps-text-muted)" }}>
-                      {t("dashboard.dueNow")}
-                    </div>
-                    <div className="mt-2 text-[32px] font-medium leading-none tabular-nums">
+                  {resetNotice}
+                </div>
+              )}
+
+              {/* 1. Connected 4-Column KPI Ledger */}
+              <section className="ps-surface-card grid grid-cols-2 divide-y divide-[var(--ps-hairline)] lg:grid-cols-4 lg:divide-x lg:divide-y-0">
+                {/* Col 1: Due Today */}
+                <div className="px-5 py-4">
+                  <div className="text-xs" style={{ color: "var(--ps-text-muted)" }}>
+                    {t("mainApp.kpiDueToday")}
+                  </div>
+                  <div className="mt-2 flex items-baseline gap-1.5">
+                    <span className="text-[28px] leading-none font-semibold tabular-nums">
                       {progress.dueCount}
-                    </div>
+                    </span>
+                    <span className="text-xs" style={{ color: "var(--ps-text-muted)" }}>
+                      {t("mainApp.cardsUnit")}
+                    </span>
                   </div>
-                  <div className="px-6" style={{ borderColor: "var(--ps-hairline)" }}>
-                    <div className="text-xs" style={{ color: "var(--ps-text-muted)" }}>
-                      {t("dashboard.reviewedToday")}
-                    </div>
-                    <div
-                      className="mt-2 text-[32px] font-medium leading-none tabular-nums"
-                      style={{ color: "var(--ps-accent)" }}
+                  <div className="mt-2 text-xs tabular-nums" style={{ color: "var(--ps-text-muted)" }}>
+                    <span style={{ color: "var(--ps-info)" }}>
+                      {t("mainApp.kpiDueSubNew", { count: progress.newCards })}
+                    </span>
+                    <span className="mx-1.5">/</span>
+                    <span>{t("mainApp.kpiDueSubDue", { count: progress.dueCount })}</span>
+                  </div>
+                </div>
+
+                {/* Col 2: Mastery Rate */}
+                <div className="px-5 py-4">
+                  <div className="text-xs" style={{ color: "var(--ps-text-muted)" }}>
+                    {t("mainApp.kpiMasteryRate")}
+                  </div>
+                  <div className="mt-2 flex items-baseline gap-1">
+                    <span className="text-[28px] leading-none font-semibold tabular-nums">
+                      {masteredPct}%
+                    </span>
+                  </div>
+                  <div className="mt-2 text-xs tabular-nums" style={{ color: "var(--ps-text-muted)" }}>
+                    {t("mainApp.kpiMasteredOfTotal", {
+                      mastered: progress.masteredCards,
+                      total: progress.totalCards,
+                    })}
+                  </div>
+                </div>
+
+                {/* Col 3: Study Streak */}
+                <div className="px-5 py-4">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs" style={{ color: "var(--ps-text-muted)" }}>
+                      {t("mainApp.kpiStreak")}
+                    </span>
+                    <span
+                      className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium tabular-nums"
+                      style={{
+                        color:
+                          progress.streakFreezes > 0
+                            ? "var(--ps-accent)"
+                            : "var(--ps-text-muted)",
+                        backgroundColor:
+                          progress.streakFreezes > 0
+                            ? "var(--ps-accent-soft)"
+                            : "var(--ps-raised)",
+                      }}
+                      title={t("dashboard.streakFreezeTooltip", {
+                        count: progress.streakFreezes,
+                        max: 2,
+                      })}
                     >
-                      {progress.reviewedToday}
-                    </div>
+                      <Snowflake className="h-3 w-3 shrink-0" strokeWidth={1.75} />
+                      <span>{t("mainApp.freezeBadge", { count: progress.streakFreezes })}</span>
+                    </span>
                   </div>
-                  <div className="px-6" style={{ borderColor: "var(--ps-hairline)" }}>
-                    <div className="text-xs" style={{ color: "var(--ps-text-muted)" }}>
-                      {t("mainApp.streakLabel")}
-                    </div>
-                    <div className="mt-2 flex items-baseline gap-1.5">
-                      <span className="text-[32px] font-medium leading-none tabular-nums">
-                        {progress.streakDays}
-                      </span>
-                      <span className="text-xs" style={{ color: "var(--ps-text-muted)" }}>
-                        {t("mainApp.daysUnit")}
-                      </span>
+                  <div className="mt-2 flex items-baseline gap-1.5">
+                    <span className="text-[28px] leading-none font-semibold tabular-nums">
+                      {progress.streakDays}
+                    </span>
+                    <span className="text-xs" style={{ color: "var(--ps-text-muted)" }}>
+                      {t("mainApp.daysUnit")}
+                    </span>
+                  </div>
+                  <div className="mt-2 text-xs tabular-nums" style={{ color: "var(--ps-text-muted)" }}>
+                    {t("mainApp.todayCompleted", { count: progress.reviewedToday })}
+                  </div>
+                </div>
+
+                {/* Col 4: Total Reviews & Accuracy */}
+                <div className="px-5 py-4">
+                  <div className="text-xs" style={{ color: "var(--ps-text-muted)" }}>
+                    {t("mainApp.kpiTotalReviews")}
+                  </div>
+                  <div className="mt-2 flex items-baseline gap-1.5">
+                    <span className="text-[28px] leading-none font-semibold tabular-nums">
+                      {progress.totalReviews}
+                    </span>
+                    <span className="text-xs" style={{ color: "var(--ps-text-muted)" }}>
+                      {t("mainApp.reviewsUnit")}
+                    </span>
+                  </div>
+                  <div className="mt-2 text-xs tabular-nums" style={{ color: "var(--ps-text-muted)" }}>
+                    <span
+                      style={{
+                        color:
+                          progress.totalReviews > 0 && progress.accuracyPct >= 80
+                            ? "var(--ps-positive)"
+                            : "var(--ps-text-secondary)",
+                      }}
+                    >
+                      {t("mainApp.accuracyInline", {
+                        pct: progress.totalReviews > 0 ? `${progress.accuracyPct}%` : "—",
+                      })}
+                    </span>
+                  </div>
+                </div>
+              </section>
+
+              {/* 2. 2-Column Data Row: 14-Day FSRS Bar Chart + Memory Stability Distribution */}
+              <section className="grid grid-cols-12 gap-5">
+                {/* Left: 14-Day FSRS Activity Chart */}
+                <div className="ps-surface-card col-span-12 flex flex-col justify-between p-5 lg:col-span-7">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h2 className="text-[13.5px] font-medium">{t("mainApp.chart14dTitle")}</h2>
+                    <div className="flex items-center gap-2.5">
                       <span
-                        className="ml-1.5 inline-flex items-center gap-1 self-center rounded px-1.5 py-0.5 text-xs tabular-nums"
-                        style={{
-                          color:
-                            progress.streakFreezes > 0
-                              ? "var(--ps-accent)"
-                              : "var(--ps-text-muted)",
-                          backgroundColor: "var(--ps-raised)",
-                        }}
-                        title={t("dashboard.streakFreezeTooltip", {
-                          count: progress.streakFreezes,
-                          max: 2,
-                        })}
+                        className="font-mono text-[11.5px] tabular-nums"
+                        style={{ color: "var(--ps-text-muted)" }}
                       >
-                        <Snowflake size={13} strokeWidth={1.75} className="shrink-0" />
-                        <span>{progress.streakFreezes}</span>
+                        {hoveredDayIdx !== null
+                          ? `${historyPoints[hoveredDayIdx].date}: ${t("mainApp.reviewCountShort", { count: historyPoints[hoveredDayIdx].count })}`
+                          : t("mainApp.chartPeakAvg", { peak: maxDailyCount, avg: avgDailyCount })}
                       </span>
-                    </div>
-                  </div>
-                  <div className="pl-6" style={{ borderColor: "var(--ps-hairline)" }}>
-                    <div className="text-xs" style={{ color: "var(--ps-text-muted)" }}>
-                      {t("mainApp.accuracyLabel")}
-                    </div>
-                    <div className="mt-2 flex items-baseline gap-1">
-                      <span className="text-[32px] font-medium leading-none tabular-nums">
-                        {progress.totalReviews > 0 ? progress.accuracyPct : "—"}
-                      </span>
-                      {progress.totalReviews > 0 && (
-                        <span className="text-xs" style={{ color: "var(--ps-text-muted)" }}>
-                          %
-                        </span>
-                      )}
-                    </div>
-                  </div>
-                </section>
 
-                {/* 2. Study Progress (Flat editorial section with 14-day chart + deck table + reset) */}
-                <section className="space-y-6 pb-8" style={{ borderBottom: "1px solid var(--ps-hairline)" }}>
-                  <div className="flex flex-wrap items-center justify-between gap-3">
-                    <div>
-                      <h2 className="text-base font-medium">{t("mainApp.studyProgressTitle")}</h2>
-                      <p className="mt-0.5 text-xs tabular-nums" style={{ color: "var(--ps-text-muted)" }}>
-                        {t("mainApp.studyProgressSummary", {
-                          pct: masteryPct,
-                          mastered: progress.masteredCards,
-                          total: progress.totalCards,
-                          reviews: progress.totalReviews,
-                        })}
-                      </p>
-                    </div>
-
-                    <div className="flex items-center gap-2">
                       {!confirmResetAll ? (
                         <button
+                          type="button"
                           onClick={() => setConfirmResetAll(true)}
-                          className="ps-btn-secondary flex h-8 items-center gap-1.5 rounded-md px-2.5 text-xs"
-                          style={{ color: "var(--ps-text-secondary)" }}
+                          className="flex h-6 w-6 items-center justify-center rounded transition-colors hover:bg-[var(--ps-raised)]"
+                          style={{ color: "var(--ps-text-muted)" }}
+                          title={t("mainApp.resetProgress")}
+                          aria-label={t("mainApp.resetProgress")}
                         >
-                          <RotateCcw className="h-3.5 w-3.5" strokeWidth={1.5} />
-                          <span>{t("mainApp.resetProgress")}</span>
+                          <RotateCcw className="h-3.5 w-3.5" strokeWidth={1.6} />
                         </button>
                       ) : (
-                        <div className="flex items-center gap-2">
-                          <span className="text-xs" style={{ color: "var(--ps-negative)" }}>
-                            {t("mainApp.confirmResetPrompt")}
-                          </span>
+                        <div className="flex items-center gap-1.5">
                           <button
+                            type="button"
                             onClick={() => void handleResetAllProgress()}
-                            className="h-7 rounded-md px-2.5 text-xs font-medium text-white"
+                            className="h-6 rounded px-2 text-[11px] font-medium text-white"
                             style={{ backgroundColor: "var(--ps-negative)" }}
                           >
                             {t("mainApp.confirmResetBtn")}
                           </button>
                           <button
+                            type="button"
                             onClick={() => setConfirmResetAll(false)}
-                            className="ps-btn-secondary h-7 rounded-md px-2 text-xs"
+                            className="ps-btn-secondary h-6 rounded px-2 text-[11px]"
                           >
                             {t("mainApp.cancel")}
                           </button>
@@ -817,356 +972,571 @@ export function App() {
                     </div>
                   </div>
 
-                  {/* Mastery Bar */}
-                  <div className="space-y-2">
+                  <div className="mt-5">
                     <div
-                      className="flex h-1.5 overflow-hidden rounded-full"
-                      style={{ backgroundColor: "var(--ps-raised)" }}
-                    >
-                      <div
-                        style={{
-                          width: `${(progress.masteredCards / totalSafe) * 100}%`,
-                          backgroundColor: "var(--ps-positive)",
-                        }}
-                      />
-                      <div
-                        style={{
-                          width: `${(progress.learningCards / totalSafe) * 100}%`,
-                          backgroundColor: "var(--ps-accent)",
-                        }}
-                      />
-                    </div>
-                    <div className="flex flex-wrap gap-6 text-xs tabular-nums" style={{ color: "var(--ps-text-secondary)" }}>
-                      <span>
-                        {t("dashboard.masteredCards")}{" "}
-                        <strong className="font-mono font-medium" style={{ color: "var(--ps-text)" }}>
-                          {progress.masteredCards}
-                        </strong>
-                      </span>
-                      <span>
-                        {t("dashboard.learningCards")}{" "}
-                        <strong className="font-mono font-medium" style={{ color: "var(--ps-text)" }}>
-                          {progress.learningCards}
-                        </strong>
-                      </span>
-                      <span>
-                        {t("dashboard.newCards")}{" "}
-                        <strong className="font-mono font-medium" style={{ color: "var(--ps-text)" }}>
-                          {progress.newCards}
-                        </strong>
-                      </span>
-                    </div>
-                  </div>
-
-                  {/* Asymmetric Data Row: 14-day Activity Chart + Per-Deck Mastery List */}
-                  <div className="grid grid-cols-12 gap-10 pt-2">
-                    <div className="col-span-7">
-                      <div className="flex items-center justify-between text-xs">
-                        <span style={{ color: "var(--ps-text-secondary)" }}>
-                          {t("mainApp.history14Days")}
-                        </span>
-                        <span className="font-mono text-[11px] tabular-nums" style={{ color: "var(--ps-text-muted)" }}>
-                          {hoveredDayIdx !== null
-                            ? `${historyPoints[hoveredDayIdx].date}: ${t("mainApp.reviewCountShort", { count: historyPoints[hoveredDayIdx].count })}`
-                            : t("mainApp.peakCount", { count: maxDailyCount })}
-                        </span>
-                      </div>
-
-                      <div
-                        className="relative mt-4 flex h-32 items-end gap-1.5 border-b pb-1"
-                        style={{ borderColor: "var(--ps-hairline)" }}
-                      >
-                        {historyPoints.map((pt, idx) => {
-                          const isToday = idx === historyPoints.length - 1;
-                          const pct =
-                            pt.count > 0 ? Math.max(8, Math.round((pt.count / maxDailyCount) * 100)) : 2;
-                          return (
-                            <div
-                              key={`${pt.date}-${idx}`}
-                              onMouseEnter={() => setHoveredDayIdx(idx)}
-                              onMouseLeave={() => setHoveredDayIdx(null)}
-                              className="flex h-full flex-1 flex-col items-center justify-end"
-                            >
-                              <div
-                                className="w-full rounded-t-[2px] transition-opacity duration-150"
-                                style={{
-                                  height: `${pct}%`,
-                                  backgroundColor:
-                                    pt.count === 0
-                                      ? "var(--ps-hairline-strong)"
-                                      : isToday
-                                        ? "var(--ps-accent)"
-                                        : "var(--ps-text-secondary)",
-                                  opacity:
-                                    hoveredDayIdx === null || hoveredDayIdx === idx ? 1 : 0.45,
-                                }}
-                              />
-                            </div>
-                          );
-                        })}
-                      </div>
-                      <div className="mt-1.5 flex justify-between font-mono text-[10px] tabular-nums" style={{ color: "var(--ps-text-muted)" }}>
-                        <span>{historyPoints[0]?.date}</span>
-                        <span>{historyPoints[6]?.date}</span>
-                        <span style={{ color: "var(--ps-text-secondary)" }}>{t("mainApp.today")}</span>
-                      </div>
-                    </div>
-
-                    <div className="col-span-5">
-                      <div className="text-xs" style={{ color: "var(--ps-text-secondary)" }}>
-                        {t("mainApp.decksProgressTitle")}
-                      </div>
-                      <div className="mt-3 divide-y" style={{ borderColor: "var(--ps-hairline)" }}>
-                        {decks.map((deck) => {
-                          const pct =
-                            deck.cardCount > 0
-                              ? Math.round((deck.masteredCount / deck.cardCount) * 100)
-                              : 0;
-                          return (
-                            <button
-                              key={deck.id}
-                              onClick={() => {
-                                setSelectedDeckId(deck.id);
-                                setActiveTab("decks");
-                              }}
-                              className="ps-row-hover flex w-full items-center justify-between gap-3 py-2.5 px-1 text-left"
-                              style={{ borderColor: "var(--ps-hairline)" }}
-                            >
-                              <div className="min-w-0 flex-1">
-                                <div className="truncate text-xs font-medium">{deck.name}</div>
-                                <div
-                                  className="mt-1.5 h-1 w-full overflow-hidden rounded-full"
-                                  style={{ backgroundColor: "var(--ps-raised)" }}
-                                >
-                                  <div
-                                    className="h-full rounded-full"
-                                    style={{
-                                      width: `${pct}%`,
-                                      backgroundColor:
-                                        pct === 100 ? "var(--ps-positive)" : "var(--ps-accent)",
-                                    }}
-                                  />
-                                </div>
-                              </div>
-                              <div className="shrink-0 text-right font-mono text-[11px] tabular-nums">
-                                <div>{pct}%</div>
-                                <div style={{ color: "var(--ps-text-muted)" }}>
-                                  {deck.masteredCount}/{deck.cardCount}
-                                </div>
-                              </div>
-                            </button>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  </div>
-                </section>
-
-                {/* 3. Active Game Preset Inline Switcher (Flat segmented bar, zero cards) */}
-                <section className="space-y-3 pb-8" style={{ borderBottom: "1px solid var(--ps-hairline)" }}>
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <h2 className="text-sm font-medium">{t("nav.profiles")}</h2>
-                    <span className="text-xs" style={{ color: "var(--ps-text-muted)" }}>
-                      {t("dashboard.borderlessTip")}
-                    </span>
-                  </div>
-                  <div className="flex flex-wrap gap-2">
-                    {profiles.map((profile) => {
-                      const selected = profile.id === overlay.activeProfileId;
-                      return (
-                        <button
-                          key={profile.id}
-                          onClick={() => void handleSelectProfile(profile.id, profile.opacity)}
-                          className="flex h-9 items-center gap-2 rounded-md border px-3 text-xs transition-colors duration-150"
-                          style={{
-                            borderColor: selected ? "var(--ps-accent)" : "var(--ps-hairline-strong)",
-                            backgroundColor: selected ? "var(--ps-raised)" : "transparent",
-                            color: selected ? "var(--ps-text)" : "var(--ps-text-secondary)",
-                            fontWeight: selected ? 500 : 400,
-                          }}
-                        >
-                          {selected && (
-                            <span
-                              className="h-1.5 w-1.5 rounded-full"
-                              style={{ backgroundColor: "var(--ps-accent)" }}
-                            />
-                          )}
-                          <span>{profile.name}</span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                </section>
-
-                {/* 4. 180-Day Heatmap & 14-Day Upcoming Due Forecast */}
-                <StudyAnalyticsPanel
-                  deckId={selectedDeckId === "all" ? undefined : selectedDeckId}
-                  refreshNonce={stats.reviewedToday + stats.totalCards}
-                />
-
-                {/* 5. Due Queue as Clean Hairline-Divided Editorial List (Zero card boxes) */}
-                <section className="space-y-2">
-                  <div className="flex items-center justify-between pb-2">
-                    <h2 className="text-sm font-medium">{t("dashboard.fsrsDemoTitle")}</h2>
-                    <span className="font-mono text-xs tabular-nums" style={{ color: "var(--ps-text-muted)" }}>
-                      {t("mainApp.dueQueueCount", { count: dueCards.length })}
-                    </span>
-                  </div>
-
-                  {dueCards.length === 0 ? (
-                    <div
-                      className="border-t py-10 text-center text-xs"
-                      style={{ borderColor: "var(--ps-hairline)", color: "var(--ps-text-muted)" }}
-                    >
-                      {t("overlay.allCaughtUp")}
-                    </div>
-                  ) : (
-                    <div
-                      className="divide-y border-t border-b"
+                      className="relative flex h-40 items-end gap-2 border-b pb-1.5"
                       style={{ borderColor: "var(--ps-hairline)" }}
                     >
-                      {dueCards.slice(0, 8).map((card) => {
-                        const isRevealed = card.id in revealedQuickCards;
-                        const pickedIdx = quickMcqSelection[card.id];
+                      {historyPoints.map((pt, idx) => {
+                        const isToday = idx === historyPoints.length - 1;
+                        const isPeak = pt.count > 0 && pt.count === maxDailyCount;
+                        const pct =
+                          pt.count > 0
+                            ? Math.max(10, Math.round((pt.count / maxDailyCount) * 86))
+                            : 3;
                         return (
                           <div
-                            key={card.id}
-                            className="py-5"
-                            style={{ borderColor: "var(--ps-hairline)" }}
+                            key={`${pt.date}-${idx}`}
+                            onMouseEnter={() => setHoveredDayIdx(idx)}
+                            onMouseLeave={() => setHoveredDayIdx(null)}
+                            className="flex h-full flex-1 flex-col items-center justify-end gap-1"
                           >
-                            <div className="flex items-center justify-between gap-3 text-xs">
-                              <div className="flex items-center gap-2" style={{ color: "var(--ps-text-muted)" }}>
-                                <span className="ps-kbd">
-                                  {card.cardType === "mcq"
-                                    ? t("mainApp.cardTypeMcq")
-                                    : t("mainApp.cardTypeCloze")}
-                                </span>
-                                <span>{card.sourceTitle}</span>
-                                <span className="font-mono tabular-nums">P.{card.pageNumber}</span>
-                                {card.flaggedForReview && (
-                                  <span style={{ color: "var(--ps-accent)" }}>
-                                    {t("mainApp.flaggedLabel")}
-                                  </span>
-                                )}
-                              </div>
+                            <span
+                              className="font-mono text-[10px] leading-none tabular-nums"
+                              style={{
+                                color:
+                                  hoveredDayIdx === idx || isToday
+                                    ? "var(--ps-text)"
+                                    : "var(--ps-text-muted)",
+                                opacity:
+                                  hoveredDayIdx === idx || isToday || isPeak ? 1 : 0,
+                              }}
+                            >
+                              {pt.count > 0 ? pt.count : ""}
+                            </span>
+                            <div
+                              className="w-full max-w-[20px] rounded-t-[3px] transition-opacity duration-150"
+                              style={{
+                                height: `${pct}%`,
+                                backgroundColor:
+                                  pt.count === 0
+                                    ? "var(--ps-raised)"
+                                    : isToday
+                                      ? "var(--ps-accent)"
+                                      : "color-mix(in srgb, var(--ps-accent) 42%, var(--ps-raised))",
+                                opacity:
+                                  hoveredDayIdx === null || hoveredDayIdx === idx ? 1 : 0.5,
+                              }}
+                            />
+                          </div>
+                        );
+                      })}
+                    </div>
+
+                    <div
+                      className="mt-2 flex items-center gap-2 font-mono text-[10px] tabular-nums"
+                      style={{ color: "var(--ps-text-muted)" }}
+                    >
+                      {historyPoints.map((pt, idx) => {
+                        const isToday = idx === historyPoints.length - 1;
+                        const showLabel = isToday || idx === 0 || idx % 2 === 0;
+                        return (
+                          <span
+                            key={`lbl-${pt.date}-${idx}`}
+                            className="flex-1 truncate text-center"
+                            style={{
+                              color: isToday ? "var(--ps-accent)" : "var(--ps-text-muted)",
+                              fontWeight: isToday ? 500 : 400,
+                            }}
+                          >
+                            {isToday ? t("mainApp.today") : showLabel ? pt.date.slice(5) : ""}
+                          </span>
+                        );
+                      })}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Right: Memory Stability Distribution + Active Profile & Overlay Footer */}
+                <div className="ps-surface-card col-span-12 flex flex-col justify-between p-5 lg:col-span-5">
+                  <div>
+                    <div className="flex items-center justify-between gap-2">
+                      <h2 className="text-[13.5px] font-medium">
+                        {t("mainApp.stabilityDistTitle")}
+                      </h2>
+                      <span
+                        className="font-mono text-xs tabular-nums"
+                        style={{ color: "var(--ps-text-muted)" }}
+                      >
+                        {t("mainApp.totalCardsCount", { count: progress.totalCards })}
+                      </span>
+                    </div>
+
+                    <div className="mt-4 space-y-3.5">
+                      {stabilityRows.map((row) => {
+                        const pct =
+                          progress.totalCards > 0
+                            ? Number(((row.count / totalSafe) * 100).toFixed(1))
+                            : 0;
+                        return (
+                          <div key={row.key} className="space-y-1.5">
+                            <div className="flex items-center justify-between text-xs">
+                              <span style={{ color: "var(--ps-text-secondary)" }}>
+                                {row.label}
+                              </span>
                               <span
-                                className="font-mono text-[11px] tabular-nums"
+                                className="font-mono tabular-nums"
                                 style={{ color: "var(--ps-text-muted)" }}
                               >
-                                {`${
-                                  new Date(card.dueAt).getTime() <= Date.now()
-                                    ? t("mainApp.cardDueNow")
-                                    : t("mainApp.cardDueIn", {
-                                        interval: formatIntervalPreview(new Date(card.dueAt)),
-                                      })
-                                } · ${
-                                  card.reps > 0
-                                    ? t("mainApp.cardReps", { count: card.reps })
-                                    : t("mainApp.cardNew")
-                                }`}
+                                {row.count} · {pct}%
                               </span>
                             </div>
-
-                            <div className="mt-2.5 max-w-[70ch] text-[14.5px] leading-relaxed">
-                              <RichText text={card.question} revealCloze={isRevealed} />
-                            </div>
-
-                            {card.cardType === "mcq" && card.options && (
-                              <div className="mt-3 grid max-w-[70ch] grid-cols-1 gap-1.5 sm:grid-cols-2">
-                                {card.options.map((opt, idx) => {
-                                  const isCorrect = idx === card.correctOptionIndex;
-                                  const isPicked = pickedIdx === idx;
-                                  const toneClass = !isRevealed
-                                    ? "ps-btn-secondary text-left"
-                                    : isCorrect
-                                      ? "border text-left text-[var(--ps-positive)]"
-                                      : isPicked
-                                        ? "border text-left text-[var(--ps-negative)]"
-                                        : "border opacity-60 text-left";
-                                  const toneStyle = !isRevealed
-                                    ? undefined
-                                    : isCorrect
-                                      ? {
-                                          borderColor: "color-mix(in srgb, var(--ps-positive) 50%, transparent)",
-                                          backgroundColor: "var(--ps-positive-soft)",
-                                        }
-                                      : isPicked
-                                        ? {
-                                            borderColor: "color-mix(in srgb, var(--ps-negative) 50%, transparent)",
-                                            backgroundColor: "var(--ps-negative-soft)",
-                                          }
-                                        : {
-                                            borderColor: "var(--ps-hairline)",
-                                          };
-                                  return (
-                                    <button
-                                      key={idx}
-                                      onClick={() => {
-                                        if (!isRevealed) {
-                                          setRevealedQuickCards((p) => ({ ...p, [card.id]: Date.now() }));
-                                          setQuickMcqSelection((p) => ({ ...p, [card.id]: idx }));
-                                        }
-                                      }}
-                                      className={`rounded-lg px-3 py-2 text-xs transition ${toneClass}`}
-                                      style={toneStyle}
-                                    >
-                                      <span className="mr-1.5 font-mono opacity-70">{idx + 1}.</span>
-                                      <RichText text={opt} revealCloze />
-                                    </button>
-                                  );
-                                })}
-                              </div>
-                            )}
-
-                            {isRevealed && card.explanation && (
+                            <div
+                              className="h-1.5 w-full overflow-hidden rounded-full"
+                              style={{ backgroundColor: "var(--ps-raised)" }}
+                            >
                               <div
-                                className="mt-2.5 max-w-[70ch] rounded-lg border px-3 py-2 text-xs"
+                                className="h-full rounded-full transition-all duration-300"
                                 style={{
-                                  borderColor: "var(--ps-hairline)",
-                                  color: "var(--ps-text-secondary)",
+                                  width: `${Math.min(100, pct)}%`,
+                                  backgroundColor: row.color,
                                 }}
-                              >
-                                <RichText text={card.explanation} revealCloze />
-                              </div>
-                            )}
-
-                            <div className="mt-3.5 flex flex-wrap gap-2">
-                              {!isRevealed ? (
-                                <button
-                                  onClick={() =>
-                                    setRevealedQuickCards((p) => ({ ...p, [card.id]: Date.now() }))
-                                  }
-                                  className="ps-btn-primary h-7 rounded-md px-3 text-xs"
-                                >
-                                  {t("overlay.revealAnswer")}
-                                </button>
-                              ) : (
-                                (
-                                  [
-                                    [Rating.Again, "ratings.again"],
-                                    [Rating.Hard, "ratings.hard"],
-                                    [Rating.Good, "ratings.good"],
-                                    [Rating.Easy, "ratings.easy"],
-                                  ] as [Grade, string][]
-                                ).map(([grade, labelKey]) => (
-                                  <button
-                                    key={grade}
-                                    onClick={() => void handleQuickFsrsGrade(card, grade)}
-                                    className="ps-btn-secondary h-7 rounded-md px-2.5 text-xs"
-                                  >
-                                    {t(labelKey)}
-                                  </button>
-                                ))
-                              )}
+                              />
                             </div>
                           </div>
                         );
                       })}
                     </div>
-                  )}
-                </section>
-              </div>
-            ) : (
+                  </div>
+
+                  {/* Bottom Hairline Row: Active Game Profile & Quick Overlay Toggle */}
+                  <div
+                    className="mt-5 flex flex-wrap items-center justify-between gap-2 border-t pt-3.5"
+                    style={{ borderColor: "var(--ps-hairline)" }}
+                  >
+                    <div className="flex min-w-0 items-center gap-2 text-xs">
+                      <span className="shrink-0" style={{ color: "var(--ps-text-muted)" }}>
+                        {t("mainApp.activeProfileLabel")}
+                      </span>
+                      {profiles.length > 0 ? (
+                        <select
+                          aria-label={t("mainApp.activeProfileLabel")}
+                          value={overlay.activeProfileId}
+                          onChange={(e) => {
+                            const next = profiles.find((p) => p.id === e.target.value);
+                            if (next) {
+                              void handleSelectProfile(next.id, next.opacity);
+                            }
+                          }}
+                          className="max-w-[160px] truncate rounded border bg-transparent px-1.5 py-0.5 text-xs font-medium"
+                          style={{
+                            borderColor: "var(--ps-hairline-strong)",
+                            color: "var(--ps-text)",
+                          }}
+                        >
+                          {profiles.map((p) => (
+                            <option
+                              key={p.id}
+                              value={p.id}
+                              style={{ backgroundColor: "var(--ps-card)", color: "var(--ps-text)" }}
+                            >
+                              {p.name}
+                            </option>
+                          ))}
+                        </select>
+                      ) : (
+                        <span className="truncate font-medium" style={{ color: "var(--ps-text)" }}>
+                          {activeProfile?.name ?? overlay.activeProfileId}
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setShowOverlayConfig(true)}
+                        className="ps-btn-secondary h-7 rounded-md px-2 text-[11px]"
+                        title={t("mainApp.overlayConfigTitle")}
+                      >
+                        {t("mainApp.configBtn")}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleToggleOverlay()}
+                        className="ps-btn-secondary flex h-7 items-center gap-1 rounded-md px-2 text-[11px]"
+                        style={
+                          overlay.visible
+                            ? {
+                                backgroundColor: "var(--ps-accent-soft)",
+                                borderColor: "color-mix(in srgb, var(--ps-accent) 45%, transparent)",
+                                color: "var(--ps-accent)",
+                              }
+                            : undefined
+                        }
+                      >
+                        {overlay.visible ? (
+                          <EyeOff className="h-3 w-3" strokeWidth={1.6} />
+                        ) : (
+                          <Eye className="h-3 w-3" strokeWidth={1.6} />
+                        )}
+                        <span>{overlay.visible ? t("overlay.hide") : t("overlay.show")}</span>
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              </section>
+
+              {/* 3. Tabular Active Decks List */}
+              <section className="ps-surface-card overflow-hidden">
+                <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-3.5">
+                  <div className="flex items-center gap-2">
+                    <h2 className="text-[13.5px] font-medium">{t("mainApp.activeDecksTitle")}</h2>
+                    <div className="ml-1 flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => setDeckFilter("all")}
+                        className="rounded-md px-2.5 py-1 text-xs tabular-nums transition-colors"
+                        style={{
+                          backgroundColor:
+                            deckFilter === "all" ? "var(--ps-raised)" : "transparent",
+                          color:
+                            deckFilter === "all" ? "var(--ps-text)" : "var(--ps-text-muted)",
+                          fontWeight: deckFilter === "all" ? 500 : 400,
+                        }}
+                      >
+                        {t("mainApp.filterAllDecks", { count: decks.length })}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setDeckFilter("due")}
+                        className="rounded-md px-2.5 py-1 text-xs tabular-nums transition-colors"
+                        style={{
+                          backgroundColor:
+                            deckFilter === "due" ? "var(--ps-raised)" : "transparent",
+                          color:
+                            deckFilter === "due" ? "var(--ps-text)" : "var(--ps-text-muted)",
+                          fontWeight: deckFilter === "due" ? 500 : 400,
+                        }}
+                      >
+                        {t("mainApp.filterDueToday", { count: dueDecksCount })}
+                      </button>
+                    </div>
+                  </div>
+                  <span className="text-[11.5px]" style={{ color: "var(--ps-text-muted)" }}>
+                    {t("mainApp.sortByDueHint")}
+                  </span>
+                </div>
+
+                {/* Column Header */}
+                <div
+                  className="grid grid-cols-12 items-center gap-3 border-t px-5 py-2 text-[11px] font-medium"
+                  style={{
+                    borderColor: "var(--ps-hairline)",
+                    backgroundColor: "color-mix(in srgb, var(--ps-raised) 50%, transparent)",
+                    color: "var(--ps-text-muted)",
+                  }}
+                >
+                  <div className="col-span-5">{t("mainApp.colDeckName")}</div>
+                  <div className="col-span-2">{t("mainApp.colDueToday")}</div>
+                  <div className="col-span-2">{t("mainApp.colMastery")}</div>
+                  <div className="col-span-1 text-right">{t("mainApp.colTotalCards")}</div>
+                  <div className="col-span-2 text-right">{t("mainApp.colActions")}</div>
+                </div>
+
+                {visibleDecks.length === 0 ? (
+                  <div
+                    className="border-t px-5 py-8 text-center text-xs"
+                    style={{ borderColor: "var(--ps-hairline)", color: "var(--ps-text-muted)" }}
+                  >
+                    {decks.length === 0
+                      ? t("mainApp.noDecksYet")
+                      : t("mainApp.emptyFilterDecks")}
+                  </div>
+                ) : (
+                  <div>
+                    {visibleDecks.map((deck) => {
+                      const pct =
+                        deck.cardCount > 0
+                          ? Number(((deck.masteredCount / deck.cardCount) * 100).toFixed(1))
+                          : 0;
+                      const examDays = computeExamDaysRemaining(deck.examDate);
+                      return (
+                        <div
+                          key={deck.id}
+                          className="grid grid-cols-12 items-center gap-3 border-t px-5 py-3.5 transition-colors hover:bg-[var(--ps-raised)]/50"
+                          style={{ borderColor: "var(--ps-hairline)" }}
+                        >
+                          <div className="col-span-5 min-w-0">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setSelectedDeckId(deck.id);
+                                setActiveTab("decks");
+                              }}
+                              className="block max-w-full truncate text-left text-[13.5px] font-medium hover:underline"
+                              style={{ color: "var(--ps-text)" }}
+                            >
+                              {deck.name}
+                            </button>
+                            {(deck.description || examDays !== null) && (
+                              <div
+                                className="mt-0.5 truncate text-[11.5px]"
+                                style={{ color: "var(--ps-text-muted)" }}
+                              >
+                                {deck.description}
+                                {deck.description && examDays !== null ? " · " : ""}
+                                {examDays !== null && t("decks.daysLeft", { days: examDays })}
+                              </div>
+                            )}
+                          </div>
+
+                          <div className="col-span-2">
+                            <span
+                              className="inline-flex items-center rounded px-2 py-0.5 text-[11.5px] font-medium tabular-nums"
+                              style={
+                                deck.dueCount > 0
+                                  ? {
+                                      backgroundColor: "var(--ps-accent-soft)",
+                                      color: "var(--ps-accent)",
+                                    }
+                                  : {
+                                      backgroundColor: "var(--ps-positive-soft)",
+                                      color: "var(--ps-positive)",
+                                    }
+                              }
+                            >
+                              {deck.dueCount > 0
+                                ? t("mainApp.dueBadge", { count: deck.dueCount })
+                                : t("mainApp.clearedToday")}
+                            </span>
+                          </div>
+
+                          <div className="col-span-2 flex items-center gap-2 font-mono text-xs tabular-nums">
+                            <span style={{ color: "var(--ps-text)" }}>{pct}%</span>
+                            <div
+                              className="hidden h-1 w-14 overflow-hidden rounded-full sm:block"
+                              style={{ backgroundColor: "var(--ps-raised)" }}
+                            >
+                              <div
+                                className="h-full rounded-full"
+                                style={{
+                                  width: `${Math.min(100, pct)}%`,
+                                  backgroundColor:
+                                    pct >= 90 ? "var(--ps-positive)" : "var(--ps-accent)",
+                                }}
+                              />
+                            </div>
+                          </div>
+
+                          <div
+                            className="col-span-1 text-right font-mono text-xs tabular-nums"
+                            style={{ color: "var(--ps-text-secondary)" }}
+                          >
+                            {deck.cardCount}
+                          </div>
+
+                          <div className="col-span-2 flex items-center justify-end gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => handleStartDeckReview(deck)}
+                              className="ps-btn-secondary h-7 rounded-md px-2.5 text-xs font-medium"
+                            >
+                              {deck.dueCount > 0
+                                ? t("mainApp.startReviewBtn")
+                                : t("mainApp.freePracticeBtn")}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setSelectedDeckId(deck.id);
+                                setActiveTab("decks");
+                              }}
+                              className="flex h-7 w-7 items-center justify-center rounded-md transition-colors hover:bg-[var(--ps-raised)]"
+                              style={{ color: "var(--ps-text-muted)" }}
+                              title={t("mainApp.configBtn")}
+                              aria-label={t("mainApp.configBtn")}
+                            >
+                              <SlidersHorizontal className="h-3.5 w-3.5" strokeWidth={1.6} />
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </section>
+
+              {/* 4. 180-Day Study Heatmap (Single compact .ps-surface-card) */}
+              <StudyAnalyticsPanel
+                deckId={selectedDeckId === "all" ? undefined : selectedDeckId}
+                refreshNonce={stats.reviewedToday + stats.totalCards}
+              />
+
+              {/* 5. Inline Quick-Review Due Queue */}
+              <section className="ps-surface-card overflow-hidden">
+                <div className="flex items-center justify-between px-5 py-3.5">
+                  <h2 className="text-[13.5px] font-medium">{t("dashboard.fsrsDemoTitle")}</h2>
+                  <span
+                    className="font-mono text-xs tabular-nums"
+                    style={{ color: "var(--ps-text-muted)" }}
+                  >
+                    {t("mainApp.dueQueueCount", { count: dueCards.length })}
+                  </span>
+                </div>
+
+                {dueCards.length === 0 ? (
+                  <div
+                    className="border-t px-5 py-8 text-center text-xs"
+                    style={{ borderColor: "var(--ps-hairline)", color: "var(--ps-text-muted)" }}
+                  >
+                    {t("overlay.allCaughtUp")}
+                  </div>
+                ) : (
+                  <div
+                    className="divide-y border-t"
+                    style={{ borderColor: "var(--ps-hairline)" }}
+                  >
+                    {dueCards.slice(0, 8).map((card) => {
+                      const isRevealed = card.id in revealedQuickCards;
+                      const pickedIdx = quickMcqSelection[card.id];
+                      return (
+                        <div
+                          key={card.id}
+                          className="px-5 py-4"
+                          style={{ borderColor: "var(--ps-hairline)" }}
+                        >
+                          <div className="flex items-center justify-between gap-3 text-xs">
+                            <div
+                              className="flex items-center gap-2"
+                              style={{ color: "var(--ps-text-muted)" }}
+                            >
+                              <span className="ps-kbd">
+                                {card.cardType === "mcq"
+                                  ? t("mainApp.cardTypeMcq")
+                                  : t("mainApp.cardTypeCloze")}
+                              </span>
+                              <span>{card.sourceTitle}</span>
+                              <span className="font-mono tabular-nums">P.{card.pageNumber}</span>
+                              {card.flaggedForReview && (
+                                <span style={{ color: "var(--ps-accent)" }}>
+                                  {t("mainApp.flaggedLabel")}
+                                </span>
+                              )}
+                            </div>
+                            <span
+                              className="font-mono text-[11px] tabular-nums"
+                              style={{ color: "var(--ps-text-muted)" }}
+                            >
+                              {`${
+                                new Date(card.dueAt).getTime() <= Date.now()
+                                  ? t("mainApp.cardDueNow")
+                                  : t("mainApp.cardDueIn", {
+                                      interval: formatIntervalPreview(new Date(card.dueAt)),
+                                    })
+                              } · ${
+                                card.reps > 0
+                                  ? t("mainApp.cardReps", { count: card.reps })
+                                  : t("mainApp.cardNew")
+                              }`}
+                            </span>
+                          </div>
+
+                          <div className="mt-2.5 max-w-[70ch] text-[14.5px] leading-relaxed">
+                            <RichText text={card.question} revealCloze={isRevealed} />
+                          </div>
+
+                          {card.cardType === "mcq" && card.options && (
+                            <div className="mt-3 grid max-w-[70ch] grid-cols-1 gap-1.5 sm:grid-cols-2">
+                              {card.options.map((opt, idx) => {
+                                const isCorrect = idx === card.correctOptionIndex;
+                                const isPicked = pickedIdx === idx;
+                                const toneClass = !isRevealed
+                                  ? "ps-btn-secondary text-left"
+                                  : isCorrect
+                                    ? "border text-left text-[var(--ps-positive)]"
+                                    : isPicked
+                                      ? "border text-left text-[var(--ps-negative)]"
+                                      : "border opacity-60 text-left";
+                                const toneStyle = !isRevealed
+                                  ? undefined
+                                  : isCorrect
+                                    ? {
+                                        borderColor:
+                                          "color-mix(in srgb, var(--ps-positive) 50%, transparent)",
+                                        backgroundColor: "var(--ps-positive-soft)",
+                                      }
+                                    : isPicked
+                                      ? {
+                                          borderColor:
+                                            "color-mix(in srgb, var(--ps-negative) 50%, transparent)",
+                                          backgroundColor: "var(--ps-negative-soft)",
+                                        }
+                                      : {
+                                          borderColor: "var(--ps-hairline)",
+                                        };
+                                return (
+                                  <button
+                                    key={idx}
+                                    onClick={() => {
+                                      if (!isRevealed) {
+                                        setRevealedQuickCards((p) => ({
+                                          ...p,
+                                          [card.id]: Date.now(),
+                                        }));
+                                        setQuickMcqSelection((p) => ({ ...p, [card.id]: idx }));
+                                      }
+                                    }}
+                                    className={`rounded-lg px-3 py-2 text-xs transition ${toneClass}`}
+                                    style={toneStyle}
+                                  >
+                                    <span className="mr-1.5 font-mono opacity-70">{idx + 1}.</span>
+                                    <RichText text={opt} revealCloze />
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          )}
+
+                          {isRevealed && card.explanation && (
+                            <div
+                              className="mt-2.5 max-w-[70ch] rounded-lg border px-3 py-2 text-xs"
+                              style={{
+                                borderColor: "var(--ps-hairline)",
+                                color: "var(--ps-text-secondary)",
+                              }}
+                            >
+                              <RichText text={card.explanation} revealCloze />
+                            </div>
+                          )}
+
+                          <div className="mt-3.5 flex flex-wrap gap-2">
+                            {!isRevealed ? (
+                              <button
+                                onClick={() =>
+                                  setRevealedQuickCards((p) => ({ ...p, [card.id]: Date.now() }))
+                                }
+                                className="ps-btn-primary h-7 rounded-md px-3 text-xs font-medium"
+                              >
+                                {t("overlay.revealAnswer")}
+                              </button>
+                            ) : (
+                              (
+                                [
+                                  [Rating.Again, "ratings.again"],
+                                  [Rating.Hard, "ratings.hard"],
+                                  [Rating.Good, "ratings.good"],
+                                  [Rating.Easy, "ratings.easy"],
+                                ] as [Grade, string][]
+                              ).map(([grade, labelKey]) => (
+                                <button
+                                  key={grade}
+                                  onClick={() => void handleQuickFsrsGrade(card, grade)}
+                                  className="ps-btn-secondary h-7 rounded-md px-2.5 text-xs"
+                                >
+                                  {t(labelKey)}
+                                </button>
+                              ))
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </section>
+            </div>
+          ) : (
+            <div className="mx-auto max-w-4xl px-10 py-9">
               <Suspense
                 fallback={
                   <div
@@ -1219,8 +1589,8 @@ export function App() {
                   />
                 )}
               </Suspense>
-            )}
-          </div>
+            </div>
+          )}
         </main>
       </div>
       <ManualBridgeModal />
