@@ -1169,8 +1169,8 @@ mod tests {
         let inside = (4 * 10 + 3) * 4;
         assert_eq!(&bgra[inside..inside + 4], &[0, 0, 0, 255]);
 
-        // Outside intersection -> untouched white
-        let outside = (0 * 10 + 0) * 4;
+        // Outside intersection (pixel 0,0) -> untouched white
+        let outside = 0usize;
         assert_eq!(&bgra[outside..outside + 4], &[255, 255, 255, 255]);
     }
 
