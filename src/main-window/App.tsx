@@ -1,6 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
+  ArrowUpCircle,
   BookOpen,
   ClipboardCheck,
   Eye,
@@ -8,6 +9,7 @@ import {
   Flag,
   Gamepad2,
   Grid2x2Check,
+  HelpCircle,
   Languages,
   LayoutDashboard,
   Lock,
@@ -67,6 +69,12 @@ import {
 } from "../shared/ipc/overlay";
 import { setUiLanguage } from "../shared/i18n";
 import { OnboardingModal, shouldShowOnboarding } from "./components/OnboardingModal";
+import { UpdateModal } from "./components/UpdateModal";
+import {
+  checkForAppUpdate,
+  getSkippedUpdateVersion,
+  type AvailableUpdateInfo,
+} from "../shared/updater/appUpdater";
 import { OverlayConfigModal } from "./components/OverlayConfigModal";
 import { StudyAnalyticsPanel } from "./components/StudyAnalyticsPanel";
 import { listGameProfiles, subscribeProfilesChanged } from "../shared/ipc/profiles";
@@ -124,6 +132,9 @@ export function App() {
   const [themeSettings, setThemeSettings] = useState<ThemeSettings>(loadThemeSettings);
   const effectiveMode = resolveEffectiveTheme(themeSettings).resolvedMode;
   const [showOnboarding, setShowOnboarding] = useState<boolean>(shouldShowOnboarding);
+  const [availableUpdate, setAvailableUpdate] = useState<AvailableUpdateInfo | null>(null);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [updateCheckNotice, setUpdateCheckNotice] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<NavTab>("dashboard");
   const [decks, setDecks] = useState<DeckRecord[]>([]);
   const [profiles, setProfiles] = useState<GameProfileRecord[]>([]);
@@ -147,6 +158,47 @@ export function App() {
   const [sessionReport, setSessionReport] = useState<GameSessionReport | null>(null);
   const [hoveredDayIdx, setHoveredDayIdx] = useState<number | null>(null);
   const [deckFilter, setDeckFilter] = useState<"all" | "due">("all");
+
+  // Silent startup update check (3s after launch so startup remains instant)
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      void checkForAppUpdate()
+        .then((info) => {
+          if (info && info.version !== getSkippedUpdateVersion()) {
+            setAvailableUpdate(info);
+          }
+        })
+        .catch(() => {
+          // Silent failure on startup (offline or local dev)
+        });
+    }, 3000);
+    return () => window.clearTimeout(timer);
+  }, []);
+
+  const handleManualCheckUpdate = useCallback(async () => {
+    if (checkingUpdate) return;
+    setCheckingUpdate(true);
+    setUpdateCheckNotice(null);
+    const isEn = i18n.language.toLowerCase().startsWith("en");
+    try {
+      const info = await checkForAppUpdate();
+      if (info) {
+        setAvailableUpdate(info);
+      } else {
+        setUpdateCheckNotice(isEn ? "You're already on the latest version." : "当前已是最新版本。");
+        window.setTimeout(() => setUpdateCheckNotice(null), 4000);
+      }
+    } catch {
+      setUpdateCheckNotice(
+        isEn
+          ? "Could not reach GitHub Releases. Check your network."
+          : "检查更新失败，请检查网络连接。",
+      );
+      window.setTimeout(() => setUpdateCheckNotice(null), 4000);
+    } finally {
+      setCheckingUpdate(false);
+    }
+  }, [checkingUpdate, i18n.language]);
 
   const [stats, setStats] = useState<TodayStats>({
     reviewedToday: 0,
@@ -647,6 +699,27 @@ export function App() {
                 aria-label={t("common.language")}
               >
                 <Languages className="h-3.5 w-3.5" strokeWidth={1.6} />
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleManualCheckUpdate()}
+                disabled={checkingUpdate}
+                className="flex h-7 w-7 items-center justify-center rounded-md transition-colors hover:bg-[var(--ps-raised)] disabled:opacity-50"
+                style={{ color: availableUpdate ? "var(--ps-accent)" : "var(--ps-text-muted)" }}
+                title={i18n.language.toLowerCase().startsWith("en") ? "Check for Updates" : "检查更新"}
+                aria-label={i18n.language.toLowerCase().startsWith("en") ? "Check for Updates" : "检查更新"}
+              >
+                <ArrowUpCircle className={`h-3.5 w-3.5 ${checkingUpdate ? "animate-pulse" : ""}`} strokeWidth={1.6} />
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowOnboarding(true)}
+                className="flex h-7 w-7 items-center justify-center rounded-md transition-colors hover:bg-[var(--ps-raised)]"
+                style={{ color: "var(--ps-text-muted)" }}
+                title={i18n.language.toLowerCase().startsWith("en") ? "Quick Start Guide" : "使用引导"}
+                aria-label={i18n.language.toLowerCase().startsWith("en") ? "Quick Start Guide" : "使用引导"}
+              >
+                <HelpCircle className="h-3.5 w-3.5" strokeWidth={1.6} />
               </button>
               <button
                 type="button"
@@ -1639,7 +1712,27 @@ export function App() {
         <OnboardingModal
           onClose={() => setShowOnboarding(false)}
           onLaunchOverlay={() => void handleToggleOverlay()}
+          onNavigate={(tab) => setActiveTab(tab)}
         />
+      )}
+      {availableUpdate && (
+        <UpdateModal
+          info={availableUpdate}
+          onClose={() => setAvailableUpdate(null)}
+        />
+      )}
+      {updateCheckNotice && (
+        <div
+          role="status"
+          className="fixed right-5 bottom-5 z-50 rounded-lg border px-3.5 py-2 text-xs shadow-lg"
+          style={{
+            backgroundColor: "var(--ps-card)",
+            borderColor: "var(--ps-hairline-strong)",
+            color: "var(--ps-text)",
+          }}
+        >
+          {updateCheckNotice}
+        </div>
       )}
       {sessionReport && (
         <div

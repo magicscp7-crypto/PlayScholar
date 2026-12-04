@@ -1,6 +1,6 @@
 [package]
 name = "playscholar"
-version = "1.0.3"
+version = "1.0.4"
 license = "GPL-3.0-only"
 description = "PlayScholar — Open-source learning-while-playing floating overlay & FSRS study companion"
 authors = ["PlayScholar Contributors"]
@@ -19,6 +19,8 @@ tauri = { version = "2", features = ["tray-icon"] }
 tauri-plugin-global-shortcut = "2"
 tauri-plugin-single-instance = "2"
 tauri-plugin-log = "2"
+tauri-plugin-updater = "2"
+tauri-plugin-process = "2"
 log = "0.4"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

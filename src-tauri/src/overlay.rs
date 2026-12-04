@@ -121,7 +121,7 @@ impl Default for OverlayRuntimeState {
             hover_awake: false,
             panic_hidden: false,
             active_profile_id: "turn_based".to_string(),
-            opacity: 0.86,
+            opacity: 0.68,
             auto_switch_enabled: true,
             mouse_side_mode: "off".to_string(),
             wheel_mode_enabled: false,

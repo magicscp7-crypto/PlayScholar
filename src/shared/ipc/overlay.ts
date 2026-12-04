@@ -28,7 +28,7 @@ const FALLBACK_STATE: OverlayRuntimeState = {
   hoverAwake: false,
   panicHidden: false,
   activeProfileId: "turn_based",
-  opacity: 0.86,
+  opacity: 0.68,
   autoSwitchEnabled: true,
   mouseSideMode: "cycle_confirm_swapped",
   wheelModeEnabled: false,
@@ -84,7 +84,7 @@ export async function setOverlayProfile(
       ...FALLBACK_STATE,
       visible: true,
       activeProfileId: profileId,
-      opacity: opacity ?? 0.86,
+      opacity: opacity ?? 0.68,
     };
   }
   return invoke<OverlayRuntimeState>("set_overlay_profile", {

@@ -287,7 +287,7 @@ export function OverlayApp() {
     hoverAwake: false,
     panicHidden: false,
     activeProfileId: "turn_based",
-    opacity: 0.86,
+    opacity: 0.68,
     autoSwitchEnabled: true,
     mouseSideMode: "cycle_confirm_swapped",
     wheelModeEnabled: false,
@@ -856,7 +856,7 @@ export function OverlayApp() {
   const isActionBar = currentProfile.archetype === "action_bar";
   const isTurnBased = currentProfile.archetype === "turn_based";
 
-  const hudOpacity = Math.max(0.88, overlay.opacity ?? currentProfile.opacity ?? 0.94);
+  const hudOpacity = Math.min(1, Math.max(0.25, overlay.opacity ?? currentProfile.opacity ?? 0.68));
   const hudBackgroundStyle = useMemo(
     () => ({ backgroundColor: `rgba(14, 15, 19, ${hudOpacity})` }),
     [hudOpacity],
@@ -1845,7 +1845,14 @@ export function OverlayApp() {
     const syncSize = () => {
       const measuredHeight = Math.max(el.getBoundingClientRect().height, el.scrollHeight);
       if (measuredHeight <= 0) return;
-      const logicalHeight = Math.min(Math.max(72, Math.ceil(measuredHeight + 24)), 420);
+      const maxWindowHeight = Math.max(
+        480,
+        Math.floor((window.screen?.availHeight || 1080) - 24),
+      );
+      const logicalHeight = Math.min(
+        Math.max(72, Math.ceil(measuredHeight + 16)),
+        maxWindowHeight,
+      );
       void getCurrentWindow()
         .setSize(new LogicalSize(layoutTargetWidth, logicalHeight))
         .catch(() => {});
@@ -1980,7 +1987,7 @@ export function OverlayApp() {
         onClickCapture={handleGuardClickCapture}
         onWheel={handleWheelCycle}
         style={hudBackgroundStyle}
-        className={`ps-hud-surface ${isActionBar ? "ps-hud-surface--flat" : ""} relative flex max-h-[404px] w-full flex-col overflow-hidden transition-[opacity,transform] duration-150 ${
+        className={`ps-hud-surface ${isActionBar ? "ps-hud-surface--flat" : ""} relative flex w-full flex-col transition-[opacity,transform] duration-150 ${
           isWideBanner
             ? "max-w-[760px] rounded-xl px-4 py-2.5"
             : isSubtitleTicker
@@ -2406,13 +2413,13 @@ export function OverlayApp() {
               </div>
             </div>
 
-            {/* Opacity Slider when Unlocked in Desktop Companion Mode */}
-            {!overlay.clickThrough && currentProfile.archetype === "desktop_card" && (
+            {/* Opacity Slider when Unlocked (all profiles) */}
+            {!overlay.clickThrough && (
               <div className="flex items-center gap-2 border-t border-white/10 pt-1.5 text-[11px] tabular-nums text-zinc-300">
                 <span>{t("overlay.opacity")}</span>
                 <input
                   type="range"
-                  min={0.35}
+                  min={0.25}
                   max={1}
                   step={0.05}
                   value={overlay.opacity}
@@ -2429,8 +2436,8 @@ export function OverlayApp() {
           </div>
         )}
 
-        {/* Body: Empty State vs Active Card (Capped scrollable container) */}
-        <div className="min-w-0 flex-1 max-h-[380px] overflow-y-auto">
+        {/* Body: Empty State vs Active Card (Expands freely with window up to full screen height) */}
+        <div className="min-w-0">
         {!currentCard ? (
           overlayStudyMode === "dynamic" ? (
             <div className="space-y-2 py-4 text-center">
