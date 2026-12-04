@@ -27,6 +27,7 @@ import {
   buildShadowingSequence,
   cleanSpeechText,
   loadVoiceSettings,
+  hydrateVoiceSettingsFromDb,
   playMetronomeCue,
   playSubtleChime,
   precacheSpeech,
@@ -257,6 +258,12 @@ export function OverlayApp() {
   const [peekImgUrl, setPeekImgUrl] = useState<string | null>(null);
   const [voiceLoopActive, setVoiceLoopActive] = useState<boolean>(loadVoiceLoopActive);
   const [voiceSettings, setVoiceSettings] = useState<VoiceSettings>(loadVoiceSettings);
+
+  useEffect(() => {
+    void hydrateVoiceSettingsFromDb().then((hydrated) => {
+      setVoiceSettings(hydrated);
+    });
+  }, []);
   const [smartTriggerHushed, setSmartTriggerHushed] = useState(false);
   const [smartTriggerStatus, setSmartTriggerStatus] = useState<SmartTriggerStatus | null>(null);
   const [voiceReplayNonce, setVoiceReplayNonce] = useState(0);

@@ -24,6 +24,7 @@ import {
   CUSTOM_TTS_PRESETS,
   EDGE_VOICE_OPTIONS,
   getLastTtsError,
+  hydrateVoiceSettingsFromDb,
   importVoiceReferenceFile,
   listSystemVoices,
   loadVoiceSettings,
@@ -338,6 +339,12 @@ export function SettingsPage({
 
   const [settings, setSettings] = useState<AiSettings>(DEFAULT_AI_SETTINGS);
   const [voiceSettings, setVoiceSettings] = useState<VoiceSettings>(() => loadVoiceSettings());
+
+  useEffect(() => {
+    void hydrateVoiceSettingsFromDb().then((hydrated) => {
+      setVoiceSettings(hydrated);
+    });
+  }, []);
   const [audioDucking, setAudioDucking] = useState<AudioDuckingConfig>(
     DEFAULT_AUDIO_DUCKING_CONFIG,
   );

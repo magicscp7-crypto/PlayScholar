@@ -2036,6 +2036,35 @@ pub fn list_review_logs_for_optimizer(
     list_review_logs_for_optimizer_inner(&conn, deck_id.as_deref())
 }
 
+#[tauri::command]
+pub fn get_voice_settings_json(db: State<'_, DbState>) -> Result<Option<String>, String> {
+    let conn = db.0.lock().unwrap_or_else(|e| e.into_inner());
+    let res = conn
+        .query_row(
+            "SELECT value_json FROM app_settings WHERE key = 'voice_settings_v1'",
+            [],
+            |r| r.get::<_, String>(0),
+        )
+        .optional()
+        .map_err(|e| format!("Failed to load voice settings: {e}"))?;
+    Ok(res)
+}
+
+#[tauri::command]
+pub fn save_voice_settings_json(
+    db: State<'_, DbState>,
+    value_json: String,
+) -> Result<(), String> {
+    let conn = db.0.lock().unwrap_or_else(|e| e.into_inner());
+    conn.execute(
+        "INSERT INTO app_settings (key, value_json) VALUES ('voice_settings_v1', ?1)
+         ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json",
+        params![value_json],
+    )
+    .map_err(|e| format!("Failed to save voice settings: {e}"))?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

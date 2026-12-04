@@ -136,10 +136,9 @@ function clampInt(value: unknown, fallback: number, min: number, max: number): n
   return Math.max(min, Math.min(max, Math.round(num)));
 }
 
-export function loadVoiceSettings(): VoiceSettings {
+function parseVoiceSettingsJson(raw: string | null): VoiceSettings | null {
+  if (!raw) return null;
   try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) return DEFAULT_VOICE_SETTINGS;
     const parsed = JSON.parse(raw) as Partial<VoiceSettings>;
     return {
       ...DEFAULT_VOICE_SETTINGS,
@@ -180,16 +179,55 @@ export function loadVoiceSettings(): VoiceSettings {
           : DEFAULT_VOICE_SETTINGS.shadowingLoopSingleCard,
     };
   } catch {
+    return null;
+  }
+}
+
+export function loadVoiceSettings(): VoiceSettings {
+  try {
+    return parseVoiceSettingsJson(localStorage.getItem(STORAGE_KEY)) ?? DEFAULT_VOICE_SETTINGS;
+  } catch {
     return DEFAULT_VOICE_SETTINGS;
   }
 }
 
 export function saveVoiceSettings(settings: VoiceSettings): void {
+  const serialized = JSON.stringify(settings);
   try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(settings));
+    localStorage.setItem(STORAGE_KEY, serialized);
   } catch {
     // Ignore storage quota issues
   }
+  if (isTauriRuntime()) {
+    void invoke("save_voice_settings_json", { valueJson: serialized }).catch(() => {
+      // Ignore persistence errors in non-initialized contexts
+    });
+  }
+}
+
+export async function hydrateVoiceSettingsFromDb(): Promise<VoiceSettings> {
+  const local = loadVoiceSettings();
+  if (!isTauriRuntime()) return local;
+  try {
+    const raw = await invoke<string | null>("get_voice_settings_json");
+    const fromDb = parseVoiceSettingsJson(raw);
+    if (fromDb) {
+      try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(fromDb));
+      } catch {
+        // Ignore storage quota issues
+      }
+      return fromDb;
+    }
+    // One-time migration: if SQLite has no row yet but localStorage has saved settings, persist it to SQLite
+    const rawLocal = localStorage.getItem(STORAGE_KEY);
+    if (rawLocal) {
+      void invoke("save_voice_settings_json", { valueJson: rawLocal }).catch(() => {});
+    }
+  } catch {
+    // Fall back to localStorage cache
+  }
+  return local;
 }
 
 let activeAudio: HTMLAudioElement | null = null;
