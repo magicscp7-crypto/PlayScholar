@@ -121,7 +121,7 @@ const resources = {
       },
       common: {
         language: "EN",
-        comingSoon: "将在后续 Milestone 接入完整实现（详见 DESIGN.md）",
+        comingSoon: "将在后续版本中接入完整实现",
         sourcePage: "原课件 P.{{page}}",
         delete: "删除",
         edit: "编辑",
@@ -248,7 +248,7 @@ const resources = {
       },
       common: {
         language: "中文",
-        comingSoon: "Scheduled in upcoming milestones (see DESIGN.md)",
+        comingSoon: "Scheduled in upcoming releases",
         sourcePage: "Slide P.{{page}}",
         delete: "Delete",
         edit: "Edit",

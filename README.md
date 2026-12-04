@@ -13,8 +13,6 @@ PlayScholar 将**系统化学习（从零入门一门新技能、考证面试、
 
 基于 **Tauri v2 + React + TypeScript + `ts-fsrs`** 构建，安装包轻量、零 Python 重型依赖，**严禁任何 DLL 注入、内存读取或图形层 Hook**，反作弊 100% 安全。
 
-> 完整架构设计与分阶段路线图请参阅 [DESIGN.md](./DESIGN.md)。
-
 ---
 
 ## 演示预览 / Preview

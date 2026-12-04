@@ -54,6 +54,6 @@ jobs:
         with:
           tagName: ${{ github.ref_name }}
           releaseName: "PlayScholar ${{ github.ref_name }}"
-          releaseBody: "PlayScholar Windows release installer (NSIS / MSI). See DESIGN.md for details."
+          releaseBody: "PlayScholar Windows release installer (NSIS / MSI). See README.md for details."
           releaseDraft: true
           prerelease: false

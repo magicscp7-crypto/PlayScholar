@@ -15,8 +15,8 @@
    cd src-tauri && cargo check
    ```
 
-## Architecture Overview / 架构说明
-Please read [DESIGN.md](./DESIGN.md) for the complete architecture, SQLite schema, dual-window design, and anti-cheat safety rules:
+## Architecture Guidelines / 架构原则
+All contributions should follow PlayScholar's core design and anti-cheat safety rules:
 - **Zero DLL Injection / Zero Memory Reads / Zero Graphics Hooks** — All game integrations MUST remain strictly external and read-only.
 - **Zero Heavy Python Runtime Dependencies** — Keep the default installer lightweight and self-contained.
 - **Bilingual i18n** — User-facing strings should support both `zh-CN` and `en-US`.

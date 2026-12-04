@@ -13,8 +13,6 @@ PlayScholar seamlessly combines **structured learning (picking up a new skill fr
 
 Built with **Tauri v2 + React + TypeScript + `ts-fsrs`**, it ships as a lightweight native installer with zero heavy Python dependencies and **strictly zero DLL injection, zero memory reading, and zero graphics-layer hooking**—100% anti-cheat safe.
 
-> For full architecture design and roadmap details, see [DESIGN.md](./DESIGN.md).
-
 ---
 
 ## Preview
