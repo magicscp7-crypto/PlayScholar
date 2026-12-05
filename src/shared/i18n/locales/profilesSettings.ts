@@ -36,6 +36,7 @@ const zh: Record<string, unknown> = {
       orderLabel: "与「先隐选项」同开时的展开顺序",
       orderSupportThenOptions: "先显译文 → 再显选项（保住主动回忆）",
       orderOptionsThenSupport: "先显目标语选项 → 再显译文（沉浸优先）",
+      orderAnswerThenSupport: "先显题目与答案 → 再显题目与答案译文（先考后译）",
     },
     langNames: {
       en: "英语 (English)",
@@ -654,6 +655,7 @@ const en: Record<string, unknown> = {
       orderLabel: "Order with Hide Options",
       orderSupportThenOptions: "Translation → Options",
       orderOptionsThenSupport: "Target Options → Translation",
+      orderAnswerThenSupport: "Question & Answer → Translation (Test First)",
     },
     langNames: {
       en: "English",

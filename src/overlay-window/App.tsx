@@ -1537,16 +1537,25 @@ export function OverlayApp() {
   const isBilingualMode = langPrefs.mode === "bilingual";
   const isForceHideSupport = isBilingualMode && langPrefs.supportVisibility === "force_hide";
   const isHideSupportFirst = isBilingualMode && langPrefs.supportVisibility === "hide_first";
+  const keepSupportHiddenAfterReveal =
+    isHideSupportFirst && langPrefs.dualRevealOrder === "answer_then_support";
   const shouldHideSupport =
-    isForceHideSupport || (isHideSupportFirst && !supportRevealed && !revealed);
+    isForceHideSupport ||
+    (isHideSupportFirst && !supportRevealed && (!revealed || keepSupportHiddenAfterReveal));
   const shouldHideOptionSupport =
-    isForceHideSupport || (isHideSupportFirst && !optionSupportRevealed && !revealed);
+    isForceHideSupport ||
+    (isHideSupportFirst && !optionSupportRevealed && (!revealed || keepSupportHiddenAfterReveal));
 
   const supportAvail = useMemo(
     () =>
       isBilingualMode
         ? detectCardSupportAvailability(currentCard, langPrefs.targetLang, langPrefs.supportLang)
-        : { stemHasSupport: false, optionsHaveSupport: false, anyHasSupport: false },
+        : {
+            stemHasSupport: false,
+            optionsHaveSupport: false,
+            explanationHasSupport: false,
+            anyHasSupport: false,
+          },
     [isBilingualMode, currentCard, langPrefs.targetLang, langPrefs.supportLang],
   );
 
@@ -1558,6 +1567,7 @@ export function OverlayApp() {
       hideSupportFirst: isHideSupportFirst,
       stemHasSupport: supportAvail.stemHasSupport,
       optionsHaveSupport: supportAvail.optionsHaveSupport,
+      explanationHasSupport: supportAvail.explanationHasSupport,
       supportRevealed,
       optionSupportRevealed,
       hideMcqOptions,
@@ -1570,6 +1580,7 @@ export function OverlayApp() {
     isHideSupportFirst,
     supportAvail.stemHasSupport,
     supportAvail.optionsHaveSupport,
+    supportAvail.explanationHasSupport,
     supportRevealed,
     optionSupportRevealed,
     hideMcqOptions,
@@ -1579,13 +1590,13 @@ export function OverlayApp() {
 
   const revealSupportNow = useCallback(() => {
     setSupportRevealed(true);
-    // Only reveal option support simultaneously when options are already visible;
-    // when options are hidden, keep option translations hidden until the step after reveal_options!
-    if (!hideMcqOptions || mcqOptionsRevealed) {
+    // Only reveal option support simultaneously when options are already visible or answer is revealed;
+    // when options are hidden pre-answer, keep option translations hidden until after reveal_options!
+    if (revealed || !hideMcqOptions || mcqOptionsRevealed) {
       setOptionSupportRevealed(true);
     }
     revealedAtRef.current = Date.now();
-  }, [hideMcqOptions, mcqOptionsRevealed]);
+  }, [revealed, hideMcqOptions, mcqOptionsRevealed]);
 
   const revealOptionSupportNow = useCallback(() => {
     setOptionSupportRevealed(true);
@@ -2852,7 +2863,7 @@ export function OverlayApp() {
                     </div>
                   )}
 
-                {isForceHideSupport ? (
+                {isForceHideSupport || shouldHideSupport ? (
                   currentCard.explanation &&
                   !isSupportDominantText(
                     currentCard.explanation,
@@ -2869,13 +2880,13 @@ export function OverlayApp() {
                         revealCloze
                       />
                     </div>
-                  ) : (
+                  ) : isForceHideSupport ? (
                     <div className="text-[11px] text-zinc-400">
                       {t("overlayExtra.immersionHiddenNote", {
                         lang: t(`overlayExtra.langShort.${langPrefs.supportLang}`),
                       })}
                     </div>
-                  )
+                  ) : null
                 ) : currentCard.cardType === "cloze" && currentCard.explanation ? (
                   <div className="rounded-lg border border-emerald-400/30 bg-emerald-500/10 px-2.5 py-2">
                     <div className="mb-1 text-[11px] font-medium text-emerald-300">
@@ -2944,6 +2955,10 @@ export function OverlayApp() {
                     <div className="flex flex-1 items-center justify-between gap-1.5">
                       <button
                         onClick={() => {
+                          if (nextConfirmAction === "reveal_support") {
+                            revealSupportNow();
+                            return;
+                          }
                           const grades: Grade[] = [
                             Rating.Again,
                             Rating.Hard,
@@ -2958,7 +2973,12 @@ export function OverlayApp() {
                         }}
                         className="flex flex-1 items-center justify-center gap-2 rounded border border-[var(--ps-hud-accent)]/60 bg-[var(--ps-hud-accent)]/25 py-1 text-[11px] font-medium text-white hover:bg-[var(--ps-hud-accent)]/35"
                       >
-                        <span>{t("overlay.nextCard")}</span>
+                        {nextConfirmAction === "reveal_support" && <Eye className="h-3 w-3" />}
+                        <span>
+                          {nextConfirmAction === "reveal_support"
+                            ? revealSupportActionLabel
+                            : t("overlay.nextCard")}
+                        </span>
                         <Keycap label={confirmKeyLabel} highlight />
                       </button>
                       <button
@@ -2989,10 +3009,21 @@ export function OverlayApp() {
                 ) : (
                   <div className="flex items-center justify-between gap-1.5">
                     <button
-                      onClick={handleAdvanceAfterMiss}
+                      onClick={() => {
+                        if (nextConfirmAction === "reveal_support") {
+                          revealSupportNow();
+                          return;
+                        }
+                        handleAdvanceAfterMiss();
+                      }}
                       className="flex flex-1 items-center justify-center gap-2 rounded border border-[var(--ps-hud-accent)]/60 bg-[var(--ps-hud-accent)]/25 py-1 text-[11px] font-medium text-white hover:bg-[var(--ps-hud-accent)]/35"
                     >
-                      <span>{t("overlay.nextCard")}</span>
+                      {nextConfirmAction === "reveal_support" && <Eye className="h-3 w-3" />}
+                      <span>
+                        {nextConfirmAction === "reveal_support"
+                          ? revealSupportActionLabel
+                          : t("overlay.nextCard")}
+                      </span>
                       <Keycap label={confirmKeyLabel} highlight />
                     </button>
                     <button

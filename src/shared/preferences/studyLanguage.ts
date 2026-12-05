@@ -16,7 +16,10 @@ export type StudyLangCode =
 
 export type SupportVisibility = "always_show" | "hide_first" | "force_hide";
 
-export type DualRevealOrder = "support_then_options" | "options_then_support";
+export type DualRevealOrder =
+  | "support_then_options"
+  | "options_then_support"
+  | "answer_then_support";
 
 export interface StudyLanguagePrefs {
   mode: ReviewLanguageMode;
@@ -64,7 +67,11 @@ export const STUDY_LANG_PREFS_CHANGED_EVENT = "playscholar://study-lang-prefs-ch
 const VALID_MODES = new Set<ReviewLanguageMode>(["monolingual", "bilingual"]);
 const VALID_LANGS = new Set<StudyLangCode>(STUDY_LANG_OPTIONS.map((o) => o.code));
 const VALID_VIS = new Set<SupportVisibility>(["always_show", "hide_first", "force_hide"]);
-const VALID_ORDERS = new Set<DualRevealOrder>(["support_then_options", "options_then_support"]);
+const VALID_ORDERS = new Set<DualRevealOrder>([
+  "support_then_options",
+  "options_then_support",
+  "answer_then_support",
+]);
 
 export function getStudyLangMeta(code: StudyLangCode): StudyLangMeta {
   return STUDY_LANG_OPTIONS.find((item) => item.code === code) ?? STUDY_LANG_OPTIONS[STUDY_LANG_OPTIONS.length - 1];

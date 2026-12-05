@@ -159,11 +159,89 @@ describe("overlay dual-toggle revealFlow state machine", () => {
         hideSupportFirst: true,
         stemHasSupport: avail.stemHasSupport,
         optionsHaveSupport: avail.optionsHaveSupport,
+        explanationHasSupport: avail.explanationHasSupport,
         supportRevealed: false,
         hideMcqOptions: false,
         mcqOptionsRevealed: false,
         dualRevealOrder: "support_then_options",
       }),
     ).toBe("submit_mcq");
+  });
+
+  it("handles Cloze under answer_then_support -> reveal_cloze, then reveal_support, then advance_or_grade", () => {
+    const base = {
+      cardType: "cloze" as const,
+      hideSupportFirst: true,
+      stemHasSupport: true,
+      optionsHaveSupport: false,
+      explanationHasSupport: true,
+      hideMcqOptions: false,
+      mcqOptionsRevealed: false,
+      dualRevealOrder: "answer_then_support" as const,
+    };
+    // Step 1: reveal target-language answer first (support still hidden)
+    expect(resolveConfirmAction({ ...base, revealed: false, supportRevealed: false })).toBe(
+      "reveal_cloze",
+    );
+    // Step 2: reveal translation for stem + answer/explanation
+    expect(resolveConfirmAction({ ...base, revealed: true, supportRevealed: false })).toBe(
+      "reveal_support",
+    );
+    // Step 3: grade & advance
+    expect(resolveConfirmAction({ ...base, revealed: true, supportRevealed: true })).toBe(
+      "advance_or_grade",
+    );
+  });
+
+  it("handles MCQ under answer_then_support -> reveal_options, submit_mcq, reveal_support, then advance_or_grade", () => {
+    const base = {
+      cardType: "mcq" as const,
+      hideSupportFirst: true,
+      stemHasSupport: true,
+      optionsHaveSupport: true,
+      explanationHasSupport: true,
+      hideMcqOptions: true,
+      dualRevealOrder: "answer_then_support" as const,
+    };
+    // Step 1: reveal target-language options first
+    expect(
+      resolveConfirmAction({
+        ...base,
+        revealed: false,
+        mcqOptionsRevealed: false,
+        supportRevealed: false,
+        optionSupportRevealed: false,
+      }),
+    ).toBe("reveal_options");
+    // Step 2: submit MCQ directly (skipping pre-answer translation)
+    expect(
+      resolveConfirmAction({
+        ...base,
+        revealed: false,
+        mcqOptionsRevealed: true,
+        supportRevealed: false,
+        optionSupportRevealed: false,
+      }),
+    ).toBe("submit_mcq");
+    // Step 3: after answer is revealed, reveal translation for question + options + explanation
+    expect(
+      resolveConfirmAction({
+        ...base,
+        revealed: true,
+        mcqOptionsRevealed: true,
+        supportRevealed: false,
+        optionSupportRevealed: false,
+      }),
+    ).toBe("reveal_support");
+    // Step 4: advance to next card
+    expect(
+      resolveConfirmAction({
+        ...base,
+        revealed: true,
+        mcqOptionsRevealed: true,
+        supportRevealed: true,
+        optionSupportRevealed: true,
+      }),
+    ).toBe("advance_or_grade");
   });
 });

@@ -13,6 +13,7 @@ export type ConfirmStepAction =
 export interface CardSupportAvailability {
   stemHasSupport: boolean;
   optionsHaveSupport: boolean;
+  explanationHasSupport: boolean;
   anyHasSupport: boolean;
 }
 
@@ -22,6 +23,7 @@ export interface RevealFlowInput {
   hideSupportFirst: boolean;
   stemHasSupport: boolean;
   optionsHaveSupport: boolean;
+  explanationHasSupport?: boolean;
   supportRevealed: boolean;
   optionSupportRevealed?: boolean;
   hideMcqOptions: boolean;
@@ -30,12 +32,17 @@ export interface RevealFlowInput {
 }
 
 export function detectCardSupportAvailability(
-  card: Pick<CardRecord, "cardType" | "question" | "options"> | null,
+  card: (Pick<CardRecord, "cardType" | "question" | "options"> & { explanation?: string | null }) | null,
   targetLang: StudyLangCode,
   supportLang: StudyLangCode,
 ): CardSupportAvailability {
   if (!card) {
-    return { stemHasSupport: false, optionsHaveSupport: false, anyHasSupport: false };
+    return {
+      stemHasSupport: false,
+      optionsHaveSupport: false,
+      explanationHasSupport: false,
+      anyHasSupport: false,
+    };
   }
 
   let stemHasSupport = false;
@@ -57,10 +64,16 @@ export function detectCardSupportAvailability(
       ),
     );
 
+  const explanationHasSupport = Boolean(
+    card.explanation &&
+      stripSupportLanguageText(card.explanation, targetLang, supportLang) !== card.explanation,
+  );
+
   return {
     stemHasSupport,
     optionsHaveSupport,
-    anyHasSupport: stemHasSupport || optionsHaveSupport,
+    explanationHasSupport,
+    anyHasSupport: stemHasSupport || optionsHaveSupport || explanationHasSupport,
   };
 }
 
@@ -69,12 +82,29 @@ export function detectCardSupportAvailability(
  * given the current combination of "Hide Support Language First" and "Hide Options First".
  */
 export function resolveConfirmAction(input: RevealFlowInput): ConfirmStepAction {
+  const anySupport = Boolean(
+    input.stemHasSupport || input.optionsHaveSupport || input.explanationHasSupport,
+  );
+
   if (input.revealed) {
+    if (
+      input.dualRevealOrder === "answer_then_support" &&
+      input.hideSupportFirst &&
+      !input.supportRevealed &&
+      anySupport
+    ) {
+      return "reveal_support";
+    }
     return "advance_or_grade";
   }
 
   if (input.cardType === "cloze") {
-    if (input.hideSupportFirst && input.stemHasSupport && !input.supportRevealed) {
+    if (
+      input.dualRevealOrder !== "answer_then_support" &&
+      input.hideSupportFirst &&
+      input.stemHasSupport &&
+      !input.supportRevealed
+    ) {
       return "reveal_support";
     }
     return "reveal_cloze";
@@ -93,6 +123,10 @@ export function resolveConfirmAction(input: RevealFlowInput): ConfirmStepAction 
       return "reveal_support";
     }
     return "reveal_options";
+  }
+
+  if (input.dualRevealOrder === "answer_then_support") {
+    return "submit_mcq";
   }
 
   if (stemSupportHidden) {

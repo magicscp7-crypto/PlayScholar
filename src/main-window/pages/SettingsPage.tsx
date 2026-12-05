@@ -1943,6 +1943,9 @@ export function SettingsPage({
                     <option value="options_then_support">
                       {t("settingsPage.studyLang.orderOptionsThenSupport")}
                     </option>
+                    <option value="answer_then_support">
+                      {t("settingsPage.studyLang.orderAnswerThenSupport")}
+                    </option>
                   </select>
                 </div>
               </div>
