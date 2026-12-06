@@ -9,6 +9,7 @@ import {
   Eye,
   FileText,
   FileUp,
+  GraduationCap,
   Loader2,
   ScanEye,
   SearchCheck,
@@ -17,6 +18,7 @@ import {
   Star,
   Trash2,
 } from "lucide-react";
+import { HelpTip } from "../../shared/components/HelpTip";
 import { RichText } from "../../shared/components/RichText";
 import { importCardsBatch, listCards, subscribeDataChanged } from "../../shared/ipc/db";
 import {
@@ -47,12 +49,22 @@ import {
   runStage1ChunkAudit,
   runStage2DualCardGeneration,
 } from "../pipeline/aiPipeline";
+import {
+  ensureCourseLearnDeck,
+  saveCurriculumOutline,
+  saveLessonGeneratedContent,
+} from "../../shared/ipc/curriculum";
 import { parseCoursewareFile } from "../pipeline/coursewareParser";
+import {
+  runCoursewareCurriculumPlanner,
+  runCoursewareLessonGenerator,
+} from "../pipeline/curriculumPipeline";
 
 interface AuditPageProps {
   decks: DeckRecord[];
   selectedDeckId: string;
   onRefreshDecks: () => Promise<void>;
+  onOpenLearn?: (deckId: string) => void;
 }
 
 function stripDocExt(name: string): string {
@@ -75,9 +87,16 @@ function doesCardMatchDocument(
   return srcBase === docBase || docBase.includes(srcBase) || srcBase.includes(docBase);
 }
 
-export function AuditPage({ decks, selectedDeckId, onRefreshDecks }: AuditPageProps) {
+export function AuditPage({
+  decks,
+  selectedDeckId,
+  onRefreshDecks,
+  onOpenLearn,
+}: AuditPageProps) {
   const { t } = useTranslation();
 
+  const [studyMode, setStudyMode] = useState<"exam" | "learn">("exam");
+  const reviewDecks = useMemo(() => decks.filter((d) => d.deckKind !== "learn"), [decks]);
   const [targetDeckId, setTargetDeckId] = useState(selectedDeckId || "starter_deck");
   const [documents, setDocuments] = useState<DocumentRecord[]>([]);
   const [activeDocId, setActiveDocId] = useState<string | null>(null);
@@ -104,18 +123,40 @@ export function AuditPage({ decks, selectedDeckId, onRefreshDecks }: AuditPagePr
     setDocuments(docs);
   }, []);
 
-  // Sync targetDeckId when parent selectedDeckId changes or decks load
+  // Sync targetDeckId when parent selectedDeckId changes or decks load (resolve sibling learn deck -> review deck)
   useEffect(() => {
-    if (selectedDeckId && selectedDeckId !== "all" && decks.some((d) => d.id === selectedDeckId)) {
-      setTargetDeckId(selectedDeckId);
-    } else if (decks.length > 0 && !decks.some((d) => d.id === targetDeckId)) {
-      setTargetDeckId(decks[0].id);
+    if (selectedDeckId && selectedDeckId !== "all") {
+      if (reviewDecks.some((d) => d.id === selectedDeckId)) {
+        setTargetDeckId(selectedDeckId);
+        return;
+      }
+      const selectedAny = decks.find((d) => d.id === selectedDeckId);
+      if (selectedAny?.courseId) {
+        const sibling = reviewDecks.find((d) => d.courseId === selectedAny.courseId);
+        if (sibling) {
+          setTargetDeckId(sibling.id);
+          return;
+        }
+      }
     }
-  }, [selectedDeckId, decks, targetDeckId]);
+    if (reviewDecks.length > 0 && !reviewDecks.some((d) => d.id === targetDeckId)) {
+      setTargetDeckId(reviewDecks[0].id);
+    }
+  }, [selectedDeckId, decks, reviewDecks, targetDeckId]);
+
+  const selectedReviewDeck = useMemo(
+    () => reviewDecks.find((d) => d.id === targetDeckId) ?? reviewDecks[0] ?? null,
+    [reviewDecks, targetDeckId],
+  );
 
   const deckDocuments = useMemo(
-    () => documents.filter((d) => d.deckId === targetDeckId),
-    [documents, targetDeckId],
+    () =>
+      documents.filter(
+        (d) =>
+          d.deckId === targetDeckId ||
+          (selectedReviewDeck?.courseId ? d.courseId === selectedReviewDeck.courseId : false),
+      ),
+    [documents, targetDeckId, selectedReviewDeck],
   );
 
   // Keep activeDocId aligned with the currently selected deck's documents
@@ -213,7 +254,7 @@ export function AuditPage({ decks, selectedDeckId, onRefreshDecks }: AuditPagePr
     }
   };
 
-  const effectiveDeckId = activeDoc?.deckId ?? targetDeckId;
+  const effectiveDeckId = targetDeckId || activeDoc?.deckId || "starter_deck";
 
   useEffect(() => {
     let cancelled = false;
@@ -612,7 +653,7 @@ export function AuditPage({ decks, selectedDeckId, onRefreshDecks }: AuditPagePr
         );
         const res = await runStage2DualCardGeneration(
           settings,
-          activeDoc.deckId,
+          targetDeckId || activeDoc.deckId,
           activeDoc.id,
           activeDoc.filename,
           batch,
@@ -647,6 +688,105 @@ export function AuditPage({ decks, selectedDeckId, onRefreshDecks }: AuditPagePr
     }
   };
 
+  const handleGenerateCoursewareCurriculum = async () => {
+    if (!activeDoc || activePointsCount === 0) return;
+    setErrorMessage(null);
+    setSuccessMessage(null);
+    try {
+      const settings = await getAiSettings();
+      if (
+        !settings.textApiKey.trim() &&
+        !settings.textBaseUrl.includes("127.0.0.1") &&
+        !settings.textBaseUrl.startsWith("manual://")
+      ) {
+        throw new Error(t("auditPage.missingApiKey"));
+      }
+
+      const learnDeck = await ensureCourseLearnDeck(targetDeckId);
+
+      setBusyMessage(t("audit.planCurriculumBtn"));
+      const planRes = await runCoursewareCurriculumPlanner({
+        settings,
+        deckId: learnDeck.id,
+        documentId: activeDoc.id,
+        sourceTitle: activeDoc.filename,
+        points: activePoints,
+      });
+
+      if (planRes.modules.length === 0) {
+        return;
+      }
+
+      try {
+        localStorage.setItem(
+          `playscholar_cw_kpmap_${learnDeck.id}`,
+          JSON.stringify(planRes.lessonKpMap),
+        );
+      } catch {
+        // Ignore storage quota errors
+      }
+
+      const existingLearnDeck = decks.find((d) => d.id === learnDeck.id) ?? learnDeck;
+      const shouldAppend =
+        existingLearnDeck.learningMode === "curriculum" ||
+        (existingLearnDeck.lessonCount ?? 0) > 0;
+
+      const overview = await saveCurriculumOutline(
+        learnDeck.id,
+        JSON.stringify({
+          source: "courseware",
+          track: "intuition",
+          lessonKpMap: planRes.lessonKpMap,
+        }),
+        planRes.modules,
+        shouldAppend,
+      );
+
+      const firstLesson =
+        overview.modules
+          .flatMap((m) => m.lessons)
+          .find((l) => Object.prototype.hasOwnProperty.call(planRes.lessonKpMap, l.id)) ??
+        overview.modules[0]?.lessons[0];
+      if (firstLesson) {
+        const mappedIds = planRes.lessonKpMap[firstLesson.id];
+        let lessonPoints: KnowledgePointRecord[];
+        if (mappedIds && mappedIds.length > 0) {
+          const idSet = new Set(mappedIds);
+          lessonPoints = activePoints.filter((kp) => idSet.has(kp.id));
+        } else if (firstLesson.pageStart != null && firstLesson.pageEnd != null) {
+          lessonPoints = activePoints.filter(
+            (kp) =>
+              kp.pageNumber >= firstLesson.pageStart! &&
+              kp.pageNumber <= firstLesson.pageEnd!,
+          );
+        } else {
+          lessonPoints = activePoints.slice(0, 5);
+        }
+        if (lessonPoints.length === 0) {
+          lessonPoints = activePoints.slice(0, 5);
+        }
+
+        setBusyMessage(t("audit.generateCurriculumBtn"));
+        const steps = await runCoursewareLessonGenerator({
+          settings,
+          deckId: learnDeck.id,
+          lesson: firstLesson,
+          points: lessonPoints,
+          pages,
+          track: "intuition",
+        });
+        await saveLessonGeneratedContent(firstLesson.id, steps);
+      }
+
+      await onRefreshDecks();
+      onOpenLearn?.(learnDeck.id);
+    } catch (err) {
+      setErrorMessage(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusyMessage(null);
+    }
+  };
+
   return (
     <div className="space-y-6">
       <header className="flex flex-wrap items-center justify-between gap-3">
@@ -657,20 +797,54 @@ export function AuditPage({ decks, selectedDeckId, onRefreshDecks }: AuditPagePr
           <p className="mt-0.5 text-xs text-[var(--ps-text-muted)]">{t("auditPage.subtitle")}</p>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <div
+            data-tour="audit-mode-switch"
+            role="group"
+            aria-label={t("audit.studyModeLabel")}
+            className="flex items-center gap-1 rounded-lg border border-zinc-800 bg-zinc-900/90 p-0.5 text-xs"
+          >
+            <span className="px-2 text-[11px] text-[var(--ps-text-muted)]">
+              {t("audit.studyModeLabel")}
+            </span>
+            {(
+              [
+                ["exam", t("audit.modeExamReview")],
+                ["learn", t("audit.modeLearnFromScratch")],
+              ] as const
+            ).map(([mode, label]) => (
+              <button
+                key={mode}
+                type="button"
+                onClick={() => setStudyMode(mode)}
+                className={`rounded-md px-2.5 py-1 text-xs transition ${
+                  studyMode === mode
+                    ? "bg-[var(--ps-accent-soft)] font-medium text-[var(--ps-text)]"
+                    : "text-[var(--ps-text-secondary)] hover:text-[var(--ps-text)]"
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+
+          <HelpTip title={t("helpTip.auditModeTitle")} placement="bottom">
+            {t("helpTip.auditModeBody")}
+          </HelpTip>
+
           <select
             value={targetDeckId}
             onChange={(e) => setTargetDeckId(e.target.value)}
             className="rounded-lg border border-zinc-800 bg-zinc-900 px-2.5 py-1.5 text-xs text-zinc-200 focus:border-[var(--ps-accent)] focus-visible:outline-none"
           >
-            {decks.map((d) => (
+            {reviewDecks.map((d) => (
               <option key={d.id} value={d.id}>
                 {d.name}
               </option>
             ))}
           </select>
 
-          <label className="ps-btn-primary flex cursor-pointer items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium">
+          <label data-tour="audit-upload" className="ps-btn-primary flex cursor-pointer items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium">
             <FileUp className="h-3.5 w-3.5" />
             <span>{t("auditPage.uploadBtn")}</span>
             <input
@@ -683,6 +857,13 @@ export function AuditPage({ decks, selectedDeckId, onRefreshDecks }: AuditPagePr
           </label>
         </div>
       </header>
+
+      {studyMode === "learn" && (
+        <div className="flex items-center gap-2 rounded-xl border border-[var(--ps-accent)]/25 bg-[var(--ps-accent-soft)] px-3.5 py-2 text-xs text-[var(--ps-text-secondary)]">
+          <GraduationCap className="h-3.5 w-3.5 shrink-0 text-[var(--ps-accent)]" />
+          <span>{t("auditPage.learnTargetsLearnDeck")}</span>
+        </div>
+      )}
 
       {/* Status Banners */}
       {busyMessage && (
@@ -819,7 +1000,19 @@ export function AuditPage({ decks, selectedDeckId, onRefreshDecks }: AuditPagePr
       {/* Document Tabs (scoped to selected deck) */}
       {deckDocuments.length === 0 ? (
         <div className="rounded-2xl border border-dashed border-zinc-800 bg-zinc-900/20 p-12 text-center text-xs text-zinc-500">
-          {t("auditPage.noDocs")}
+          <p>{t("auditPage.noDocs")}</p>
+          <button
+            type="button"
+            onClick={() => {
+              void ensureCourseLearnDeck(targetDeckId).then((learnDeck) => {
+                onOpenLearn?.(learnDeck.id);
+              });
+            }}
+            className="ps-btn-secondary mt-4 inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-medium"
+          >
+            <GraduationCap className="h-3.5 w-3.5 text-[var(--ps-accent)]" />
+            <span>{t("audit.noCoursewareTopicCta")}</span>
+          </button>
         </div>
       ) : (
         <>
@@ -862,7 +1055,7 @@ export function AuditPage({ decks, selectedDeckId, onRefreshDecks }: AuditPagePr
               ))}
             </div>
 
-            <div className="flex flex-wrap items-center gap-2">
+            <div data-tour="audit-generate" className="flex flex-wrap items-center gap-2">
               <button
                 disabled={Boolean(busyMessage) || !activeDoc}
                 onClick={() => void handleRunStage1(false)}
@@ -902,28 +1095,45 @@ export function AuditPage({ decks, selectedDeckId, onRefreshDecks }: AuditPagePr
                 <Award className="h-3.5 w-3.5 text-[var(--ps-info)]" />
                 <span>{t("auditPage.btnRanking")}</span>
               </button>
-              {auditMetrics.uncoveredKps > 0 && auditMetrics.coveredKps > 0 && (
-                <button
-                  disabled={Boolean(busyMessage)}
-                  onClick={() => void handleRunStage2(true)}
-                  className="ps-btn-secondary flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium disabled:opacity-40"
-                >
-                  <Sparkles className="h-3.5 w-3.5 text-[var(--ps-info)]" />
-                  <span className="tabular-nums">
-                    {t("auditPage.btnBackfill", { count: auditMetrics.uncoveredKps })}
-                  </span>
-                </button>
+              {studyMode === "learn" ? (
+                activeDoc &&
+                activePointsCount > 0 && (
+                  <button
+                    type="button"
+                    disabled={Boolean(busyMessage)}
+                    onClick={() => void handleGenerateCoursewareCurriculum()}
+                    className="ps-btn-primary flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium disabled:opacity-40"
+                  >
+                    <GraduationCap className="h-3.5 w-3.5" />
+                    <span>{t("audit.generateCurriculumBtn")}</span>
+                  </button>
+                )
+              ) : (
+                <>
+                  {auditMetrics.uncoveredKps > 0 && auditMetrics.coveredKps > 0 && (
+                    <button
+                      disabled={Boolean(busyMessage)}
+                      onClick={() => void handleRunStage2(true)}
+                      className="ps-btn-secondary flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium disabled:opacity-40"
+                    >
+                      <Sparkles className="h-3.5 w-3.5 text-[var(--ps-info)]" />
+                      <span className="tabular-nums">
+                        {t("auditPage.btnBackfill", { count: auditMetrics.uncoveredKps })}
+                      </span>
+                    </button>
+                  )}
+                  <button
+                    disabled={Boolean(busyMessage) || activePointsCount === 0}
+                    onClick={() => void handleRunStage2(false)}
+                    className="ps-btn-primary flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium disabled:opacity-40"
+                  >
+                    <Sparkles className="h-3.5 w-3.5" />
+                    <span className="tabular-nums">
+                      {t("auditPage.btnGenerateCards", { count: activePointsCount })}
+                    </span>
+                  </button>
+                </>
               )}
-              <button
-                disabled={Boolean(busyMessage) || activePointsCount === 0}
-                onClick={() => void handleRunStage2(false)}
-                className="ps-btn-primary flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium disabled:opacity-40"
-              >
-                <Sparkles className="h-3.5 w-3.5" />
-                <span className="tabular-nums">
-                  {t("auditPage.btnGenerateCards", { count: activePointsCount })}
-                </span>
-              </button>
             </div>
           </div>
 
@@ -990,7 +1200,7 @@ export function AuditPage({ decks, selectedDeckId, onRefreshDecks }: AuditPagePr
           </section>
 
           {/* Page Coverage Heatmap Grid */}
-          <section className="space-y-2.5 rounded-xl border border-zinc-800/80 bg-zinc-900/40 p-4">
+          <section data-tour="audit-heatmap" className="space-y-2.5 rounded-xl border border-zinc-800/80 bg-zinc-900/40 p-4">
             <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
               <span className="font-medium text-zinc-200">{t("auditPage.heatmapTitle")}</span>
               <div className="flex items-center gap-3 text-[11px] text-zinc-400">
@@ -1017,6 +1227,11 @@ export function AuditPage({ decks, selectedDeckId, onRefreshDecks }: AuditPagePr
               {pages.map((p) => {
                 const isSelected = p.pageNumber === selectedPageNum;
                 const pageCardCount = matchedCardsByPage.get(p.pageNumber)?.length ?? 0;
+                const roleLabelMap: Record<string, string> = {
+                  cover: t("auditPage.roleCover"),
+                  toc: t("auditPage.roleToc"),
+                  blank: t("auditPage.roleBlank"),
+                };
                 let style = "border-zinc-800 bg-zinc-950 text-zinc-400";
                 if (p.audited) {
                   if (p.pageRole !== "content") {
@@ -1043,10 +1258,10 @@ export function AuditPage({ decks, selectedDeckId, onRefreshDecks }: AuditPagePr
                         ? pageCardCount > 0
                           ? t("auditPage.cellCards", { count: pageCardCount })
                           : p.needsVision
-                            ? "VL"
+                            ? t("auditPage.roleVision")
                             : "—"
                         : p.pageRole !== "content"
-                          ? p.pageRole
+                          ? (roleLabelMap[p.pageRole] ?? t("auditPage.roleContent"))
                           : pageCardCount > 0
                             ? t("auditPage.cellKpsAndCards", { kps: p.kpCount, cards: pageCardCount })
                             : t("auditPage.cellKps", { kps: p.kpCount })}
@@ -1078,7 +1293,7 @@ export function AuditPage({ decks, selectedDeckId, onRefreshDecks }: AuditPagePr
                 {selectedPageImg ? (
                   <img
                     src={selectedPageImg}
-                    alt={`Slide ${selectedPage.pageNumber}`}
+                    alt={t("auditPage.slideAlt", { page: selectedPage.pageNumber })}
                     className="w-full rounded-lg border border-zinc-800 object-contain"
                   />
                 ) : (

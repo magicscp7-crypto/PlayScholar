@@ -10,6 +10,7 @@ import {
   XCircle,
 } from "lucide-react";
 import { RichText } from "../../shared/components/RichText";
+import { PaginationBar, usePagination } from "../../shared/components/PaginationBar";
 import { Rating, scheduleCardReview } from "../../shared/fsrs/scheduler";
 import {
   listCards,
@@ -315,6 +316,7 @@ export function MockExamPage({ decks, selectedDeckId, onRefreshAll }: MockExamPa
   };
 
   const currentCard = examCards[currentIdx] ?? null;
+  const paginatedBreakdown = usePagination(examCards, 10);
   const answeredCount = examCards.filter((c) => {
     const a = answers[c.id];
     if (!a) return false;
@@ -817,7 +819,9 @@ export function MockExamPage({ decks, selectedDeckId, onRefreshAll }: MockExamPa
             <h2 className="text-xs font-semibold text-[var(--ps-text-secondary)]">
               {t("mockExamPage.questionReviewTitle")}
             </h2>
-            {examCards.map((card, idx) => {
+            {paginatedBreakdown.pageItems.map((card, idx) => {
+              const displayIdx =
+                (paginatedBreakdown.page - 1) * paginatedBreakdown.pageSize + idx + 1;
               const ok = isCardCorrect(card, answers[card.id]);
               return (
                 <div
@@ -835,7 +839,7 @@ export function MockExamPage({ decks, selectedDeckId, onRefreshAll }: MockExamPa
                       ) : (
                         <XCircle className="h-4 w-4 text-[var(--ps-negative)]" />
                       )}
-                      <span className="tabular-nums">#{idx + 1}</span>
+                      <span className="tabular-nums">#{displayIdx}</span>
                       <span className="tabular-nums text-[var(--ps-text-secondary)]">
                         {card.sourceTitle} · P.{card.pageNumber}
                       </span>
@@ -859,6 +863,14 @@ export function MockExamPage({ decks, selectedDeckId, onRefreshAll }: MockExamPa
                 </div>
               );
             })}
+            <PaginationBar
+              totalItems={paginatedBreakdown.totalItems}
+              page={paginatedBreakdown.page}
+              pageSize={paginatedBreakdown.pageSize}
+              pageSizeOptions={[10, 20, 40]}
+              onPageChange={paginatedBreakdown.setPage}
+              onPageSizeChange={paginatedBreakdown.setPageSize}
+            />
           </section>
         </div>
       )}

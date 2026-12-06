@@ -1,9 +1,13 @@
-import { useEffect } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Check, Gamepad2, Settings2, X } from "lucide-react";
 import {
+  loadOverlayCurriculumPrefs,
   OVERLAY_THEME_PRESETS,
+  saveOverlayCurriculumPrefs,
   SESSION_GOAL_OPTIONS,
+  subscribeOverlayCurriculumPrefsChanged,
+  type OverlayCurriculumPrefs,
   type OverlayStudyMode,
   type OverlayThemeId,
   type SessionGoalValue,
@@ -51,6 +55,25 @@ export function OverlayConfigModal({
   onClose,
 }: OverlayConfigModalProps) {
   const { t } = useTranslation();
+  const [curriculumPrefs, setCurriculumPrefs] = useState<OverlayCurriculumPrefs>(() =>
+    loadOverlayCurriculumPrefs(),
+  );
+
+  useEffect(() => {
+    let cancelled = false;
+    let unlisten: (() => void) | undefined;
+    void subscribeOverlayCurriculumPrefsChanged((next) => {
+      if (!cancelled) setCurriculumPrefs(next);
+    }).then((fn) => {
+      if (cancelled) fn();
+      else unlisten = fn;
+    });
+    return () => {
+      cancelled = true;
+      unlisten?.();
+    };
+  }, []);
+
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
@@ -60,7 +83,41 @@ export function OverlayConfigModal({
     return () => window.removeEventListener("keydown", onKey);
   }, [open, onClose]);
 
+  const sortedDecks = useMemo(() => {
+    const earliestByCourse = new Map<string, string>();
+    for (const d of decks) {
+      const key = d.courseId || d.id;
+      const prev = earliestByCourse.get(key);
+      if (!prev || d.createdAt < prev) {
+        earliestByCourse.set(key, d.createdAt);
+      }
+    }
+    return [...decks].sort((a, b) => {
+      const courseA = a.courseId || a.id;
+      const courseB = b.courseId || b.id;
+      if (courseA !== courseB) {
+        const dateA = earliestByCourse.get(courseA) ?? a.createdAt;
+        const dateB = earliestByCourse.get(courseB) ?? b.createdAt;
+        const dateCmp = dateA.localeCompare(dateB);
+        if (dateCmp !== 0) return dateCmp;
+        return courseA.localeCompare(courseB);
+      }
+      const kindRankA = a.deckKind === "learn" ? 1 : 0;
+      const kindRankB = b.deckKind === "learn" ? 1 : 0;
+      if (kindRankA !== kindRankB) return kindRankA - kindRankB;
+      const createdCmp = a.createdAt.localeCompare(b.createdAt);
+      if (createdCmp !== 0) return createdCmp;
+      return a.id.localeCompare(b.id);
+    });
+  }, [decks]);
+
   if (!open) return null;
+
+  const updateCurriculumPrefs = (patch: Partial<OverlayCurriculumPrefs>) => {
+    const next: OverlayCurriculumPrefs = { ...curriculumPrefs, ...patch };
+    setCurriculumPrefs(next);
+    void saveOverlayCurriculumPrefs(next);
+  };
 
   const toggleDeck = (deckId: string) => {
     const exists = overlayDeckIds.includes(deckId);
@@ -68,6 +125,72 @@ export function OverlayConfigModal({
       ? overlayDeckIds.filter((id) => id !== deckId)
       : [...overlayDeckIds, deckId];
     onChangeDeckIds(next);
+
+    const selectedDecks = decks.filter((d) => next.includes(d.id));
+    if (selectedDecks.length === 0) return;
+
+    const hasLearn = selectedDecks.some((d) => d.deckKind === "learn");
+    const hasReview = selectedDecks.some((d) => d.deckKind !== "learn");
+
+    if (hasLearn && !hasReview) {
+      if (overlayStudyMode !== "learn") {
+        onChangeStudyMode("learn");
+      }
+    } else if (hasReview && !hasLearn) {
+      if (overlayStudyMode === "learn") {
+        onChangeStudyMode("static");
+      }
+    } else if (hasLearn && hasReview) {
+      if (overlayStudyMode === "static" || overlayStudyMode === "learn") {
+        onChangeStudyMode("mixed");
+        updateCurriculumPrefs({ includeLearnInMixed: true });
+      }
+    }
+  };
+
+  const handleStudyModeChange = (mode: OverlayStudyMode) => {
+    onChangeStudyMode(mode);
+    if (overlayDeckIds.length === 0) return;
+
+    const selectedDecks = decks.filter((d) => overlayDeckIds.includes(d.id));
+    if (selectedDecks.length === 0) return;
+
+    if (mode === "learn") {
+      const hasLearnSelected = selectedDecks.some((d) => d.deckKind === "learn");
+      if (!hasLearnSelected) {
+        const mappedLearnIds = Array.from(
+          new Set(
+            selectedDecks
+              .map(
+                (revDeck) =>
+                  decks.find(
+                    (l) => l.courseId && l.courseId === revDeck.courseId && l.deckKind === "learn",
+                  )?.id,
+              )
+              .filter((id): id is string => Boolean(id)),
+          ),
+        );
+        onChangeDeckIds(mappedLearnIds);
+      }
+    } else if (mode === "static" || mode === "dynamic") {
+      const allLearnSelected = selectedDecks.every((d) => d.deckKind === "learn");
+      if (allLearnSelected) {
+        const mappedReviewIds = Array.from(
+          new Set(
+            selectedDecks
+              .map(
+                (learnDeck) =>
+                  decks.find(
+                    (r) =>
+                      r.courseId && r.courseId === learnDeck.courseId && r.deckKind !== "learn",
+                  )?.id,
+              )
+              .filter((id): id is string => Boolean(id)),
+          ),
+        );
+        onChangeDeckIds(mappedReviewIds);
+      }
+    }
   };
 
   return (
@@ -138,13 +261,13 @@ export function OverlayConfigModal({
             </div>
 
             <div
-              className="max-h-36 divide-y overflow-y-auto rounded-lg border"
+              className="max-h-48 divide-y overflow-y-auto rounded-lg border"
               style={{
                 borderColor: "var(--ps-hairline)",
                 backgroundColor: "var(--ps-card)",
               }}
             >
-              {decks.length === 0 ? (
+              {sortedDecks.length === 0 ? (
                 <div
                   className="px-3 py-4 text-center text-xs"
                   style={{ color: "var(--ps-text-muted)" }}
@@ -152,8 +275,9 @@ export function OverlayConfigModal({
                   {t("overlayConfig.noDecks")}
                 </div>
               ) : (
-                decks.map((d) => {
+                sortedDecks.map((d) => {
                   const checked = overlayDeckIds.includes(d.id);
+                  const isLearn = d.deckKind === "learn";
                   return (
                     <button
                       key={d.id}
@@ -162,7 +286,7 @@ export function OverlayConfigModal({
                       className="ps-row-hover flex w-full items-center justify-between gap-2.5 px-3 py-2 text-left text-xs"
                       style={{ borderColor: "var(--ps-hairline)" }}
                     >
-                      <span className="flex min-w-0 items-center gap-2.5">
+                      <span className="flex min-w-0 items-center gap-2">
                         <span
                           className="flex h-4 w-4 shrink-0 items-center justify-center rounded-[4px] border transition"
                           style={
@@ -183,12 +307,35 @@ export function OverlayConfigModal({
                         <span className="truncate font-medium" style={{ color: "var(--ps-text)" }}>
                           {d.name}
                         </span>
+                        <span
+                          className="shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium"
+                          style={
+                            isLearn
+                              ? {
+                                  backgroundColor: "var(--ps-accent-soft)",
+                                  color: "var(--ps-accent)",
+                                }
+                              : {
+                                  backgroundColor: "var(--ps-raised)",
+                                  color: "var(--ps-text-muted)",
+                                }
+                          }
+                        >
+                          {isLearn
+                            ? t("overlayConfig.learnBadge")
+                            : t("overlayConfig.reviewBadge")}
+                        </span>
                       </span>
                       <span
                         className="shrink-0 font-mono text-[11px] tabular-nums"
                         style={{ color: "var(--ps-text-muted)" }}
                       >
-                        {t("overlayConfig.dueCount", { count: d.dueCount })}
+                        {isLearn
+                          ? t("overlayConfig.lessonProgress", {
+                              completed: d.completedLessonCount ?? 0,
+                              total: d.lessonCount ?? 0,
+                            })
+                          : t("overlayConfig.dueCount", { count: d.dueCount })}
                       </span>
                     </button>
                   );
@@ -205,7 +352,7 @@ export function OverlayConfigModal({
             <div className="space-y-1.5">
               <div className="flex items-center justify-between">
                 <span className="text-xs font-medium">{t("overlayConfig.questionSource")}</span>
-                {overlayStudyMode !== "static" && (
+                {(overlayStudyMode === "mixed" || overlayStudyMode === "dynamic") && (
                   <button
                     type="button"
                     onClick={() => {
@@ -221,7 +368,7 @@ export function OverlayConfigModal({
               </div>
 
               <div
-                className="grid grid-cols-3 gap-1 rounded-lg border p-1"
+                className="grid grid-cols-4 gap-1 rounded-lg border p-1"
                 style={{
                   borderColor: "var(--ps-hairline)",
                   backgroundColor: "var(--ps-raised)",
@@ -232,6 +379,7 @@ export function OverlayConfigModal({
                     ["static", t("overlayConfig.modeStatic")],
                     ["mixed", t("overlayConfig.modeMixed")],
                     ["dynamic", t("overlayConfig.modeDynamic")],
+                    ["learn", t("overlayConfig.studyModeLearn")],
                   ] as [OverlayStudyMode, string][]
                 ).map(([mode, label]) => {
                   const active = overlayStudyMode === mode;
@@ -239,7 +387,7 @@ export function OverlayConfigModal({
                     <button
                       key={mode}
                       type="button"
-                      onClick={() => onChangeStudyMode(mode)}
+                      onClick={() => handleStudyModeChange(mode)}
                       className="rounded-md py-1.5 text-xs transition"
                       style={
                         active
@@ -261,57 +409,201 @@ export function OverlayConfigModal({
                 })}
               </div>
               <p className="text-[11px]" style={{ color: "var(--ps-text-muted)" }}>
-                {overlayStudyMode === "dynamic"
-                  ? t("overlayConfig.descDynamic")
-                  : overlayStudyMode === "mixed"
-                    ? t("overlayConfig.descMixed")
-                    : t("overlayConfig.descStatic")}
+                {overlayStudyMode === "learn"
+                  ? t("overlayConfig.studyModeLearnDesc")
+                  : overlayStudyMode === "dynamic"
+                    ? t("overlayConfig.descDynamic")
+                    : overlayStudyMode === "mixed"
+                      ? t("overlayConfig.descMixed")
+                      : t("overlayConfig.descStatic")}
               </p>
             </div>
 
             {overlayStudyMode === "mixed" && (
-              <div className="flex items-center justify-between gap-2 text-xs">
-                <span style={{ color: "var(--ps-text-secondary)" }}>
-                  {t("overlayConfig.mixRhythm")}
-                </span>
+              <div className="space-y-3">
+                <div className="flex items-center justify-between gap-2 text-xs">
+                  <span style={{ color: "var(--ps-text-secondary)" }}>
+                    {t("overlayConfig.mixRhythm")}
+                  </span>
+                  <div
+                    className="inline-flex gap-0.5 rounded-md border p-0.5"
+                    style={{
+                      borderColor: "var(--ps-hairline)",
+                      backgroundColor: "var(--ps-raised)",
+                    }}
+                  >
+                    {[1, 2, 3, 4, 5].map((n) => {
+                      const active = mixedStaticPerDynamic === n;
+                      return (
+                        <button
+                          key={n}
+                          type="button"
+                          onClick={() => onChangeMixedRatio(n)}
+                          className="h-6 w-6 rounded font-mono text-[11px] transition"
+                          style={
+                            active
+                              ? {
+                                  backgroundColor: "var(--ps-card)",
+                                  color: "var(--ps-text)",
+                                  fontWeight: 600,
+                                  boxShadow: "0 1px 2px rgba(0, 0, 0, 0.12)",
+                                }
+                              : {
+                                  backgroundColor: "transparent",
+                                  color: "var(--ps-text-muted)",
+                                }
+                          }
+                        >
+                          {n}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Curriculum interleaving options in Mixed mode */}
                 <div
-                  className="inline-flex gap-0.5 rounded-md border p-0.5"
+                  className="space-y-2.5 rounded-lg border p-2.5"
                   style={{
                     borderColor: "var(--ps-hairline)",
-                    backgroundColor: "var(--ps-raised)",
+                    backgroundColor: "var(--ps-card)",
                   }}
                 >
-                  {[1, 2, 3, 4, 5].map((n) => {
-                    const active = mixedStaticPerDynamic === n;
-                    return (
-                      <button
-                        key={n}
-                        type="button"
-                        onClick={() => onChangeMixedRatio(n)}
-                        className="h-6 w-6 rounded font-mono text-[11px] transition"
-                        style={
-                          active
-                            ? {
-                                backgroundColor: "var(--ps-card)",
-                                color: "var(--ps-text)",
-                                fontWeight: 600,
-                                boxShadow: "0 1px 2px rgba(0, 0, 0, 0.12)",
-                              }
-                            : {
-                                backgroundColor: "transparent",
-                                color: "var(--ps-text-muted)",
-                              }
-                        }
-                      >
-                        {n}
-                      </button>
-                    );
-                  })}
+                  <button
+                    type="button"
+                    role="checkbox"
+                    aria-checked={curriculumPrefs.includeLearnInMixed}
+                    onClick={() =>
+                      updateCurriculumPrefs({
+                        includeLearnInMixed: !curriculumPrefs.includeLearnInMixed,
+                      })
+                    }
+                    className="flex w-full items-center gap-2.5 text-left text-xs"
+                  >
+                    <span
+                      className="flex h-4 w-4 shrink-0 items-center justify-center rounded-[4px] border transition"
+                      style={
+                        curriculumPrefs.includeLearnInMixed
+                          ? {
+                              backgroundColor: "var(--ps-btn-primary-bg)",
+                              borderColor: "var(--ps-btn-primary-bg)",
+                              color: "var(--ps-btn-primary-text)",
+                            }
+                          : {
+                              backgroundColor: "transparent",
+                              borderColor: "var(--ps-hairline-strong)",
+                            }
+                      }
+                    >
+                      {curriculumPrefs.includeLearnInMixed && (
+                        <Check className="h-3 w-3" strokeWidth={2.5} />
+                      )}
+                    </span>
+                    <span className="font-medium" style={{ color: "var(--ps-text)" }}>
+                      {t("overlayConfig.includeLearnInMixed")}
+                    </span>
+                  </button>
+
+                  {curriculumPrefs.includeLearnInMixed && (
+                    <div
+                      className="space-y-2.5 pt-2"
+                      style={{ borderTop: "1px solid var(--ps-hairline)" }}
+                    >
+                      <div className="flex items-center justify-between gap-2 text-xs">
+                        <span style={{ color: "var(--ps-text-secondary)" }}>
+                          {t("overlayConfig.reviewPerBundle")}
+                        </span>
+                        <div
+                          className="inline-flex gap-0.5 rounded-md border p-0.5"
+                          style={{
+                            borderColor: "var(--ps-hairline)",
+                            backgroundColor: "var(--ps-raised)",
+                          }}
+                        >
+                          {[1, 2, 3, 4, 5].map((n) => {
+                            const active = curriculumPrefs.reviewPerBundle === n;
+                            return (
+                              <button
+                                key={n}
+                                type="button"
+                                onClick={() => updateCurriculumPrefs({ reviewPerBundle: n })}
+                                className="h-6 w-6 rounded font-mono text-[11px] transition"
+                                style={
+                                  active
+                                    ? {
+                                        backgroundColor: "var(--ps-card)",
+                                        color: "var(--ps-text)",
+                                        fontWeight: 600,
+                                        boxShadow: "0 1px 2px rgba(0, 0, 0, 0.12)",
+                                      }
+                                    : {
+                                        backgroundColor: "transparent",
+                                        color: "var(--ps-text-muted)",
+                                      }
+                                }
+                              >
+                                {n}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+
+                      <div className="space-y-1">
+                        <div className="flex items-center justify-between gap-2 text-xs">
+                          <span style={{ color: "var(--ps-text-secondary)" }}>
+                            {t("overlayConfig.backlogThreshold")}
+                          </span>
+                          <div
+                            className="inline-flex gap-0.5 rounded-md border p-0.5"
+                            style={{
+                              borderColor: "var(--ps-hairline)",
+                              backgroundColor: "var(--ps-raised)",
+                            }}
+                          >
+                            {[0, 10, 15, 20, 30].map((threshold) => {
+                              const active = curriculumPrefs.backlogThreshold === threshold;
+                              return (
+                                <button
+                                  key={threshold}
+                                  type="button"
+                                  onClick={() =>
+                                    updateCurriculumPrefs({ backlogThreshold: threshold })
+                                  }
+                                  className="h-6 min-w-[28px] rounded px-1.5 font-mono text-[11px] tabular-nums transition"
+                                  style={
+                                    active
+                                      ? {
+                                          backgroundColor: "var(--ps-card)",
+                                          color: "var(--ps-text)",
+                                          fontWeight: 600,
+                                          boxShadow: "0 1px 2px rgba(0, 0, 0, 0.12)",
+                                        }
+                                      : {
+                                          backgroundColor: "transparent",
+                                          color: "var(--ps-text-muted)",
+                                        }
+                                  }
+                                >
+                                  {threshold === 0
+                                    ? t("overlay.sessionGoalOff")
+                                    : `>${threshold}`}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+                        <p className="text-[10.5px]" style={{ color: "var(--ps-text-muted)" }}>
+                          {t("overlayConfig.backlogThresholdHint")}
+                        </p>
+                      </div>
+                    </div>
+                  )}
                 </div>
               </div>
             )}
 
-            {overlayStudyMode !== "dynamic" && (
+            {overlayStudyMode !== "dynamic" && overlayStudyMode !== "learn" && (
               <div className="space-y-1.5">
                 <span className="block text-xs font-medium">
                   {t("overlayConfig.cardOrder")}

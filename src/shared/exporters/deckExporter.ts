@@ -1,4 +1,9 @@
-import type { CardRecord, DeckRecord } from "../types";
+import type {
+  CardRecord,
+  CurriculumOverview,
+  CurriculumStepRecord,
+  DeckRecord,
+} from "../types";
 
 export type DeckExportFormat = "markdown" | "anki_tsv" | "csv" | "json";
 
@@ -51,6 +56,125 @@ export function exportDeckToMarkdown(deck: DeckRecord | undefined, cards: CardRe
   });
 
   return header + blocks.join("\n\n---\n\n") + "\n";
+}
+
+function formatTeachStepMarkdown(step: CurriculumStepRecord): string {
+  const headerParts = ["[Teach]"];
+  if (step.cognitiveTier) {
+    headerParts.push(`[${step.cognitiveTier}]`);
+  }
+  if (step.pageNumber && step.pageNumber > 0) {
+    headerParts.push(`[P.${step.pageNumber}]`);
+  }
+
+  const lines: string[] = [headerParts.join(" ")];
+  const pushField = (label: string, value: string | undefined | null) => {
+    const trimmed = value?.trim();
+    if (!trimmed) return;
+    if (trimmed.includes("\n")) {
+      lines.push(`${label}:\n${trimmed}`);
+    } else {
+      lines.push(`${label}: ${trimmed}`);
+    }
+  };
+
+  pushField("标题", step.title);
+  pushField("痛点", step.hook);
+  pushField("类比", step.analogy);
+  pushField("微猜想", step.microPrompt);
+  if (step.microOptions?.length) {
+    lines.push("选项:");
+    step.microOptions.forEach((opt, idx) => {
+      const checked = step.microAnswerIdx === idx ? "x" : " ";
+      lines.push(`- [${checked}] ${opt}`);
+    });
+  }
+  pushField("过渡", step.microBridge);
+  pushField("正文", step.bodyMarkdown);
+  pushField("例题", step.workedExample);
+  pushField("要点", step.keyTakeaway);
+  pushField("口播", step.speechScript);
+
+  return lines.join("\n");
+}
+
+function formatQuestionStepMarkdown(step: CurriculumStepRecord): string {
+  const tag = step.stepType === "boss_card" ? "[Boss]" : "[Check]";
+  const tier =
+    step.cognitiveTier ||
+    step.card?.cognitiveTier ||
+    (step.stepType === "boss_card" ? "C4" : "C2");
+  const card = step.card;
+
+  if (!card) {
+    const fallbackText = step.title?.trim() || step.bodyMarkdown?.trim() || "";
+    return `${tag} [${tier}]${fallbackText ? ` ${fallbackText}` : ""}`;
+  }
+
+  const provenance = `[${card.sourceTitle || "Source"} P.${card.pageNumber || step.pageNumber || 1}]`;
+  const lines: string[] = [`${tag} [${tier}] ${provenance} ${card.question}`];
+
+  if (card.cardType === "mcq" && card.options?.length) {
+    const letters = ["A", "B", "C", "D"];
+    card.options.forEach((opt, idx) => {
+      lines.push(`${letters[idx] ?? idx + 1}. ${opt}`);
+    });
+    const correctLetter = letters[card.correctOptionIndex ?? 0] ?? "A";
+    lines.push(`Answer: ${correctLetter}`);
+  } else if (card.clozeAnswer?.trim()) {
+    lines.push(`Answer: ${card.clozeAnswer.trim()}`);
+  }
+
+  if (card.explanation.trim()) {
+    lines.push(`Explanation: ${card.explanation.trim()}`);
+  }
+
+  return lines.join("\n");
+}
+
+/**
+ * Exports a structured curriculum tree (modules, lessons, `[Teach]` 2-beat micro-lessons,
+ * and `[Check]`/`[Boss]` cards) into PlayScholar Curriculum Markdown.
+ */
+export function exportCurriculumToMarkdown(
+  deck: DeckRecord | undefined,
+  overview: CurriculumOverview,
+  stepsByLesson: Record<string, CurriculumStepRecord[]>,
+): string {
+  const sections: string[] = [];
+
+  if (deck) {
+    sections.push(`<!-- PlayScholar Curriculum: ${deck.name} -->`);
+  }
+
+  for (const mod of overview.modules) {
+    const modLines: string[] = [`# ${mod.title}`];
+    if (mod.description?.trim()) {
+      modLines.push("", `> ${mod.description.trim()}`);
+    }
+
+    for (const lesson of mod.lessons) {
+      const lessonPrefix = lesson.lessonKind === "module_synthesis" ? "[串联] " : "";
+      modLines.push("", `## ${lessonPrefix}${lesson.title}`);
+      if (lesson.subtitle?.trim()) {
+        modLines.push(`> ${lesson.subtitle.trim()}`);
+      }
+
+      const steps = stepsByLesson[lesson.id] ?? [];
+      if (steps.length > 0) {
+        const renderedSteps = steps.map((step) =>
+          step.stepType === "teach" || step.stepType === "rescue_teach"
+            ? formatTeachStepMarkdown(step)
+            : formatQuestionStepMarkdown(step),
+        );
+        modLines.push("", renderedSteps.join("\n\n---\n\n"));
+      }
+    }
+
+    sections.push(modLines.join("\n"));
+  }
+
+  return sections.join("\n\n") + "\n";
 }
 
 export function exportDeckToAnkiTsv(cards: CardRecord[]): string {

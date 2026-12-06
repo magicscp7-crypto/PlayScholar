@@ -8,7 +8,11 @@ export type ConfirmStepAction =
   | "reveal_option_support"
   | "submit_mcq"
   | "reveal_cloze"
-  | "advance_or_grade";
+  | "advance_or_grade"
+  | "reveal_teach_insight"
+  | "reveal_teach_beat2_support"
+  | "reveal_teach_example"
+  | "complete_teach_step";
 
 export interface CardSupportAvailability {
   stemHasSupport: boolean;
@@ -29,6 +33,20 @@ export interface RevealFlowInput {
   hideMcqOptions: boolean;
   mcqOptionsRevealed: boolean;
   dualRevealOrder: DualRevealOrder;
+  /** True when the active card is a micro-lesson `[Teach]` step. */
+  isTeachStep?: boolean;
+  /** True when Beat 1 of a `[Teach]` step contains strippable support-language text. */
+  beat1HasSupport?: boolean;
+  /** True when Beat 2 of a `[Teach]` step contains strippable support-language text. */
+  beat2HasSupport?: boolean;
+  /** True once Beat 2 support-language text has been revealed. */
+  beat2SupportRevealed?: boolean;
+  /** True when the `[Teach]` step has a non-empty workedExample. */
+  hasTeachExample?: boolean;
+  /** True in compact layouts where workedExample starts collapsed by default. */
+  teachExampleCollapsedByDefault?: boolean;
+  /** True once the collapsed workedExample has been expanded. */
+  teachExampleRevealed?: boolean;
 }
 
 export function detectCardSupportAvailability(
@@ -82,6 +100,26 @@ export function detectCardSupportAvailability(
  * given the current combination of "Hide Support Language First" and "Hide Options First".
  */
 export function resolveConfirmAction(input: RevealFlowInput): ConfirmStepAction {
+  if (input.isTeachStep) {
+    if (!input.revealed) {
+      if (input.hideSupportFirst && input.beat1HasSupport && !input.supportRevealed) {
+        return "reveal_support";
+      }
+      return "reveal_teach_insight";
+    }
+    if (input.hideSupportFirst && input.beat2HasSupport && !input.beat2SupportRevealed) {
+      return "reveal_teach_beat2_support";
+    }
+    if (
+      input.hasTeachExample &&
+      input.teachExampleCollapsedByDefault &&
+      !input.teachExampleRevealed
+    ) {
+      return "reveal_teach_example";
+    }
+    return "complete_teach_step";
+  }
+
   const anySupport = Boolean(
     input.stemHasSupport || input.optionsHaveSupport || input.explanationHasSupport,
   );

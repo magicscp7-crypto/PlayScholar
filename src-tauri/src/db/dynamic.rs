@@ -409,7 +409,19 @@ pub fn query_knowledge_units(
                         kp.importance, kp.priority_tier, kp.priority_reason
                  FROM knowledge_points kp
                  LEFT JOIN documents d ON d.id = kp.document_id
+                 LEFT JOIN decks dk ON dk.id = kp.deck_id
                  WHERE kp.status = 'active'
+                   AND (
+                     COALESCE(dk.learning_mode, 'review') != 'curriculum'
+                     OR EXISTS (
+                       SELECT 1 FROM cards c
+                       WHERE c.deck_id = kp.deck_id
+                         AND c.knowledge_point_id = kp.id
+                         AND c.suspended = 0
+                         AND c.curriculum_locked = 0
+                         AND c.curriculum_retired = 0
+                     )
+                   )
                  ORDER BY kp.deck_id ASC, kp.document_id ASC, kp.page_number ASC, kp.id ASC",
             )
             .map_err(|e| e.to_string())?;
@@ -527,7 +539,7 @@ pub fn query_knowledge_units(
                         card_type, question, cloze_answer, options_json, correct_option_index,
                         explanation, importance
                  FROM cards
-                 WHERE suspended = 0
+                 WHERE suspended = 0 AND curriculum_locked = 0 AND curriculum_retired = 0
                  ORDER BY deck_id ASC, source_title ASC, page_number ASC, created_at ASC",
             )
             .map_err(|e| e.to_string())?;

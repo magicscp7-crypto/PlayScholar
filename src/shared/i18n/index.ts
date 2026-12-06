@@ -5,6 +5,7 @@ import decksAuditLocale from "./locales/decksAudit";
 import quizExamLocale from "./locales/quizExam";
 import profilesSettingsLocale from "./locales/profilesSettings";
 import overlayLocale from "./locales/overlay";
+import tourLocale from "./locales/tour";
 
 type TranslationRecord = Record<string, unknown>;
 
@@ -434,6 +435,7 @@ const localeModules = [
   quizExamLocale,
   profilesSettingsLocale,
   overlayLocale,
+  tourLocale,
 ];
 
 let zhCN: TranslationRecord = baseZhCN;

@@ -390,7 +390,89 @@ export async function subscribeOverlayThemeChanged(
 }
 
 export type StudyOrderMode = "smart" | "sequential" | "random";
-export type OverlayStudyMode = "static" | "mixed" | "dynamic";
+export type OverlayStudyMode = "static" | "mixed" | "dynamic" | "learn";
+
+export interface OverlayCurriculumPrefs {
+  includeLearnInMixed: boolean;
+  reviewPerBundle: number;
+  backlogThreshold: number;
+}
+
+export const DEFAULT_OVERLAY_CURRICULUM_PREFS: OverlayCurriculumPrefs = {
+  includeLearnInMixed: true,
+  reviewPerBundle: 3,
+  backlogThreshold: 15,
+};
+
+const OVERLAY_CURRICULUM_PREFS_KEY = "playscholar_overlay_curriculum_prefs_v1";
+export const OVERLAY_CURRICULUM_PREFS_CHANGED_EVENT =
+  "playscholar://overlay-curriculum-prefs-changed";
+
+export function loadOverlayCurriculumPrefs(): OverlayCurriculumPrefs {
+  try {
+    const raw = localStorage.getItem(OVERLAY_CURRICULUM_PREFS_KEY);
+    if (!raw) return DEFAULT_OVERLAY_CURRICULUM_PREFS;
+    const parsed = JSON.parse(raw) as Partial<OverlayCurriculumPrefs>;
+    return {
+      includeLearnInMixed:
+        typeof parsed.includeLearnInMixed === "boolean"
+          ? parsed.includeLearnInMixed
+          : DEFAULT_OVERLAY_CURRICULUM_PREFS.includeLearnInMixed,
+      reviewPerBundle: Math.min(
+        6,
+        Math.max(1, Math.round(Number(parsed.reviewPerBundle) || DEFAULT_OVERLAY_CURRICULUM_PREFS.reviewPerBundle)),
+      ),
+      backlogThreshold: Math.min(
+        60,
+        Math.max(0, Math.round(Number(parsed.backlogThreshold ?? DEFAULT_OVERLAY_CURRICULUM_PREFS.backlogThreshold))),
+      ),
+    };
+  } catch {
+    return DEFAULT_OVERLAY_CURRICULUM_PREFS;
+  }
+}
+
+export async function saveOverlayCurriculumPrefs(prefs: OverlayCurriculumPrefs): Promise<void> {
+  const clean: OverlayCurriculumPrefs = {
+    includeLearnInMixed: Boolean(prefs.includeLearnInMixed),
+    reviewPerBundle: Math.min(6, Math.max(1, Math.round(prefs.reviewPerBundle || 3))),
+    backlogThreshold: Math.min(60, Math.max(0, Math.round(prefs.backlogThreshold ?? 15))),
+  };
+  try {
+    localStorage.setItem(OVERLAY_CURRICULUM_PREFS_KEY, JSON.stringify(clean));
+  } catch {
+    // Ignore storage errors
+  }
+  if (isTauriRuntime()) {
+    await emit(OVERLAY_CURRICULUM_PREFS_CHANGED_EVENT, clean);
+  }
+}
+
+export async function subscribeOverlayCurriculumPrefsChanged(
+  handler: (prefs: OverlayCurriculumPrefs) => void,
+): Promise<UnlistenFn> {
+  const onStorage = (e: StorageEvent) => {
+    if (e.key === OVERLAY_CURRICULUM_PREFS_KEY) {
+      handler(loadOverlayCurriculumPrefs());
+    }
+  };
+  window.addEventListener("storage", onStorage);
+
+  let unlistenTauri: UnlistenFn | undefined;
+  if (isTauriRuntime()) {
+    unlistenTauri = await listen<OverlayCurriculumPrefs>(
+      OVERLAY_CURRICULUM_PREFS_CHANGED_EVENT,
+      (event) => {
+        if (event.payload) handler(event.payload);
+      },
+    );
+  }
+
+  return () => {
+    window.removeEventListener("storage", onStorage);
+    unlistenTauri?.();
+  };
+}
 
 const OVERLAY_STUDY_MODE_STORAGE_KEY = "playscholar_overlay_study_mode_v1";
 export const OVERLAY_STUDY_MODE_CHANGED_EVENT = "playscholar://overlay-study-mode-changed";
@@ -398,7 +480,7 @@ export const OVERLAY_STUDY_MODE_CHANGED_EVENT = "playscholar://overlay-study-mod
 export function loadOverlayStudyMode(): OverlayStudyMode {
   try {
     const raw = localStorage.getItem(OVERLAY_STUDY_MODE_STORAGE_KEY);
-    if (raw === "static" || raw === "mixed" || raw === "dynamic") return raw;
+    if (raw === "static" || raw === "mixed" || raw === "dynamic" || raw === "learn") return raw;
   } catch {
     // Ignore storage errors
   }
@@ -430,7 +512,7 @@ export async function subscribeOverlayStudyModeChanged(
   if (isTauriRuntime()) {
     unlistenTauri = await listen<string>(OVERLAY_STUDY_MODE_CHANGED_EVENT, (event) => {
       const m = event.payload;
-      if (m === "static" || m === "mixed" || m === "dynamic") {
+      if (m === "static" || m === "mixed" || m === "dynamic" || m === "learn") {
         handler(m);
       }
     });

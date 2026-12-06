@@ -1,20 +1,25 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import {
   ArrowUpCircle,
   BookOpen,
   ClipboardCheck,
+  Compass,
   Eye,
   EyeOff,
   Flag,
   Gamepad2,
+  GraduationCap,
   Grid2x2Check,
   HelpCircle,
   Languages,
   LayoutDashboard,
   Lock,
+  MapPin,
   Moon,
   RotateCcw,
+  Search,
   Settings,
   SlidersHorizontal,
   Snowflake,
@@ -24,6 +29,7 @@ import {
   X,
 } from "lucide-react";
 import { RichText } from "../shared/components/RichText";
+import { PaginationBar, usePagination } from "../shared/components/PaginationBar";
 import { ManualBridgeModal } from "./components/ManualBridgeModal";
 import {
   formatIntervalPreview,
@@ -36,11 +42,13 @@ import {
   getStudyProgress,
   getTodayStats,
   listCards,
+  listCourses,
   listDecks,
   resetStudyProgress,
   submitCardReview,
   subscribeDataChanged,
 } from "../shared/ipc/db";
+import { ensureCourseLearnDeck } from "../shared/ipc/curriculum";
 import {
   getOverlayState,
   loadOverlayDeckIds,
@@ -69,6 +77,9 @@ import {
 } from "../shared/ipc/overlay";
 import { setUiLanguage } from "../shared/i18n";
 import { OnboardingModal, shouldShowOnboarding } from "./components/OnboardingModal";
+import { TourProvider, useTour } from "./tour/TourProvider";
+import { isTourDone } from "./tour/tourStorage";
+import type { NavTab, TourId } from "./tour/tourTypes";
 import { UpdateModal } from "./components/UpdateModal";
 import {
   checkForAppUpdate,
@@ -95,6 +106,7 @@ import {
   cardRecordToFsrs,
   computeExamDaysRemaining,
   type CardRecord,
+  type CourseRecord,
   type DeckRecord,
   type GameProfileRecord,
   type OverlayRuntimeState,
@@ -104,6 +116,9 @@ import {
 
 const AuditPage = lazy(() =>
   import("./pages/AuditPage").then((m) => ({ default: m.AuditPage })),
+);
+const LearnPage = lazy(() =>
+  import("./pages/LearnPage").then((m) => ({ default: m.LearnPage })),
 );
 const DecksPage = lazy(() =>
   import("./pages/DecksPage").then((m) => ({ default: m.DecksPage })),
@@ -124,18 +139,37 @@ const SettingsPage = lazy(() =>
   import("./pages/SettingsPage").then((m) => ({ default: m.SettingsPage })),
 );
 
-type NavTab = "dashboard" | "decks" | "audit" | "dynamicQuiz" | "mockExam" | "postMatch" | "profiles" | "settings";
-
 export function App() {
+  const [activeTab, setActiveTab] = useState<NavTab>("dashboard");
+  return (
+    <TourProvider onNavigateTab={setActiveTab}>
+      <AppWorkspace activeTab={activeTab} setActiveTab={setActiveTab} />
+    </TourProvider>
+  );
+}
+
+interface AppWorkspaceProps {
+  activeTab: NavTab;
+  setActiveTab: (tab: NavTab) => void;
+}
+
+function AppWorkspace({ activeTab, setActiveTab }: AppWorkspaceProps) {
   const { t, i18n } = useTranslation();
+  const { startTour, activeTourId } = useTour();
 
   const [themeSettings, setThemeSettings] = useState<ThemeSettings>(loadThemeSettings);
   const effectiveMode = resolveEffectiveTheme(themeSettings).resolvedMode;
   const [showOnboarding, setShowOnboarding] = useState<boolean>(shouldShowOnboarding);
+  const [helpMenuOpen, setHelpMenuOpen] = useState(false);
+  const [helpMenuAnchor, setHelpMenuAnchor] = useState<{ bottom: number; left: number } | null>(null);
+  const helpBtnRef = useRef<HTMLButtonElement | null>(null);
+  const helpMenuRef = useRef<HTMLDivElement | null>(null);
+  const prevShowOnboardingRef = useRef(showOnboarding);
+  const skipAutoMainTourRef = useRef(false);
   const [availableUpdate, setAvailableUpdate] = useState<AvailableUpdateInfo | null>(null);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [updateCheckNotice, setUpdateCheckNotice] = useState<string | null>(null);
-  const [activeTab, setActiveTab] = useState<NavTab>("dashboard");
+  const [courses, setCourses] = useState<CourseRecord[]>([]);
   const [decks, setDecks] = useState<DeckRecord[]>([]);
   const [profiles, setProfiles] = useState<GameProfileRecord[]>([]);
   const [selectedDeckId, setSelectedDeckId] = useState<string>("starter_deck");
@@ -157,7 +191,99 @@ export function App() {
   const [resetNotice, setResetNotice] = useState<string | null>(null);
   const [sessionReport, setSessionReport] = useState<GameSessionReport | null>(null);
   const [hoveredDayIdx, setHoveredDayIdx] = useState<number | null>(null);
-  const [deckFilter, setDeckFilter] = useState<"all" | "due">("all");
+  const [deckFilter, setDeckFilter] = useState<"all" | "curriculum" | "review" | "due">("all");
+  const [deckSearch, setDeckSearch] = useState("");
+
+  // Auto-start main tour after onboarding closes on first run
+  useEffect(() => {
+    const wasOpen = prevShowOnboardingRef.current;
+    prevShowOnboardingRef.current = showOnboarding;
+    if (!wasOpen || showOnboarding) return;
+    if (skipAutoMainTourRef.current) {
+      skipAutoMainTourRef.current = false;
+      return;
+    }
+    if (isTourDone("main")) return;
+    const timer = window.setTimeout(() => {
+      if (!isTourDone("main")) {
+        startTour("main");
+      }
+    }, 400);
+    return () => window.clearTimeout(timer);
+  }, [showOnboarding, startTour]);
+
+  // Auto-start per-page tour on first visit after main tour is completed
+  useEffect(() => {
+    if (
+      activeTab !== "learn" &&
+      activeTab !== "decks" &&
+      activeTab !== "audit" &&
+      activeTab !== "settings"
+    ) {
+      return;
+    }
+    if (!isTourDone("main") || activeTourId || showOnboarding || isTourDone(activeTab)) {
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      if (isTourDone("main") && !isTourDone(activeTab)) {
+        startTour(activeTab);
+      }
+    }, 600);
+    return () => window.clearTimeout(timer);
+  }, [activeTab, activeTourId, showOnboarding, startTour]);
+
+  // Close Help popover menu on outside click, Escape, or resize
+  useEffect(() => {
+    if (!helpMenuOpen) return;
+    const onMouseDown = (e: MouseEvent) => {
+      const target = e.target as Node | null;
+      if (
+        (helpMenuRef.current && target && helpMenuRef.current.contains(target)) ||
+        (helpBtnRef.current && target && helpBtnRef.current.contains(target))
+      ) {
+        return;
+      }
+      setHelpMenuOpen(false);
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setHelpMenuOpen(false);
+      }
+    };
+    const onResize = () => setHelpMenuOpen(false);
+    window.addEventListener("mousedown", onMouseDown);
+    window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("resize", onResize);
+    return () => {
+      window.removeEventListener("mousedown", onMouseDown);
+      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("resize", onResize);
+    };
+  }, [helpMenuOpen]);
+
+  const handleToggleHelpMenu = () => {
+    if (helpMenuOpen) {
+      setHelpMenuOpen(false);
+      return;
+    }
+    const rect = helpBtnRef.current?.getBoundingClientRect();
+    if (rect) {
+      const menuWidth = 196;
+      const left = Math.min(window.innerWidth - menuWidth - 12, Math.max(12, rect.left));
+      const bottom = Math.max(12, window.innerHeight - rect.top + 8);
+      setHelpMenuAnchor({ bottom, left });
+    }
+    setHelpMenuOpen(true);
+  };
+
+  const pageTourId: TourId | null =
+    activeTab === "learn" ||
+    activeTab === "decks" ||
+    activeTab === "audit" ||
+    activeTab === "settings"
+      ? activeTab
+      : null;
 
   // Silent startup update check (3s after launch so startup remains instant)
   useEffect(() => {
@@ -179,26 +305,21 @@ export function App() {
     if (checkingUpdate) return;
     setCheckingUpdate(true);
     setUpdateCheckNotice(null);
-    const isEn = i18n.language.toLowerCase().startsWith("en");
     try {
       const info = await checkForAppUpdate();
       if (info) {
         setAvailableUpdate(info);
       } else {
-        setUpdateCheckNotice(isEn ? "You're already on the latest version." : "当前已是最新版本。");
+        setUpdateCheckNotice(t("mainApp.updateLatest"));
         window.setTimeout(() => setUpdateCheckNotice(null), 4000);
       }
     } catch {
-      setUpdateCheckNotice(
-        isEn
-          ? "Could not reach GitHub Releases. Check your network."
-          : "检查更新失败，请检查网络连接。",
-      );
+      setUpdateCheckNotice(t("mainApp.updateError"));
       window.setTimeout(() => setUpdateCheckNotice(null), 4000);
     } finally {
       setCheckingUpdate(false);
     }
-  }, [checkingUpdate, i18n.language]);
+  }, [checkingUpdate, t]);
 
   const [stats, setStats] = useState<TodayStats>({
     reviewedToday: 0,
@@ -263,7 +384,8 @@ export function App() {
 
   const refreshData = useCallback(async () => {
     try {
-      const [d, all, due, flagged, s, p] = await Promise.all([
+      const [c, d, all, due, flagged, s, p] = await Promise.all([
+        listCourses(),
         listDecks(),
         listCards(),
         listCards({ onlyDue: true }),
@@ -271,16 +393,25 @@ export function App() {
         getTodayStats(),
         getStudyProgress(),
       ]);
+      setCourses(c);
       setDecks(d);
       setAllCards(all);
       setDueCards(sortDueCardsByExamPriority(due, d));
       setFlaggedCards(flagged);
       setStats(s);
       setProgress(p);
-      if (d.length > 0 && !d.some((item) => item.id === selectedDeckId)) {
-        setSelectedDeckId(d[0].id);
-      } else if (d.length === 0 && selectedDeckId !== "") {
-        setSelectedDeckId("");
+      const hasValidSelection =
+        d.some((item) => item.id === selectedDeckId) ||
+        c.some((item) => item.id === selectedDeckId);
+      if (!hasValidSelection) {
+        const firstReview = d.find((item) => item.deckKind !== "learn") ?? d[0];
+        if (firstReview) {
+          setSelectedDeckId(firstReview.id);
+        } else if (c[0]) {
+          setSelectedDeckId(c[0].id);
+        } else if (selectedDeckId !== "") {
+          setSelectedDeckId("");
+        }
       }
       if (overlayDeckIds.length > 0) {
         const validIds = overlayDeckIds.filter((id) => d.some((item) => item.id === id));
@@ -494,8 +625,30 @@ export function App() {
     await refreshData();
   };
 
+  const reviewDecks = decks.filter((d) => d.deckKind !== "learn");
+  const learnDecks = decks.filter((d) => d.deckKind === "learn");
+  const learnDeckIdSet = new Set(learnDecks.map((d) => d.id));
+  const reviewDueCards = dueCards.filter((c) => !learnDeckIdSet.has(c.deckId));
+  const reviewFlaggedCards = flaggedCards.filter((c) => !learnDeckIdSet.has(c.deckId));
+
+  const resolveReviewDeckId = (id: string): string => {
+    if (id === "all") return "all";
+    if (reviewDecks.some((d) => d.id === id)) return id;
+    const matchedCourse = courses.find(
+      (c) => c.id === id || c.learnDeckId === id || c.reviewDeckId === id,
+    );
+    if (matchedCourse?.reviewDeckId) return matchedCourse.reviewDeckId;
+    return reviewDecks[0]?.id ?? "";
+  };
+
+  const totalPendingLessons = courses.reduce(
+    (acc, c) => acc + Math.max(0, c.lessonCount - c.completedLessonCount),
+    0,
+  );
+
   const studyNav: { id: NavTab; icon: typeof LayoutDashboard; label: string; count?: number }[] = [
     { id: "dashboard", icon: LayoutDashboard, label: t("nav.dashboard") },
+    { id: "learn", icon: GraduationCap, label: t("nav.learn"), count: totalPendingLessons },
     { id: "decks", icon: BookOpen, label: t("nav.decks"), count: stats.totalCards },
     { id: "audit", icon: Grid2x2Check, label: t("nav.audit") },
     { id: "dynamicQuiz", icon: Sparkles, label: t("nav.dynamicQuiz") },
@@ -531,12 +684,33 @@ export function App() {
     day: "numeric",
     weekday: "short",
   }).format(new Date());
-  const sortedDecks = [...decks].sort(
-    (a, b) => b.dueCount - a.dueCount || b.cardCount - a.cardCount,
+  const sortedCourses = [...courses].sort(
+    (a, b) =>
+      b.reviewDueCount - a.reviewDueCount ||
+      b.reviewCardCount - a.reviewCardCount ||
+      b.lessonCount - a.lessonCount,
   );
-  const dueDecksCount = decks.filter((d) => d.dueCount > 0).length;
-  const visibleDecks =
-    deckFilter === "due" ? sortedDecks.filter((d) => d.dueCount > 0) : sortedDecks;
+  const dueCoursesCount = courses.filter((c) => c.reviewDueCount > 0).length;
+  const curriculumCoursesCount = courses.filter(
+    (c) => Boolean(c.learnDeckId) || c.lessonCount > 0,
+  ).length;
+  const reviewOnlyCoursesCount = courses.length - curriculumCoursesCount;
+  const visibleCourses = sortedCourses.filter((c) => {
+    const hasLearn = Boolean(c.learnDeckId) || c.lessonCount > 0;
+    if (deckFilter === "due" && c.reviewDueCount <= 0) return false;
+    if (deckFilter === "curriculum" && !hasLearn) return false;
+    if (deckFilter === "review" && hasLearn) return false;
+    const q = deckSearch.trim().toLowerCase();
+    if (q) {
+      return (
+        c.name.toLowerCase().includes(q) ||
+        (c.description || "").toLowerCase().includes(q)
+      );
+    }
+    return true;
+  });
+  const paginatedCourses = usePagination(visibleCourses, 6);
+  const paginatedDueQueue = usePagination(reviewDueCards, 5);
   const stabilityRows = [
     {
       key: "mastered",
@@ -564,19 +738,65 @@ export function App() {
     },
   ];
 
-  const handleStartDeckReview = (deck: DeckRecord) => {
-    setSelectedDeckId(deck.id);
-    if (deck.dueCount > 0) {
-      const nextIds = [deck.id];
+  const handleStartCourseReview = (course: CourseRecord) => {
+    const reviewId = course.reviewDeckId || course.id;
+    setSelectedDeckId(reviewId);
+    if (course.reviewDueCount > 0 && course.reviewDeckId) {
+      const nextIds = [course.reviewDeckId];
       setOverlayDeckIds(nextIds);
       void saveOverlayDeckIds(nextIds).catch((err) => {
         console.error("[App] saveOverlayDeckIds failed:", err);
       });
+      if (overlayStudyMode === "learn") {
+        setOverlayStudyMode("static");
+        void saveOverlayStudyMode("static");
+      }
       if (!overlay.visible) {
         void handleToggleOverlay();
       }
     } else {
       setActiveTab("decks");
+    }
+  };
+
+  const handleOpenOverlayLearn = async (deckOrCourseId: string) => {
+    let targetLearnId = "";
+    if (deckOrCourseId && deckOrCourseId !== "all") {
+      const existingLearn = decks.find(
+        (d) =>
+          d.deckKind === "learn" &&
+          (d.id === deckOrCourseId || d.courseId === deckOrCourseId),
+      );
+      if (existingLearn) {
+        targetLearnId = existingLearn.id;
+      } else {
+        const courseMatch = courses.find(
+          (c) =>
+            c.id === deckOrCourseId ||
+            c.reviewDeckId === deckOrCourseId ||
+            c.learnDeckId === deckOrCourseId,
+        );
+        if (courseMatch?.learnDeckId) {
+          targetLearnId = courseMatch.learnDeckId;
+        } else {
+          try {
+            const ensured = await ensureCourseLearnDeck(deckOrCourseId);
+            targetLearnId = ensured.id;
+            await refreshData();
+          } catch (err) {
+            console.error("[App] ensureCourseLearnDeck failed:", err);
+            targetLearnId = deckOrCourseId;
+          }
+        }
+      }
+    }
+    const nextIds = targetLearnId ? [targetLearnId] : [];
+    setOverlayDeckIds(nextIds);
+    setOverlayStudyMode("learn");
+    void saveOverlayDeckIds(nextIds);
+    void saveOverlayStudyMode("learn");
+    if (!overlay.visible) {
+      void handleToggleOverlay();
     }
   };
 
@@ -591,6 +811,7 @@ export function App() {
     return (
       <button
         key={item.id}
+        data-tour={`nav-${item.id}`}
         onClick={() => setActiveTab(item.id)}
         className="relative flex h-9 w-full items-center justify-between rounded-md px-3 text-[13.5px] transition-colors hover:bg-[var(--ps-raised)]"
         style={{
@@ -652,14 +873,14 @@ export function App() {
           <div className="space-y-0.5">{systemNav.map(renderNavButton)}</div>
         </nav>
 
-        {/* Clean Sidebar Footer: FSRS-5 Ready + Compact Overlay & Preferences */}
+        {/* Clean Sidebar Footer: Status row + 5-col evenly spaced utility row + Overlay switch */}
         <div
-          className="space-y-2.5 px-3.5 py-3"
+          className="space-y-2 px-3.5 py-3"
           style={{ borderTop: "1px solid var(--ps-hairline)" }}
         >
-          <div className="flex items-center justify-between gap-2 px-0.5">
+          <div className="flex items-center justify-between gap-2 px-1">
             <div
-              className="flex min-w-0 items-center gap-1.5 text-xs font-medium"
+              className="flex min-w-0 items-center gap-2 text-xs font-medium"
               style={{ color: "var(--ps-text-secondary)" }}
             >
               <span
@@ -670,73 +891,87 @@ export function App() {
                     : "var(--ps-text-muted)",
                 }}
               />
-              <span className="whitespace-nowrap">
+              <span className="truncate">
                 {overlay.visible ? t("mainApp.sidebarOverlayActive") : t("mainApp.sidebarStandby")}
               </span>
             </div>
+            <span
+              className="shrink-0 font-mono text-[10px]"
+              style={{ color: "var(--ps-text-muted)" }}
+            >
+              FSRS-5
+            </span>
+          </div>
 
-            <div className="flex shrink-0 items-center gap-0.5">
-              <button
-                type="button"
-                onClick={toggleTheme}
-                className="flex h-7 w-7 items-center justify-center rounded-md transition-colors hover:bg-[var(--ps-raised)]"
-                style={{ color: "var(--ps-text-muted)" }}
-                title={effectiveMode === "dark" ? t("mainApp.switchToLight") : t("mainApp.switchToDark")}
-                aria-label={effectiveMode === "dark" ? t("mainApp.switchToLight") : t("mainApp.switchToDark")}
-              >
-                {effectiveMode === "dark" ? (
-                  <Sun className="h-3.5 w-3.5" strokeWidth={1.6} />
-                ) : (
-                  <Moon className="h-3.5 w-3.5" strokeWidth={1.6} />
-                )}
-              </button>
-              <button
-                type="button"
-                onClick={toggleLanguage}
-                className="flex h-7 w-7 items-center justify-center rounded-md transition-colors hover:bg-[var(--ps-raised)]"
-                style={{ color: "var(--ps-text-muted)" }}
-                title={t("common.language")}
-                aria-label={t("common.language")}
-              >
-                <Languages className="h-3.5 w-3.5" strokeWidth={1.6} />
-              </button>
-              <button
-                type="button"
-                onClick={() => void handleManualCheckUpdate()}
-                disabled={checkingUpdate}
-                className="flex h-7 w-7 items-center justify-center rounded-md transition-colors hover:bg-[var(--ps-raised)] disabled:opacity-50"
-                style={{ color: availableUpdate ? "var(--ps-accent)" : "var(--ps-text-muted)" }}
-                title={i18n.language.toLowerCase().startsWith("en") ? "Check for Updates" : "检查更新"}
-                aria-label={i18n.language.toLowerCase().startsWith("en") ? "Check for Updates" : "检查更新"}
-              >
-                <ArrowUpCircle className={`h-3.5 w-3.5 ${checkingUpdate ? "animate-pulse" : ""}`} strokeWidth={1.6} />
-              </button>
-              <button
-                type="button"
-                onClick={() => setShowOnboarding(true)}
-                className="flex h-7 w-7 items-center justify-center rounded-md transition-colors hover:bg-[var(--ps-raised)]"
-                style={{ color: "var(--ps-text-muted)" }}
-                title={i18n.language.toLowerCase().startsWith("en") ? "Quick Start Guide" : "使用引导"}
-                aria-label={i18n.language.toLowerCase().startsWith("en") ? "Quick Start Guide" : "使用引导"}
-              >
-                <HelpCircle className="h-3.5 w-3.5" strokeWidth={1.6} />
-              </button>
-              <button
-                type="button"
-                onClick={() => setShowOverlayConfig(true)}
-                className="flex h-7 w-7 items-center justify-center rounded-md transition-colors hover:bg-[var(--ps-raised)]"
-                style={{ color: "var(--ps-text-muted)" }}
-                title={t("mainApp.overlayConfigTitle")}
-                aria-label={t("mainApp.overlayConfigLabel")}
-              >
-                <SlidersHorizontal className="h-3.5 w-3.5" strokeWidth={1.6} />
-              </button>
-            </div>
+          <div className="grid grid-cols-5 gap-1" data-tour="sidebar-settings-icons">
+            <button
+              type="button"
+              onClick={toggleTheme}
+              className="flex h-7 items-center justify-center rounded-md transition-colors hover:bg-[var(--ps-raised)]"
+              style={{ color: "var(--ps-text-muted)" }}
+              title={effectiveMode === "dark" ? t("mainApp.switchToLight") : t("mainApp.switchToDark")}
+              aria-label={effectiveMode === "dark" ? t("mainApp.switchToLight") : t("mainApp.switchToDark")}
+            >
+              {effectiveMode === "dark" ? (
+                <Sun className="h-3.5 w-3.5" strokeWidth={1.6} />
+              ) : (
+                <Moon className="h-3.5 w-3.5" strokeWidth={1.6} />
+              )}
+            </button>
+            <button
+              type="button"
+              onClick={toggleLanguage}
+              className="flex h-7 items-center justify-center rounded-md transition-colors hover:bg-[var(--ps-raised)]"
+              style={{ color: "var(--ps-text-muted)" }}
+              title={t("common.language")}
+              aria-label={t("common.language")}
+            >
+              <Languages className="h-3.5 w-3.5" strokeWidth={1.6} />
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleManualCheckUpdate()}
+              disabled={checkingUpdate}
+              className="flex h-7 items-center justify-center rounded-md transition-colors hover:bg-[var(--ps-raised)] disabled:opacity-50"
+              style={{ color: availableUpdate ? "var(--ps-accent)" : "var(--ps-text-muted)" }}
+              title={t("mainApp.checkUpdates")}
+              aria-label={t("mainApp.checkUpdates")}
+            >
+              <ArrowUpCircle className={`h-3.5 w-3.5 ${checkingUpdate ? "animate-pulse" : ""}`} strokeWidth={1.6} />
+            </button>
+            <button
+              ref={helpBtnRef}
+              type="button"
+              data-tour="sidebar-help"
+              onClick={handleToggleHelpMenu}
+              aria-expanded={helpMenuOpen}
+              aria-haspopup="menu"
+              className="flex h-7 items-center justify-center rounded-md transition-colors hover:bg-[var(--ps-raised)]"
+              style={{
+                color: helpMenuOpen ? "var(--ps-accent)" : "var(--ps-text-muted)",
+                backgroundColor: helpMenuOpen ? "var(--ps-accent-soft)" : undefined,
+              }}
+              title={t("mainApp.quickStartGuide")}
+              aria-label={t("mainApp.quickStartGuide")}
+            >
+              <HelpCircle className="h-3.5 w-3.5" strokeWidth={1.6} />
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowOverlayConfig(true)}
+              className="flex h-7 items-center justify-center rounded-md transition-colors hover:bg-[var(--ps-raised)]"
+              style={{ color: "var(--ps-text-muted)" }}
+              title={t("mainApp.overlayConfigTitle")}
+              aria-label={t("mainApp.overlayConfigLabel")}
+            >
+              <SlidersHorizontal className="h-3.5 w-3.5" strokeWidth={1.6} />
+            </button>
           </div>
 
           <div className="flex items-center gap-1.5">
             <button
               type="button"
+              data-tour="sidebar-overlay-toggle"
               onClick={() => void handleToggleOverlay()}
               className="ps-btn-secondary flex h-8 flex-1 items-center justify-center gap-1.5 rounded-md px-2.5 text-xs font-medium"
               style={
@@ -1249,45 +1484,47 @@ export function App() {
                 </div>
               </section>
 
-              {/* 3. Tabular Active Decks List */}
-              <section className="ps-surface-card overflow-hidden">
+              {/* 3. Tabular Active Courses List */}
+              <section className="ps-surface-card overflow-hidden" data-tour="dashboard-active-decks">
                 <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-3.5">
-                  <div className="flex items-center gap-2">
-                    <h2 className="text-[13.5px] font-medium">{t("mainApp.activeDecksTitle")}</h2>
-                    <div className="ml-1 flex items-center gap-1">
-                      <button
-                        type="button"
-                        onClick={() => setDeckFilter("all")}
-                        className="rounded-md px-2.5 py-1 text-xs tabular-nums transition-colors"
-                        style={{
-                          backgroundColor:
-                            deckFilter === "all" ? "var(--ps-raised)" : "transparent",
-                          color:
-                            deckFilter === "all" ? "var(--ps-text)" : "var(--ps-text-muted)",
-                          fontWeight: deckFilter === "all" ? 500 : 400,
-                        }}
-                      >
-                        {t("mainApp.filterAllDecks", { count: decks.length })}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setDeckFilter("due")}
-                        className="rounded-md px-2.5 py-1 text-xs tabular-nums transition-colors"
-                        style={{
-                          backgroundColor:
-                            deckFilter === "due" ? "var(--ps-raised)" : "transparent",
-                          color:
-                            deckFilter === "due" ? "var(--ps-text)" : "var(--ps-text-muted)",
-                          fontWeight: deckFilter === "due" ? 500 : 400,
-                        }}
-                      >
-                        {t("mainApp.filterDueToday", { count: dueDecksCount })}
-                      </button>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h2 className="text-[13.5px] font-medium">{t("mainApp.activeCoursesTitle")}</h2>
+                    <div className="ml-1 flex flex-wrap items-center gap-1">
+                      {(
+                        [
+                          ["all", t("mainApp.filterAllDecks", { count: courses.length })],
+                          ["curriculum", t("mainApp.filterCurriculumDecks", { count: curriculumCoursesCount })],
+                          ["review", t("mainApp.filterReviewDecks", { count: reviewOnlyCoursesCount })],
+                          ["due", t("mainApp.filterDueToday", { count: dueCoursesCount })],
+                        ] as const
+                      ).map(([key, label]) => (
+                        <button
+                          key={key}
+                          type="button"
+                          onClick={() => setDeckFilter(key)}
+                          className="whitespace-nowrap rounded-md px-2.5 py-1 text-xs tabular-nums transition-colors"
+                          style={{
+                            backgroundColor:
+                              deckFilter === key ? "var(--ps-raised)" : "transparent",
+                            color:
+                              deckFilter === key ? "var(--ps-text)" : "var(--ps-text-muted)",
+                            fontWeight: deckFilter === key ? 500 : 400,
+                          }}
+                        >
+                          {label}
+                        </button>
+                      ))}
                     </div>
                   </div>
-                  <span className="text-[11.5px]" style={{ color: "var(--ps-text-muted)" }}>
-                    {t("mainApp.sortByDueHint")}
-                  </span>
+                  <div className="relative">
+                    <Search className="pointer-events-none absolute top-2 left-2.5 h-3.5 w-3.5 text-[var(--ps-text-muted)]" />
+                    <input
+                      value={deckSearch}
+                      onChange={(e) => setDeckSearch(e.target.value)}
+                      placeholder={t("mainApp.searchDecksPlaceholder")}
+                      className="h-7 w-48 rounded-md border border-[var(--ps-hairline)] bg-[var(--ps-raised)] pr-2.5 pl-8 text-xs text-[var(--ps-text)] focus:border-[var(--ps-accent)] focus-visible:outline-none"
+                    />
+                  </div>
                 </div>
 
                 {/* Column Header */}
@@ -1299,65 +1536,116 @@ export function App() {
                     color: "var(--ps-text-muted)",
                   }}
                 >
-                  <div className="col-span-5">{t("mainApp.colDeckName")}</div>
-                  <div className="col-span-2">{t("mainApp.colDueToday")}</div>
-                  <div className="col-span-2">{t("mainApp.colMastery")}</div>
-                  <div className="col-span-1 text-right">{t("mainApp.colTotalCards")}</div>
-                  <div className="col-span-2 text-right">{t("mainApp.colActions")}</div>
+                  <div className="col-span-4">{t("mainApp.colCourseName")}</div>
+                  <div className="col-span-2">{t("mainApp.colLearnDeck")}</div>
+                  <div className="col-span-3">{t("mainApp.colReviewDeck")}</div>
+                  <div className="col-span-3 text-right">{t("mainApp.colActions")}</div>
                 </div>
 
-                {visibleDecks.length === 0 ? (
+                {paginatedCourses.pageItems.length === 0 ? (
                   <div
                     className="border-t px-5 py-8 text-center text-xs"
                     style={{ borderColor: "var(--ps-hairline)", color: "var(--ps-text-muted)" }}
                   >
-                    {decks.length === 0
-                      ? t("mainApp.noDecksYet")
-                      : t("mainApp.emptyFilterDecks")}
+                    {courses.length === 0
+                      ? t("mainApp.noCoursesYet")
+                      : t("mainApp.emptyFilterCourses")}
                   </div>
                 ) : (
                   <div>
-                    {visibleDecks.map((deck) => {
-                      const pct =
-                        deck.cardCount > 0
-                          ? Number(((deck.masteredCount / deck.cardCount) * 100).toFixed(1))
-                          : 0;
-                      const examDays = computeExamDaysRemaining(deck.examDate);
+                    {paginatedCourses.pageItems.map((course) => {
+                      const examDays = computeExamDaysRemaining(course.examDate);
+                      const hasLearnLessons = Boolean(course.learnDeckId) && course.lessonCount > 0;
+                      const hasLearnDeckOnly = Boolean(course.learnDeckId) && course.lessonCount === 0;
                       return (
                         <div
-                          key={deck.id}
+                          key={course.id}
                           className="grid grid-cols-12 items-center gap-3 border-t px-5 py-3.5 transition-colors hover:bg-[var(--ps-raised)]/50"
                           style={{ borderColor: "var(--ps-hairline)" }}
                         >
-                          <div className="col-span-5 min-w-0">
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setSelectedDeckId(deck.id);
-                                setActiveTab("decks");
-                              }}
-                              className="block max-w-full truncate text-left text-[13.5px] font-medium hover:underline"
-                              style={{ color: "var(--ps-text)" }}
-                            >
-                              {deck.name}
-                            </button>
-                            {(deck.description || examDays !== null) && (
+                          <div className="col-span-4 min-w-0">
+                            <div className="flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setSelectedDeckId(
+                                    course.reviewDeckId || course.learnDeckId || course.id,
+                                  );
+                                  setActiveTab(course.learnDeckId ? "learn" : "decks");
+                                }}
+                                className="min-w-0 truncate text-left text-[13.5px] font-medium hover:underline"
+                                style={{ color: "var(--ps-text)" }}
+                              >
+                                {course.name}
+                              </button>
+                              {examDays !== null && (
+                                <span
+                                  className="shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium whitespace-nowrap tabular-nums"
+                                  style={{
+                                    backgroundColor:
+                                      examDays <= 7
+                                        ? "var(--ps-warning-soft)"
+                                        : "var(--ps-raised)",
+                                    color:
+                                      examDays <= 7
+                                        ? "var(--ps-warning)"
+                                        : "var(--ps-text-muted)",
+                                  }}
+                                >
+                                  {t("decks.daysLeft", { days: examDays })}
+                                </span>
+                              )}
+                            </div>
+                            {(course.description || course.documentCount > 0) && (
                               <div
                                 className="mt-0.5 truncate text-[11.5px]"
                                 style={{ color: "var(--ps-text-muted)" }}
                               >
-                                {deck.description}
-                                {deck.description && examDays !== null ? " · " : ""}
-                                {examDays !== null && t("decks.daysLeft", { days: examDays })}
+                                {course.documentCount > 0
+                                  ? t("mainApp.courseDocsCount", { count: course.documentCount })
+                                  : ""}
+                                {course.documentCount > 0 && course.description ? " · " : ""}
+                                {course.description}
                               </div>
                             )}
                           </div>
 
                           <div className="col-span-2">
                             <span
-                              className="inline-flex items-center rounded px-2 py-0.5 text-[11.5px] font-medium tabular-nums"
+                              className="inline-flex items-center rounded px-2 py-0.5 text-[11.5px] font-medium whitespace-nowrap tabular-nums"
                               style={
-                                deck.dueCount > 0
+                                hasLearnLessons
+                                  ? {
+                                      backgroundColor: "var(--ps-accent-soft)",
+                                      color: "var(--ps-accent)",
+                                    }
+                                  : hasLearnDeckOnly
+                                    ? {
+                                        backgroundColor: "var(--ps-raised)",
+                                        color: "var(--ps-text-secondary)",
+                                      }
+                                    : {
+                                        backgroundColor: "var(--ps-raised)",
+                                        color: "var(--ps-text-muted)",
+                                      }
+                              }
+                            >
+                              {hasLearnLessons
+                                ? t("mainApp.learnStatusLessons", {
+                                    done: course.completedLessonCount,
+                                    total: course.lessonCount,
+                                  })
+                                : hasLearnDeckOnly
+                                  ? t("mainApp.learnStatusEmpty")
+                                  : t("mainApp.learnStatusNone")}
+                            </span>
+                          </div>
+
+                          <div className="col-span-3">
+                            <span
+                              className="inline-flex items-center rounded px-2 py-0.5 text-[11.5px] font-medium whitespace-nowrap tabular-nums"
+                              style={
+                                course.reviewDueCount > 0
                                   ? {
                                       backgroundColor: "var(--ps-accent-soft)",
                                       color: "var(--ps-accent)",
@@ -1368,86 +1656,77 @@ export function App() {
                                     }
                               }
                             >
-                              {deck.dueCount > 0
-                                ? t("mainApp.dueBadge", { count: deck.dueCount })
-                                : t("mainApp.clearedToday")}
+                              {t("mainApp.reviewStatusSummary", {
+                                total: course.reviewCardCount,
+                                due: course.reviewDueCount,
+                              })}
                             </span>
                           </div>
 
-                          <div className="col-span-2 flex items-center gap-2 font-mono text-xs tabular-nums">
-                            <span style={{ color: "var(--ps-text)" }}>{pct}%</span>
-                            <div
-                              className="hidden h-1 w-14 overflow-hidden rounded-full sm:block"
-                              style={{ backgroundColor: "var(--ps-raised)" }}
-                            >
-                              <div
-                                className="h-full rounded-full"
-                                style={{
-                                  width: `${Math.min(100, pct)}%`,
-                                  backgroundColor:
-                                    pct >= 90 ? "var(--ps-positive)" : "var(--ps-accent)",
-                                }}
-                              />
-                            </div>
-                          </div>
-
-                          <div
-                            className="col-span-1 text-right font-mono text-xs tabular-nums"
-                            style={{ color: "var(--ps-text-secondary)" }}
-                          >
-                            {deck.cardCount}
-                          </div>
-
-                          <div className="col-span-2 flex items-center justify-end gap-1.5">
-                            <button
-                              type="button"
-                              onClick={() => handleStartDeckReview(deck)}
-                              className="ps-btn-secondary h-7 rounded-md px-2.5 text-xs font-medium"
-                            >
-                              {deck.dueCount > 0
-                                ? t("mainApp.startReviewBtn")
-                                : t("mainApp.freePracticeBtn")}
-                            </button>
+                          <div className="col-span-3 flex items-center justify-end gap-1.5">
                             <button
                               type="button"
                               onClick={() => {
-                                setSelectedDeckId(deck.id);
-                                setActiveTab("decks");
+                                setSelectedDeckId(course.learnDeckId || course.id);
+                                setActiveTab("learn");
                               }}
-                              className="flex h-7 w-7 items-center justify-center rounded-md transition-colors hover:bg-[var(--ps-raised)]"
-                              style={{ color: "var(--ps-text-muted)" }}
-                              title={t("mainApp.configBtn")}
-                              aria-label={t("mainApp.configBtn")}
+                              className="ps-btn-primary h-7 shrink-0 whitespace-nowrap rounded-md px-2.5 text-xs font-medium"
                             >
-                              <SlidersHorizontal className="h-3.5 w-3.5" strokeWidth={1.6} />
+                              {course.learnDeckId
+                                ? t("mainApp.enterLearnBtn")
+                                : t("mainApp.createLearnBtn")}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleStartCourseReview(course)}
+                              className="ps-btn-secondary h-7 shrink-0 whitespace-nowrap rounded-md px-2.5 text-xs font-medium"
+                            >
+                              {t("mainApp.startReviewBtn")}
                             </button>
                           </div>
                         </div>
                       );
                     })}
+                    {visibleCourses.length > 6 && (
+                      <div
+                        className="border-t px-5 py-2.5"
+                        style={{ borderColor: "var(--ps-hairline)" }}
+                      >
+                        <PaginationBar
+                          totalItems={paginatedCourses.totalItems}
+                          page={paginatedCourses.page}
+                          pageSize={paginatedCourses.pageSize}
+                          onPageChange={paginatedCourses.setPage}
+                        />
+                      </div>
+                    )}
                   </div>
                 )}
               </section>
 
               {/* 4. 180-Day Study Heatmap (Single compact .ps-surface-card) */}
               <StudyAnalyticsPanel
-                deckId={selectedDeckId === "all" ? undefined : selectedDeckId}
+                deckId={
+                  selectedDeckId === "all"
+                    ? undefined
+                    : resolveReviewDeckId(selectedDeckId) || undefined
+                }
                 refreshNonce={stats.reviewedToday + stats.totalCards}
               />
 
               {/* 5. Inline Quick-Review Due Queue */}
-              <section className="ps-surface-card overflow-hidden">
+              <section className="ps-surface-card overflow-hidden" data-tour="dashboard-quick-review">
                 <div className="flex items-center justify-between px-5 py-3.5">
                   <h2 className="text-[13.5px] font-medium">{t("dashboard.fsrsDemoTitle")}</h2>
                   <span
                     className="font-mono text-xs tabular-nums"
                     style={{ color: "var(--ps-text-muted)" }}
                   >
-                    {t("mainApp.dueQueueCount", { count: dueCards.length })}
+                    {t("mainApp.dueQueueCount", { count: reviewDueCards.length })}
                   </span>
                 </div>
 
-                {dueCards.length === 0 ? (
+                {reviewDueCards.length === 0 ? (
                   <div
                     className="border-t px-5 py-8 text-center text-xs"
                     style={{ borderColor: "var(--ps-hairline)", color: "var(--ps-text-muted)" }}
@@ -1459,7 +1738,7 @@ export function App() {
                     className="divide-y border-t"
                     style={{ borderColor: "var(--ps-hairline)" }}
                   >
-                    {dueCards.slice(0, 8).map((card) => {
+                    {paginatedDueQueue.pageItems.map((card) => {
                       const isRevealed = card.id in revealedQuickCards;
                       const pickedIdx = quickMcqSelection[card.id];
                       return (
@@ -1604,12 +1883,28 @@ export function App() {
                         </div>
                       );
                     })}
+                    {reviewDueCards.length > 5 && (
+                      <div className="px-5 py-3">
+                        <PaginationBar
+                          totalItems={paginatedDueQueue.totalItems}
+                          page={paginatedDueQueue.page}
+                          pageSize={paginatedDueQueue.pageSize}
+                          onPageChange={paginatedDueQueue.setPage}
+                        />
+                      </div>
+                    )}
                   </div>
                 )}
               </section>
             </div>
           ) : (
-            <div className="mx-auto max-w-4xl px-10 py-9">
+            <div
+              className={
+                activeTab === "learn"
+                  ? "mx-auto max-w-6xl px-8 py-7"
+                  : "mx-auto max-w-4xl px-10 py-9"
+              }
+            >
               <Suspense
                 fallback={
                   <div
@@ -1620,34 +1915,52 @@ export function App() {
                   </div>
                 }
               >
-                {activeTab === "decks" ? (
+                {activeTab === "learn" ? (
+                  <LearnPage
+                    courses={courses}
+                    decks={decks}
+                    selectedDeckId={selectedDeckId}
+                    onSelectDeck={setSelectedDeckId}
+                    onRefreshAll={refreshData}
+                    onOpenOverlayLearn={(id) => void handleOpenOverlayLearn(id)}
+                    onNavigateTab={(tab) => setActiveTab(tab)}
+                  />
+                ) : activeTab === "decks" ? (
                   <DecksPage
                     decks={decks}
                     cards={allCards}
                     selectedDeckId={selectedDeckId}
                     onSelectDeck={setSelectedDeckId}
                     onRefresh={refreshData}
+                    onOpenLearn={(dId) => {
+                      setSelectedDeckId(dId);
+                      setActiveTab("learn");
+                    }}
                   />
                 ) : activeTab === "audit" ? (
                   <AuditPage
                     decks={decks}
                     selectedDeckId={selectedDeckId}
                     onRefreshDecks={refreshData}
+                    onOpenLearn={(dId) => {
+                      setSelectedDeckId(dId);
+                      setActiveTab("learn");
+                    }}
                   />
                 ) : activeTab === "dynamicQuiz" ? (
                   <DynamicQuizPage
-                    decks={decks}
-                    selectedDeckId={selectedDeckId}
+                    decks={reviewDecks}
+                    selectedDeckId={resolveReviewDeckId(selectedDeckId)}
                     onRefreshAll={refreshData}
                   />
                 ) : activeTab === "mockExam" ? (
                   <MockExamPage
-                    decks={decks}
-                    selectedDeckId={selectedDeckId}
+                    decks={reviewDecks}
+                    selectedDeckId={resolveReviewDeckId(selectedDeckId)}
                     onRefreshAll={refreshData}
                   />
                 ) : activeTab === "postMatch" ? (
-                  <PostMatchPage flaggedCards={flaggedCards} onRefresh={refreshData} />
+                  <PostMatchPage flaggedCards={reviewFlaggedCards} onRefresh={refreshData} />
                 ) : activeTab === "profiles" ? (
                   <ProfilesPage
                     profiles={profiles}
@@ -1713,8 +2026,70 @@ export function App() {
           onClose={() => setShowOnboarding(false)}
           onLaunchOverlay={() => void handleToggleOverlay()}
           onNavigate={(tab) => setActiveTab(tab)}
+          onStartTour={() => {
+            skipAutoMainTourRef.current = true;
+            startTour("main");
+          }}
         />
       )}
+      {helpMenuOpen &&
+        helpMenuAnchor &&
+        typeof document !== "undefined" &&
+        createPortal(
+          <div
+            ref={helpMenuRef}
+            role="menu"
+            className="fixed z-[9998] w-48 rounded-xl border p-1.5 shadow-xl"
+            style={{
+              bottom: helpMenuAnchor.bottom,
+              left: helpMenuAnchor.left,
+              backgroundColor: "var(--ps-card)",
+              borderColor: "var(--ps-hairline-strong)",
+              color: "var(--ps-text)",
+              boxShadow: "0 14px 32px rgba(0, 0, 0, 0.36)",
+            }}
+          >
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                setHelpMenuOpen(false);
+                startTour("main");
+              }}
+              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-medium transition-colors hover:bg-[var(--ps-raised)]"
+            >
+              <Compass className="h-3.5 w-3.5 shrink-0" style={{ color: "var(--ps-accent)" }} />
+              <span>{t("tour.menu.globalTour")}</span>
+            </button>
+            {pageTourId && (
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setHelpMenuOpen(false);
+                  startTour(pageTourId);
+                }}
+                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-medium transition-colors hover:bg-[var(--ps-raised)]"
+              >
+                <MapPin className="h-3.5 w-3.5 shrink-0" style={{ color: "var(--ps-accent)" }} />
+                <span>{t("tour.menu.pageTour")}</span>
+              </button>
+            )}
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                setHelpMenuOpen(false);
+                setShowOnboarding(true);
+              }}
+              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-medium transition-colors hover:bg-[var(--ps-raised)]"
+            >
+              <BookOpen className="h-3.5 w-3.5 shrink-0" style={{ color: "var(--ps-text-muted)" }} />
+              <span>{t("tour.menu.quickGuide")}</span>
+            </button>
+          </div>,
+          document.body,
+        )}
       {availableUpdate && (
         <UpdateModal
           info={availableUpdate}

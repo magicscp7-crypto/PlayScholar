@@ -21,3 +21,30 @@ Thumbs.db
 .agents/
 DESIGN.md
 初版计划.md
+
+# Local promo & demo videos
+PlayScholar-小红书*
+*.mp4
+
+# Env & signing secrets
+.env.*
+!.env.example
+*.key
+*.sig
+
+# Local DB, backups & logs
+*.db
+*.db-wal
+*.db-shm
+*.sqlite*
+*.playscholar.zip
+*.log
+
+# Local installers & test/type caches
+/*.exe
+/*.msi
+coverage/
+*.tsbuildinfo
+
+# Auto-generated Tauri ACL schemas
+src-tauri/gen/schemas/

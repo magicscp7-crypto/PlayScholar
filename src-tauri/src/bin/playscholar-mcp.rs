@@ -25,6 +25,8 @@ struct JsonRpcRequest {
 #[derive(Debug, Serialize)]
 struct DeckSummary {
     id: String,
+    course_id: String,
+    deck_kind: String,
     name: String,
     description: String,
     exam_date: Option<String>,
@@ -365,6 +367,41 @@ fn tool_definitions() -> Value {
                 },
                 "additionalProperties": false
             }
+        },
+        {
+            "name": "get_curriculum_overview",
+            "description": "Get the progressive curriculum modules, lessons, and unlock status for a deck.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "deck_id": {
+                        "type": "string",
+                        "description": "Deck ID."
+                    }
+                },
+                "required": ["deck_id"],
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "save_curriculum_tree",
+            "description": "Import or replace a full progressive curriculum tree (modules -> lessons -> 2-beat teach steps & C1..C5 check/boss cards) for a deck.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "deck_id": { "type": "string" },
+                    "tree": {
+                        "type": "object",
+                        "properties": {
+                            "metaJson": { "type": "string" },
+                            "modules": { "type": "array" }
+                        },
+                        "required": ["modules"]
+                    }
+                },
+                "required": ["deck_id", "tree"],
+                "additionalProperties": false
+            }
         }
     ])
 }
@@ -374,9 +411,11 @@ fn tool_list_decks(conn: &Connection) -> Result<Value, String> {
     let mut stmt = conn
         .prepare(
             "SELECT
-                d.id, d.name, d.description, d.exam_date, d.crunch_mode,
+                d.id, COALESCE(d.course_id, ''), COALESCE(d.deck_kind, 'review'),
+                d.name, d.description, d.exam_date, d.crunch_mode,
                 (SELECT COUNT(*) FROM cards c WHERE c.deck_id = d.id AND c.suspended = 0) AS card_count,
                 (SELECT COUNT(*) FROM cards c WHERE c.deck_id = d.id AND c.suspended = 0
+                    AND c.curriculum_locked = 0 AND c.curriculum_retired = 0
                     AND c.due_at <= ?1 AND (c.buried_until IS NULL OR c.buried_until <= ?1)) AS due_count
              FROM decks d
              ORDER BY d.created_at ASC",
@@ -387,12 +426,14 @@ fn tool_list_decks(conn: &Connection) -> Result<Value, String> {
         .query_map(params![&now], |r| {
             Ok(DeckSummary {
                 id: r.get(0)?,
-                name: r.get(1)?,
-                description: r.get(2)?,
-                exam_date: r.get(3)?,
-                crunch_mode: r.get::<_, i64>(4)? != 0,
-                card_count: r.get(5)?,
-                due_count: r.get(6)?,
+                course_id: r.get(1)?,
+                deck_kind: r.get(2)?,
+                name: r.get(3)?,
+                description: r.get(4)?,
+                exam_date: r.get(5)?,
+                crunch_mode: r.get::<_, i64>(6)? != 0,
+                card_count: r.get(7)?,
+                due_count: r.get(8)?,
             })
         })
         .map_err(|e| e.to_string())?;
@@ -855,7 +896,8 @@ fn tool_get_study_stats(conn: &Connection, args: &Value) -> Result<Value, String
         let due_count: i64 = conn
             .query_row(
                 "SELECT COUNT(*) FROM cards
-                 WHERE suspended = 0 AND deck_id = ?1 AND due_at <= ?2
+                 WHERE suspended = 0 AND curriculum_locked = 0 AND curriculum_retired = 0
+                   AND deck_id = ?1 AND due_at <= ?2
                    AND (buried_until IS NULL OR buried_until <= ?2)",
                 params![d_id, &now_iso],
                 |r| r.get(0),
@@ -885,14 +927,20 @@ fn tool_get_study_stats(conn: &Connection, args: &Value) -> Result<Value, String
         }
     } else {
         let total_cards: i64 = conn
-            .query_row("SELECT COUNT(*) FROM cards WHERE suspended = 0", [], |r| {
-                r.get(0)
-            })
+            .query_row(
+                "SELECT COUNT(*) FROM cards
+                 WHERE suspended = 0
+                   AND deck_id IN (SELECT id FROM decks WHERE COALESCE(deck_kind, 'review') = 'review')",
+                [],
+                |r| r.get(0),
+            )
             .map_err(|e| e.to_string())?;
         let due_count: i64 = conn
             .query_row(
                 "SELECT COUNT(*) FROM cards
-                 WHERE suspended = 0 AND due_at <= ?1
+                 WHERE suspended = 0 AND curriculum_locked = 0 AND curriculum_retired = 0
+                   AND deck_id IN (SELECT id FROM decks WHERE COALESCE(deck_kind, 'review') = 'review')
+                   AND due_at <= ?1
                    AND (buried_until IS NULL OR buried_until <= ?1)",
                 params![&now_iso],
                 |r| r.get(0),
@@ -900,13 +948,22 @@ fn tool_get_study_stats(conn: &Connection, args: &Value) -> Result<Value, String
             .map_err(|e| e.to_string())?;
         let flagged_count: i64 = conn
             .query_row(
-                "SELECT COUNT(*) FROM cards WHERE flagged_for_review = 1",
+                "SELECT COUNT(*) FROM cards
+                 WHERE flagged_for_review = 1
+                   AND deck_id IN (SELECT id FROM decks WHERE COALESCE(deck_kind, 'review') = 'review')",
                 [],
                 |r| r.get(0),
             )
             .map_err(|e| e.to_string())?;
         let total_reviews: i64 = conn
-            .query_row("SELECT COUNT(*) FROM review_logs", [], |r| r.get(0))
+            .query_row(
+                "SELECT COUNT(*) FROM review_logs r
+                 JOIN cards c ON c.id = r.card_id
+                 JOIN decks d ON d.id = c.deck_id
+                 WHERE COALESCE(d.deck_kind, 'review') = 'review'",
+                [],
+                |r| r.get(0),
+            )
             .map_err(|e| e.to_string())?;
         StudyStats {
             total_cards,
@@ -919,6 +976,37 @@ fn tool_get_study_stats(conn: &Connection, args: &Value) -> Result<Value, String
     serde_json::to_value(stats).map_err(|e| e.to_string())
 }
 
+fn tool_get_curriculum_overview(conn: &Connection, args: &Value) -> Result<Value, String> {
+    let deck_id = args
+        .get("deck_id")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "Missing required parameter: deck_id".to_string())?;
+    let ov = playscholar_lib::db::curriculum::get_curriculum_overview_inner(conn, deck_id)?;
+    serde_json::to_value(ov).map_err(|e| e.to_string())
+}
+
+fn tool_save_curriculum_tree(conn: &mut Connection, args: &Value) -> Result<Value, String> {
+    let deck_id = args
+        .get("deck_id")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "Missing required parameter: deck_id".to_string())?;
+    let tree_val = args
+        .get("tree")
+        .cloned()
+        .ok_or_else(|| "Missing required parameter: tree".to_string())?;
+    let tree: playscholar_lib::db::curriculum::ImportCurriculumTreeInput =
+        serde_json::from_value(tree_val).map_err(|e| format!("Invalid curriculum tree: {e}"))?;
+    let learn_deck_id =
+        playscholar_lib::db::curriculum::ensure_course_learn_deck_inner(conn, deck_id)?;
+    let ov =
+        playscholar_lib::db::curriculum::import_curriculum_tree_inner(conn, &learn_deck_id, &tree)?;
+    serde_json::to_value(ov).map_err(|e| e.to_string())
+}
+
 fn call_tool(conn: &mut Connection, name: &str, args: &Value) -> Result<Value, String> {
     match name {
         "list_decks" => tool_list_decks(conn),
@@ -928,6 +1016,8 @@ fn call_tool(conn: &mut Connection, name: &str, args: &Value) -> Result<Value, S
         "save_page_audit" => tool_save_page_audit(conn, args),
         "import_cards" => tool_import_cards(conn, args),
         "get_study_stats" => tool_get_study_stats(conn, args),
+        "get_curriculum_overview" => tool_get_curriculum_overview(conn, args),
+        "save_curriculum_tree" => tool_save_curriculum_tree(conn, args),
         _ => Err(format!("Unknown tool: {name}")),
     }
 }
@@ -1122,7 +1212,7 @@ mod tests {
         .to_string();
         let list_resp = handle_rpc(&mut conn, &list_req).expect("tools/list response");
         let tools = list_resp["result"]["tools"].as_array().expect("tools array");
-        assert_eq!(tools.len(), 7);
+        assert_eq!(tools.len(), 9);
         let names: Vec<&str> = tools
             .iter()
             .filter_map(|t| t["name"].as_str())
@@ -1134,6 +1224,8 @@ mod tests {
         assert!(names.contains(&"save_page_audit"));
         assert!(names.contains(&"import_cards"));
         assert!(names.contains(&"get_study_stats"));
+        assert!(names.contains(&"get_curriculum_overview"));
+        assert!(names.contains(&"save_curriculum_tree"));
     }
 
     #[test]

@@ -5,6 +5,7 @@ import type { OptimizerReviewLog } from "../fsrs/optimizer";
 import type {
   CardFilter,
   CardRecord,
+  CourseRecord,
   DeckRecord,
   StudyProgressSummary,
   SubmitReviewInput,
@@ -13,6 +14,30 @@ import type {
 } from "../types";
 
 export const DATA_CHANGED_EVENT = "playscholar://data-changed";
+
+export async function listCourses(): Promise<CourseRecord[]> {
+  if (!isTauriRuntime()) return [];
+  return invoke<CourseRecord[]>("list_courses");
+}
+
+export async function createCourse(input: {
+  name: string;
+  description?: string;
+  examDate?: string | null;
+  crunchMode?: boolean;
+}): Promise<CourseRecord> {
+  return invoke<CourseRecord>("create_course", {
+    name: input.name,
+    description: input.description ?? null,
+    examDate: input.examDate ?? null,
+    crunchMode: input.crunchMode ?? null,
+  });
+}
+
+export async function deleteCourse(courseId: string): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await invoke("delete_course", { courseId });
+}
 
 export async function listDecks(): Promise<DeckRecord[]> {
   if (!isTauriRuntime()) return [];

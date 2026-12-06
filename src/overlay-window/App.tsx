@@ -62,7 +62,18 @@ import {
   undoLastReview,
   upsertCard,
 } from "../shared/ipc/db";
-import { getPageImageDataUrl } from "../shared/ipc/documents";
+import { getPageImageDataUrl, getAiSettings } from "../shared/ipc/documents";
+import {
+  completeCurriculumLesson,
+  completeCurriculumStep,
+  getCurriculumOverview,
+  getNextOverlayCurriculumBundles,
+} from "../shared/ipc/curriculum";
+import { prefetchNextCurriculumLesson } from "../main-window/pipeline/curriculumPrefetcher";
+import {
+  buildSmartOverlayQueue,
+  type OverlayCurriculumBundleMeta,
+} from "../shared/curriculum/overlayCurriculumQueue";
 import { recordGameSessionReview, triggerGamepadRumble } from "../shared/ipc/feedback";
 import { ensureDynamicBuffer } from "../shared/dynamic/bufferManager";
 import { interleaveMixedQueue } from "../shared/dynamic/mixQueue";
@@ -82,6 +93,7 @@ import {
 import {
   getOverlayState,
   isTauriRuntime,
+  loadOverlayCurriculumPrefs,
   loadOverlayDeckIds,
   loadOverlayOrderMode,
   loadOverlaySessionGoal,
@@ -94,6 +106,7 @@ import {
   saveStudyLanguagePrefs,
   setOverlayClickThrough,
   setOverlayProfile,
+  subscribeOverlayCurriculumPrefsChanged,
   subscribeOverlayDeckIdsChanged,
   subscribeOverlayOrderModeChanged,
   subscribeOverlaySessionGoalChanged,
@@ -102,6 +115,7 @@ import {
   subscribeOverlayThemeChanged,
   subscribeStudyLanguagePrefsChanged,
   triggerPanicMode,
+  type OverlayCurriculumPrefs,
   type OverlayStudyMode,
   type OverlayThemeId,
   type SessionGoalValue,
@@ -131,17 +145,34 @@ import {
   splitBilingualStem,
   stripSupportLanguageText,
 } from "../shared/utils/bilingual";
-import { detectCardSupportAvailability, resolveConfirmAction } from "./revealFlow";
+import {
+  detectCardSupportAvailability,
+  resolveConfirmAction,
+  type ConfirmStepAction,
+} from "./revealFlow";
 import {
   cardRecordToFsrs,
   computeExamDaysRemaining,
   type CardFilter,
   type CardRecord,
+  type CurriculumStepRecord,
   type DeckRecord,
   type GameProfileRecord,
   type OverlayRuntimeState,
   type TodayStats,
 } from "../shared/types";
+
+function stripStepPrefix(raw: string): string {
+  let prev: string;
+  let curr = (raw ?? "").trimStart();
+  do {
+    prev = curr;
+    curr = curr
+      .replace(/^(?:[\s💡📌🔑]|助学铺垫\s*[:：]?|课件核心\s*[:：]?|核心原理\s*[:：]?)+/u, "")
+      .trimStart();
+  } while (curr !== prev);
+  return curr;
+}
 
 function Keycap({
   label,
@@ -223,6 +254,18 @@ export function OverlayApp() {
   const [overlayDeckIds, setOverlayDeckIds] = useState<string[]>(loadOverlayDeckIds);
   const [orderMode, setOrderMode] = useState<StudyOrderMode>(loadOverlayOrderMode);
   const [overlayStudyMode, setOverlayStudyMode] = useState<OverlayStudyMode>(loadOverlayStudyMode);
+  const [curriculumPrefs, setCurriculumPrefs] =
+    useState<OverlayCurriculumPrefs>(loadOverlayCurriculumPrefs);
+  const [backlogPaused, setBacklogPaused] = useState(false);
+  const [lessonGraduatedToast, setLessonGraduatedToast] = useState<string | null>(null);
+  const lessonToastTimerRef = useRef<number | null>(null);
+  const [teachMicroPickedIdx, setTeachMicroPickedIdx] = useState<number | null>(null);
+  const [showBeat1InReveal, setShowBeat1InReveal] = useState(false);
+  const [showTeachExample, setShowTeachExample] = useState(false);
+  const [beat2SupportRevealed, setBeat2SupportRevealed] = useState(false);
+  const curriculumMetaRef = useRef<
+    Map<string, { step: CurriculumStepRecord; bundleMeta: OverlayCurriculumBundleMeta }>
+  >(new Map());
   const [dynamicLoading, setDynamicLoading] = useState(false);
   const [dynamicError, setDynamicError] = useState<string | null>(null);
   const [savedDynamicId, setSavedDynamicId] = useState<string | null>(null);
@@ -392,7 +435,7 @@ export function OverlayApp() {
           documentId: b.documentId,
           cardType: b.cardType,
           pageNumber: b.pageNumber,
-          sourceTitle: b.sourceTitle || unit?.sourceTitle || "Dynamic AI",
+          sourceTitle: b.sourceTitle || unit?.sourceTitle || t("overlay.dynamicAiSource"),
           question: b.question,
           clozeAnswer: b.clozeAnswer,
           options: b.options,
@@ -425,7 +468,7 @@ export function OverlayApp() {
       return { cards, meta };
     };
 
-    const maybeReplenishDynamic = (readyCount: number) => {
+    const maybeReplenishDynamic = (readyCount: number, targetDeckIds: string[] = overlayDeckIds) => {
       const dynSettings = loadDynamicQuizSettings();
       const nowMs = Date.now();
       if (
@@ -435,7 +478,7 @@ export function OverlayApp() {
       ) {
         lastAutoPrefetchAtRef.current = nowMs;
         setDynamicLoading(true);
-        void ensureDynamicBuffer({ deckIds: overlayDeckIds, cardFilter }).then((res) => {
+        void ensureDynamicBuffer({ deckIds: targetDeckIds, cardFilter }).then((res) => {
           setDynamicLoading(false);
           if (res.error) {
             setDynamicError(res.error);
@@ -446,13 +489,102 @@ export function OverlayApp() {
       }
     };
 
-    if (overlayStudyMode === "dynamic") {
-      const [d, buffered, units, s] = await Promise.all([
+    const mapStepToOverlayCard = (
+      step: CurriculumStepRecord,
+      bundleMeta: OverlayCurriculumBundleMeta,
+    ): CardRecord => {
+      if ((step.stepType === "check_card" || step.stepType === "boss_card") && step.card) {
+        return step.card;
+      }
+      return {
+        id: `__teach__${step.id}`,
+        knowledgePointId: step.knowledgePointId ?? step.id,
+        deckId: step.deckId,
+        documentId: step.documentId,
+        cardType: "cloze",
+        pageNumber: step.pageNumber ?? 1,
+        sourceTitle: bundleMeta.lessonTitle,
+        question: step.title || bundleMeta.lessonTitle,
+        clozeAnswer: null,
+        options: null,
+        correctOptionIndex: null,
+        explanation: step.keyTakeaway || "",
+        speechQuestion: step.speechScript || step.bodyMarkdown || step.hook || "",
+        speechAnswer: step.keyTakeaway || "",
+        fsrsState: 0,
+        dueAt: new Date().toISOString(),
+        stability: 0,
+        difficulty: 0,
+        elapsedDays: 0,
+        scheduledDays: 0,
+        learningSteps: 0,
+        reps: 0,
+        lapses: 0,
+        lastReview: null,
+        suspended: false,
+        flaggedForReview: false,
+        buriedUntil: null,
+        createdAt: new Date().toISOString(),
+        importance: 2,
+        lessonId: step.lessonId,
+        cognitiveTier: step.cognitiveTier,
+      };
+    };
+
+    if (overlayStudyMode === "learn") {
+      const [d, bundles, s] = await Promise.all([
         listDecks(),
-        listBufferedQuestions({ deckIds: overlayDeckIds, cardFilter }),
-        listKnowledgeUnits(overlayDeckIds),
+        getNextOverlayCurriculumBundles(overlayDeckIds, 6),
         getTodayStats(),
       ]);
+      dynamicMetaRef.current = new Map();
+      const nextCurrMeta = new Map<
+        string,
+        { step: CurriculumStepRecord; bundleMeta: OverlayCurriculumBundleMeta }
+      >();
+      const smart = buildSmartOverlayQueue({
+        dueCards: [],
+        bundles,
+        mode: "learn",
+        includeLearnInMixed: true,
+        reviewPerBundle: curriculumPrefs.reviewPerBundle,
+        backlogThreshold: curriculumPrefs.backlogThreshold,
+      });
+      const mapped = smart.items
+        .filter((it): it is Extract<typeof it, { kind: "curriculum_step" }> => it.kind === "curriculum_step")
+        .map((it) => {
+          const card = mapStepToOverlayCard(it.step, it.bundleMeta);
+          nextCurrMeta.set(card.id, { step: it.step, bundleMeta: it.bundleMeta });
+          return card;
+        });
+      curriculumMetaRef.current = nextCurrMeta;
+      setBacklogPaused(false);
+      const pinnedId = currentCardIdRef.current;
+      const pinnedIdx = pinnedId ? mapped.findIndex((c) => c.id === pinnedId) : -1;
+      const finalQueue =
+        pinnedIdx > 0
+          ? [mapped[pinnedIdx], ...mapped.slice(0, pinnedIdx), ...mapped.slice(pinnedIdx + 1)]
+          : mapped;
+      setDecks(d);
+      setDueCards(finalQueue);
+      setStats(s);
+      return;
+    }
+
+    if (overlayStudyMode === "dynamic") {
+      curriculumMetaRef.current = new Map();
+      setBacklogPaused(false);
+      const [d, s] = await Promise.all([listDecks(), getTodayStats()]);
+      const reviewDeckIds = overlayDeckIds.filter(
+        (id) => d.find((dk) => dk.id === id)?.deckKind !== "learn",
+      );
+      const onlyLearnSelected = overlayDeckIds.length > 0 && reviewDeckIds.length === 0;
+      const [buffered, units] = onlyLearnSelected
+        ? [[] as BufferedQuestionRecord[], [] as KnowledgeUnitRecord[]]
+        : await Promise.all([
+            listBufferedQuestions({ deckIds: reviewDeckIds, cardFilter }),
+            listKnowledgeUnits(reviewDeckIds),
+          ]);
       const { cards: mappedCards, meta } = mapDynamicBuffer(buffered, units);
       dynamicMetaRef.current = meta;
       const pinnedId = currentCardIdRef.current;
@@ -469,29 +601,44 @@ export function OverlayApp() {
       setDecks(d);
       setDueCards(finalQueue);
       setStats(s);
-      maybeReplenishDynamic(buffered.length);
+      if (!onlyLearnSelected) {
+        maybeReplenishDynamic(buffered.length, reviewDeckIds);
+      }
       return;
     }
 
-    const [d, rawDue, s, buffered, units] = await Promise.all([
+    const [d, s, currBundles] = await Promise.all([
       listDecks(),
-      listCards({
-        deckId: overlayDeckIds.length === 1 ? overlayDeckIds[0] : undefined,
-        onlyDue: true,
-        cardFilter,
-      }),
       getTodayStats(),
-      overlayStudyMode === "mixed"
-        ? listBufferedQuestions({ deckIds: overlayDeckIds, cardFilter })
-        : Promise.resolve([] as BufferedQuestionRecord[]),
-      overlayStudyMode === "mixed"
-        ? listKnowledgeUnits(overlayDeckIds)
-        : Promise.resolve([] as KnowledgeUnitRecord[]),
+      overlayStudyMode === "mixed" && curriculumPrefs.includeLearnInMixed
+        ? getNextOverlayCurriculumBundles(overlayDeckIds, 4)
+        : Promise.resolve([]),
     ]);
+    const reviewDeckIds = overlayDeckIds.filter(
+      (id) => d.find((dk) => dk.id === id)?.deckKind !== "learn",
+    );
+    const onlyLearnSelected = overlayDeckIds.length > 0 && reviewDeckIds.length === 0;
+    const [rawDue, buffered, units] = onlyLearnSelected
+      ? [[] as CardRecord[], [] as BufferedQuestionRecord[], [] as KnowledgeUnitRecord[]]
+      : await Promise.all([
+          listCards({
+            deckId: reviewDeckIds.length === 1 ? reviewDeckIds[0] : undefined,
+            onlyDue: true,
+            cardFilter,
+          }),
+          overlayStudyMode === "mixed"
+            ? listBufferedQuestions({ deckIds: reviewDeckIds, cardFilter })
+            : Promise.resolve([] as BufferedQuestionRecord[]),
+          overlayStudyMode === "mixed"
+            ? listKnowledgeUnits(reviewDeckIds)
+            : Promise.resolve([] as KnowledgeUnitRecord[]),
+        ]);
     const due =
-      overlayDeckIds.length > 0
-        ? rawDue.filter((c) => overlayDeckIds.includes(c.deckId))
-        : rawDue;
+      overlayDeckIds.length === 0
+        ? rawDue
+        : onlyLearnSelected
+          ? []
+          : rawDue.filter((c) => reviewDeckIds.includes(c.deckId));
 
     let sortedStatic: CardRecord[];
     if (orderMode === "sequential") {
@@ -516,21 +663,44 @@ export function OverlayApp() {
     }
 
     let combinedQueue: CardRecord[];
+    const nextCurrMeta = new Map<
+      string,
+      { step: CurriculumStepRecord; bundleMeta: OverlayCurriculumBundleMeta }
+    >();
     if (overlayStudyMode === "mixed") {
       const { cards: dynamicCards, meta } = mapDynamicBuffer(buffered, units);
       dynamicMetaRef.current = meta;
       const dynSettings = loadDynamicQuizSettings();
-      combinedQueue = interleaveMixedQueue({
+      const mixedReviewQueue = interleaveMixedQueue({
         staticCards: sortedStatic,
         dynamicCards,
         staticPerDynamic: dynSettings.mixedStaticPerDynamic,
         staticCompletedSinceDynamic: staticSinceDynamicRef.current,
       });
-      maybeReplenishDynamic(buffered.length);
+      const smart = buildSmartOverlayQueue({
+        dueCards: mixedReviewQueue,
+        bundles: currBundles,
+        mode: "mixed",
+        includeLearnInMixed: curriculumPrefs.includeLearnInMixed,
+        reviewPerBundle: curriculumPrefs.reviewPerBundle,
+        backlogThreshold: curriculumPrefs.backlogThreshold,
+      });
+      setBacklogPaused(smart.backlogPaused);
+      combinedQueue = smart.items.map((item) => {
+        if (item.kind === "review_card") return item.card;
+        const card = mapStepToOverlayCard(item.step, item.bundleMeta);
+        nextCurrMeta.set(card.id, { step: item.step, bundleMeta: item.bundleMeta });
+        return card;
+      });
+      if (!onlyLearnSelected) {
+        maybeReplenishDynamic(buffered.length, reviewDeckIds);
+      }
     } else {
       dynamicMetaRef.current = new Map();
+      setBacklogPaused(false);
       combinedQueue = sortedStatic;
     }
+    curriculumMetaRef.current = nextCurrMeta;
 
     // Keep the card the user is currently reading pinned at index 0 if it is still in queue
     const pinnedId = currentCardIdRef.current;
@@ -546,7 +716,7 @@ export function OverlayApp() {
     setDecks(d);
     setDueCards(finalQueue);
     setStats(s);
-  }, [cardFilter, overlayDeckIds, orderMode, overlayStudyMode, t]);
+  }, [cardFilter, overlayDeckIds, orderMode, overlayStudyMode, curriculumPrefs, t]);
 
   const refreshQueueRef = useRef(refreshQueue);
   useEffect(() => {
@@ -572,6 +742,7 @@ export function OverlayApp() {
     let unlistenSessionGoal: (() => void) | undefined;
     let unlistenSmartHush: (() => void) | undefined;
     let unlistenSmartStatus: (() => void) | undefined;
+    let unlistenCurrPrefs: (() => void) | undefined;
 
     void subscribeOverlayState(setOverlay).then((fn) => {
       if (cancelled) fn();
@@ -595,6 +766,7 @@ export function OverlayApp() {
       setRevealed(false);
       setSupportRevealed(false);
       setOptionSupportRevealed(false);
+      setBeat2SupportRevealed(false);
       setMcqOptionsRevealed(false);
       setSelectedOption(null);
       setMcqGradeOverride(null);
@@ -613,6 +785,7 @@ export function OverlayApp() {
       setRevealed(false);
       setSupportRevealed(false);
       setOptionSupportRevealed(false);
+      setBeat2SupportRevealed(false);
       setMcqOptionsRevealed(false);
       setSelectedOption(null);
       setMcqGradeOverride(null);
@@ -641,6 +814,7 @@ export function OverlayApp() {
       setRevealed(false);
       setSupportRevealed(false);
       setOptionSupportRevealed(false);
+      setBeat2SupportRevealed(false);
       setMcqOptionsRevealed(false);
       setSelectedOption(null);
       setMcqGradeOverride(null);
@@ -655,6 +829,7 @@ export function OverlayApp() {
       if (nextPrefs.supportVisibility === "hide_first") {
         setSupportRevealed(false);
         setOptionSupportRevealed(false);
+        setBeat2SupportRevealed(false);
       }
     }).then((fn) => {
       if (cancelled) fn();
@@ -665,6 +840,12 @@ export function OverlayApp() {
     }).then((fn) => {
       if (cancelled) fn();
       else unlistenSessionGoal = fn;
+    });
+    void subscribeOverlayCurriculumPrefsChanged((nextPrefs) => {
+      setCurriculumPrefs(nextPrefs);
+    }).then((fn) => {
+      if (cancelled) fn();
+      else unlistenCurrPrefs = fn;
     });
     void subscribeSmartTriggerHush((hushed) => {
       setSmartTriggerHushed(hushed);
@@ -710,7 +891,12 @@ export function OverlayApp() {
       unlistenSessionGoal?.();
       unlistenSmartHush?.();
       unlistenSmartStatus?.();
+      unlistenCurrPrefs?.();
       unlistenAudioDuck?.();
+      if (lessonToastTimerRef.current !== null) {
+        window.clearTimeout(lessonToastTimerRef.current);
+        lessonToastTimerRef.current = null;
+      }
       setTtsDuckVolume(1.0);
     };
   }, [refreshProfiles, clearDwellTimer]);
@@ -831,6 +1017,9 @@ export function OverlayApp() {
   const currentCard = dueCards[0] ?? null;
   useEffect(() => {
     currentCardIdRef.current = currentCard?.id ?? null;
+    setShowBeat1InReveal(false);
+    setShowTeachExample(false);
+    setBeat2SupportRevealed(false);
   }, [currentCard?.id]);
   const optionOrder = useMemo(() => {
     if (currentCard?.cardType !== "mcq" || !currentCard.options?.length) return [];
@@ -872,11 +1061,15 @@ export function OverlayApp() {
   const activeDeckName = useMemo(() => {
     if (currentCard) {
       const match = decks.find((d) => d.id === currentCard.deckId);
-      if (match?.name) return match.name;
+      if (match?.name) {
+        return match.deckKind === "learn" ? `📖 ${match.name}` : match.name;
+      }
     }
     if (overlayDeckIds.length === 1) {
       const match = decks.find((d) => d.id === overlayDeckIds[0]);
-      if (match?.name) return match.name;
+      if (match?.name) {
+        return match.deckKind === "learn" ? `📖 ${match.name}` : match.name;
+      }
     }
     return t("appName");
   }, [currentCard, decks, overlayDeckIds, t]);
@@ -901,8 +1094,70 @@ export function OverlayApp() {
     setHighConfidenceMiss(false);
     setFocusedIndex(0);
     setPeekSource(false);
+    setTeachMicroPickedIdx(null);
+    setShowBeat1InReveal(false);
+    setShowTeachExample(false);
+    setBeat2SupportRevealed(false);
     setCardStartedAt(Date.now());
   }, [clearDwellTimer]);
+
+  const completeCurriculumStepAndMaybeLesson = useCallback(
+    async (currMeta: { step: CurriculumStepRecord; bundleMeta: OverlayCurriculumBundleMeta }) => {
+      await completeCurriculumStep(currMeta.step.id);
+      if (currMeta.bundleMeta.isLastStepInLesson) {
+        const comp = await completeCurriculumLesson(currMeta.bundleMeta.lessonId, []);
+        setLessonGraduatedToast(t("overlay.lessonGraduatedToast"));
+        if (lessonToastTimerRef.current !== null) {
+          window.clearTimeout(lessonToastTimerRef.current);
+        }
+        lessonToastTimerRef.current = window.setTimeout(() => {
+          lessonToastTimerRef.current = null;
+          setLessonGraduatedToast(null);
+        }, 4200);
+
+        if (comp.unlockedLessonId && comp.unlockedGenerationStatus === "outline_only") {
+          void Promise.all([
+            getCurriculumOverview(currMeta.step.deckId),
+            getAiSettings(),
+          ])
+            .then(([ov, aiSettings]) => {
+              let parsedMeta = {};
+              try {
+                parsedMeta = JSON.parse(ov.curriculumMetaJson || "{}");
+              } catch {
+                parsedMeta = {};
+              }
+              return prefetchNextCurriculumLesson({
+                deckId: currMeta.step.deckId,
+                currentLessonId: currMeta.bundleMeta.lessonId,
+                overview: ov,
+                settings: aiSettings,
+                meta: parsedMeta,
+                onGenerated: () => void refreshQueue(),
+              });
+            })
+            .catch(() => {});
+        }
+      }
+    },
+    [t, refreshQueue],
+  );
+
+  const handleCompleteTeachStep = useCallback(
+    async (currMeta: { step: CurriculumStepRecord; bundleMeta: OverlayCurriculumBundleMeta }) => {
+      clearDwellTimer();
+      await completeCurriculumStepAndMaybeLesson(currMeta);
+      const nextCombo = comboRef.current + 1;
+      comboRef.current = nextCombo;
+      setCombo(nextCombo);
+      setSessionReviewedCount((c) => c + 1);
+      currentCardIdRef.current = null;
+      resetCardUi();
+      void notifyCardReviewed().then(setOverlay);
+      await refreshQueue();
+    },
+    [clearDwellTimer, completeCurriculumStepAndMaybeLesson, resetCardUi, refreshQueue],
+  );
 
   const commitReview = useCallback(
     async (card: CardRecord, grade: Grade, flagForReview = false) => {
@@ -1049,6 +1304,11 @@ export function OverlayApp() {
         flagForReview: flagForReview || grade === Rating.Again,
         burySiblings: !(deck?.crunchMode ?? false),
       });
+
+      const currMeta = curriculumMetaRef.current.get(card.id);
+      if (currMeta && grade !== Rating.Again) {
+        await completeCurriculumStepAndMaybeLesson(currMeta);
+      }
 
       armUndoWindow(preReviewSnapshot);
       if (overlayStudyMode === "mixed") {
@@ -1338,6 +1598,77 @@ export function OverlayApp() {
         ? [buildQuestionScript(nextCard), buildAnswerScript(nextCard)]
         : [];
 
+      const activeCurrMeta = curriculumMetaRef.current.get(currentCard.id);
+      const isTeachVoice = Boolean(
+        activeCurrMeta &&
+          (activeCurrMeta.step.stepType === "teach" ||
+            activeCurrMeta.step.stepType === "rescue_teach"),
+      );
+
+      if (isTeachVoice && activeCurrMeta) {
+        const beat1Script = [
+          activeCurrMeta.step.hook,
+          activeCurrMeta.step.analogy,
+          activeCurrMeta.step.microPrompt,
+        ]
+          .filter(Boolean)
+          .join("。");
+        const beat2Script =
+          activeCurrMeta.step.speechScript ||
+          [
+            activeCurrMeta.step.microBridge,
+            activeCurrMeta.step.bodyMarkdown,
+            activeCurrMeta.step.keyTakeaway,
+          ]
+            .filter(Boolean)
+            .join("。");
+
+        if (!revealed) {
+          setVoicePhase({ icon: "headphones", text: t("overlay.teachBadge") });
+          const primaryScript = beat1Script || beat2Script;
+          if (primaryScript) {
+            await speakText(primaryScript, settings, {
+              onPlaybackStart: () => {
+                if (cancelled) return;
+                void prefetchSequentially([beat2Script, ...nextScripts]);
+              },
+            });
+          }
+          if (cancelled) return;
+          if (settings.autoAdvance) {
+            const ok = await sleepCancelable(1200);
+            if (!ok || cancelled) return;
+            revealedAtRef.current = Date.now();
+            setRevealed(true);
+          } else {
+            setVoicePhase({ icon: "mic", text: t("overlay.teachRevealHint") });
+          }
+          return;
+        }
+
+        setVoicePhase({ icon: "volume", text: t("overlay.teachBadge") });
+        if (beat2Script) {
+          await speakText(beat2Script, settings, {
+            onPlaybackStart: () => {
+              if (cancelled) return;
+              void prefetchSequentially(nextScripts);
+            },
+          });
+        } else if (nextScripts.length > 0) {
+          void prefetchSequentially(nextScripts);
+        }
+        if (cancelled) return;
+        if (settings.autoAdvance) {
+          setVoicePhase({ icon: "hourglass", text: t("overlayExtra.voiceNextSoon") });
+          const ok = await sleepCancelable(1200);
+          if (!ok || cancelled) return;
+          void handleCompleteTeachStep(activeCurrMeta);
+        } else {
+          setVoicePhase({ icon: "check", text: t("overlay.teachNextCheckHint") });
+        }
+        return;
+      }
+
       if (!revealed) {
         setVoicePhase({ icon: "headphones", text: t("overlayExtra.voiceReading") });
         const qScript = buildQuestionScript(currentCard);
@@ -1531,8 +1862,23 @@ export function OverlayApp() {
     onPanic: () => {},
   });
 
+  const isWideBanner = overlayTheme === "wide_banner" || (overlayTheme === "compact_card" && isActionBar);
+  const isNarrowSidebar = overlayTheme === "narrow_sidebar";
+  const isSubtitleTicker = overlayTheme === "subtitle_ticker";
+  const isFocusReading = overlayTheme === "focus_reading";
+
   const activeHotkeys = overlay.activeHotkeys ?? currentProfile.hotkeys;
   const confirmKeyLabel = formatHotkeyLabel(activeHotkeys.flip) || t("overlayExtra.confirmFallback");
+  const cycleKeyLabel =
+    activeHotkeys.prevOption === "MouseWheelUp" && activeHotkeys.nextOption === "MouseWheelDown"
+      ? t("overlayExtra.wheelCycleLegend")
+      : formatHotkeyLabel(activeHotkeys.nextOption) ||
+        formatHotkeyLabel(activeHotkeys.prevOption) ||
+        (overlay.mouseSideMode === "cycle_confirm_swapped"
+          ? formatHotkeyLabel("MouseX1")
+          : overlay.mouseSideMode === "cycle_confirm"
+            ? formatHotkeyLabel("MouseX2")
+            : "");
 
   const isBilingualMode = langPrefs.mode === "bilingual";
   const isForceHideSupport = isBilingualMode && langPrefs.supportVisibility === "force_hide";
@@ -1559,10 +1905,53 @@ export function OverlayApp() {
     [isBilingualMode, currentCard, langPrefs.targetLang, langPrefs.supportLang],
   );
 
+  const currentCurrMeta = currentCard ? curriculumMetaRef.current.get(currentCard.id) : undefined;
+  const isTeachStep = Boolean(
+    currentCurrMeta &&
+      (currentCurrMeta.step.stepType === "teach" ||
+        currentCurrMeta.step.stepType === "rescue_teach"),
+  );
+  const teachStep = currentCurrMeta?.step;
+  const teachSupportAvail = useMemo(() => {
+    if (!isTeachStep || !teachStep) {
+      return {
+        beat1HasSupport: false,
+        beat2HasSupport: false,
+        hasTeachExample: false,
+      };
+    }
+    const hasSupportIn = (items: (string | null | undefined)[]) =>
+      isBilingualMode &&
+      items.filter(Boolean).some((raw) => {
+        const clean = stripStepPrefix(raw as string);
+        return (
+          stripSupportLanguageText(clean, langPrefs.targetLang, langPrefs.supportLang) !== clean
+        );
+      });
+    return {
+      beat1HasSupport: hasSupportIn([
+        teachStep.title,
+        teachStep.hook,
+        teachStep.analogy,
+        teachStep.microPrompt,
+        ...(teachStep.microOptions ?? []),
+      ]),
+      beat2HasSupport: hasSupportIn([
+        teachStep.microBridge,
+        teachStep.bodyMarkdown,
+        teachStep.workedExample,
+        teachStep.keyTakeaway,
+      ]),
+      hasTeachExample: Boolean(teachStep.workedExample?.trim()),
+    };
+  }, [isTeachStep, teachStep, isBilingualMode, langPrefs.targetLang, langPrefs.supportLang]);
+  const teachExampleCollapsedByDefault = !isWideBanner && !isFocusReading;
+
   const nextConfirmAction = useMemo(() => {
     if (!currentCard) return null;
     return resolveConfirmAction({
       cardType: currentCard.cardType,
+      isTeachStep,
       revealed,
       hideSupportFirst: isHideSupportFirst,
       stemHasSupport: supportAvail.stemHasSupport,
@@ -1573,9 +1962,16 @@ export function OverlayApp() {
       hideMcqOptions,
       mcqOptionsRevealed,
       dualRevealOrder: langPrefs.dualRevealOrder,
+      beat1HasSupport: teachSupportAvail.beat1HasSupport,
+      beat2HasSupport: teachSupportAvail.beat2HasSupport,
+      beat2SupportRevealed,
+      hasTeachExample: teachSupportAvail.hasTeachExample,
+      teachExampleCollapsedByDefault,
+      teachExampleRevealed: showTeachExample,
     });
   }, [
     currentCard,
+    isTeachStep,
     revealed,
     isHideSupportFirst,
     supportAvail.stemHasSupport,
@@ -1586,6 +1982,12 @@ export function OverlayApp() {
     hideMcqOptions,
     mcqOptionsRevealed,
     langPrefs.dualRevealOrder,
+    teachSupportAvail.beat1HasSupport,
+    teachSupportAvail.beat2HasSupport,
+    beat2SupportRevealed,
+    teachSupportAvail.hasTeachExample,
+    teachExampleCollapsedByDefault,
+    showTeachExample,
   ]);
 
   const revealSupportNow = useCallback(() => {
@@ -1607,6 +2009,40 @@ export function OverlayApp() {
     setMcqOptionsRevealed(true);
     revealedAtRef.current = Date.now();
   }, []);
+
+  const runTeachConfirmAction = useCallback(
+    (action: ConfirmStepAction): boolean => {
+      switch (action) {
+        case "reveal_support":
+          revealSupportNow();
+          return true;
+        case "reveal_teach_insight":
+          if (currentCurrMeta?.step.microOptions?.length) {
+            const maxIdx = currentCurrMeta.step.microOptions.length - 1;
+            setTeachMicroPickedIdx((prev) => prev ?? Math.min(focusedIndex, maxIdx));
+          }
+          setRevealed(true);
+          revealedAtRef.current = Date.now();
+          return true;
+        case "reveal_teach_beat2_support":
+          setBeat2SupportRevealed(true);
+          revealedAtRef.current = Date.now();
+          return true;
+        case "reveal_teach_example":
+          setShowTeachExample(true);
+          revealedAtRef.current = Date.now();
+          return true;
+        case "complete_teach_step":
+          if (currentCurrMeta) {
+            void handleCompleteTeachStep(currentCurrMeta);
+          }
+          return true;
+        default:
+          return false;
+      }
+    },
+    [currentCurrMeta, focusedIndex, handleCompleteTeachStep, revealSupportNow],
+  );
 
   const hideSupportBtnLabel =
     langPrefs.supportLang === "other"
@@ -1634,6 +2070,23 @@ export function OverlayApp() {
         setCapsuleCollapsed(false);
         return;
       }
+      if (isTeachStep && currentCurrMeta) {
+        if (!revealed) {
+          if (nextConfirmAction === "reveal_support") {
+            revealSupportNow();
+            return;
+          }
+          if (
+            currentCurrMeta.step.microOptions &&
+            idx < currentCurrMeta.step.microOptions.length
+          ) {
+            setTeachMicroPickedIdx(idx);
+            setRevealed(true);
+            revealedAtRef.current = Date.now();
+          }
+        }
+        return;
+      }
       if (currentCard.cardType === "mcq") {
         if (!revealed) {
           if (hideMcqOptions && !mcqOptionsRevealed) {
@@ -1658,6 +2111,15 @@ export function OverlayApp() {
       if (!overlay.visible || overlay.panicHidden || !currentCard) return;
       if (isTurnBased && capsuleCollapsed) {
         setCapsuleCollapsed(false);
+        return;
+      }
+      if (isTeachStep && currentCurrMeta) {
+        if (!revealed) {
+          const microCount = currentCurrMeta.step.microOptions?.length || 2;
+          setFocusedIndex((prev) => (prev + delta + microCount) % microCount);
+        } else {
+          setShowBeat1InReveal((v) => !v);
+        }
         return;
       }
       if (currentCard.cardType === "mcq" && !revealed && hideMcqOptions && !mcqOptionsRevealed) {
@@ -1692,6 +2154,10 @@ export function OverlayApp() {
       }
       if (!currentCard || !nextConfirmAction) return;
       if (Date.now() - revealedAtRef.current < REVEAL_ADVANCE_GUARD_MS) return;
+
+      if (isTeachStep && runTeachConfirmAction(nextConfirmAction)) {
+        return;
+      }
 
       switch (nextConfirmAction) {
         case "reveal_support":
@@ -1745,6 +2211,10 @@ export function OverlayApp() {
     },
     onUndoReview: () => {
       if (!overlay.visible || overlay.panicHidden) return;
+      if (isTeachStep && revealed) {
+        setShowBeat1InReveal((v) => !v);
+        return;
+      }
       void handleUndoReview();
     },
     onToggleLock: () => {
@@ -1840,11 +2310,6 @@ export function OverlayApp() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [overlay.visible, overlay.panicHidden, effectivelyUnlocked, lastReview]);
 
-  const isWideBanner = overlayTheme === "wide_banner" || (overlayTheme === "compact_card" && isActionBar);
-  const isNarrowSidebar = overlayTheme === "narrow_sidebar";
-  const isSubtitleTicker = overlayTheme === "subtitle_ticker";
-  const isFocusReading = overlayTheme === "focus_reading";
-
   const layoutTargetWidth = isWideBanner
     ? 776
     : isSubtitleTicker
@@ -1892,6 +2357,9 @@ export function OverlayApp() {
     showHotkeySheet,
     revealed,
     supportRevealed,
+    beat2SupportRevealed,
+    showBeat1InReveal,
+    showTeachExample,
     mcqOptionsRevealed,
     shouldHideSupport,
     peekSource,
@@ -2176,6 +2644,23 @@ export function OverlayApp() {
           </div>
         </div>
 
+        {lessonGraduatedToast && (
+          <div className="mb-1.5 flex shrink-0 items-center">
+            <span className="inline-flex items-center gap-1 rounded-full border border-emerald-400/40 bg-emerald-500/20 px-2.5 py-0.5 text-[11px] font-medium text-emerald-200">
+              <Check className="h-3 w-3 shrink-0" strokeWidth={2} />
+              <span>{lessonGraduatedToast}</span>
+            </span>
+          </div>
+        )}
+
+        {backlogPaused && (
+          <div className="mb-1.5 flex shrink-0 items-center">
+            <span className="inline-flex items-center gap-1 rounded-full border border-amber-400/40 bg-amber-500/15 px-2 py-0.5 text-[11px] font-medium text-amber-200">
+              <span>{t("overlay.backlogCircuitBreakerBadge")}</span>
+            </span>
+          </div>
+        )}
+
         {sessionGoalToast && sessionGoal > 0 && (
           <div className="mb-1.5 flex shrink-0 items-center">
             <span className="inline-flex items-center gap-1 rounded-full border border-[#D98A2B]/35 bg-[#D98A2B]/15 px-2 py-0.5 text-[11px] font-medium tabular-nums text-[#f3d19c]">
@@ -2218,7 +2703,7 @@ export function OverlayApp() {
 
               <button
                 onClick={() => {
-                  const cycle: OverlayStudyMode[] = ["static", "mixed", "dynamic"];
+                  const cycle: OverlayStudyMode[] = ["static", "mixed", "dynamic", "learn"];
                   const next = cycle[(cycle.indexOf(overlayStudyMode) + 1) % cycle.length];
                   currentCardIdRef.current = null;
                   staticSinceDynamicRef.current = 0;
@@ -2229,21 +2714,25 @@ export function OverlayApp() {
                 }}
                 title={t("overlay.studyModeTitle")}
                 className={`whitespace-nowrap rounded border px-1.5 py-0.5 text-[11px] font-medium transition ${
-                  overlayStudyMode === "dynamic"
-                    ? "border-emerald-400/50 bg-emerald-500/20 text-emerald-200"
-                    : overlayStudyMode === "mixed"
-                      ? "border-amber-400/50 bg-amber-500/20 text-amber-200"
-                      : "border-white/10 bg-black/30 text-zinc-300 hover:text-white"
+                  overlayStudyMode === "learn"
+                    ? "border-sky-400/50 bg-sky-500/20 text-sky-200"
+                    : overlayStudyMode === "dynamic"
+                      ? "border-emerald-400/50 bg-emerald-500/20 text-emerald-200"
+                      : overlayStudyMode === "mixed"
+                        ? "border-amber-400/50 bg-amber-500/20 text-amber-200"
+                        : "border-white/10 bg-black/30 text-zinc-300 hover:text-white"
                 }`}
               >
-                {overlayStudyMode === "dynamic"
-                  ? t("overlay.studyModeDynamic")
-                  : overlayStudyMode === "mixed"
-                    ? t("overlay.studyModeMixed")
-                    : t("overlay.studyModeStatic")}
+                {overlayStudyMode === "learn"
+                  ? t("overlayConfig.studyModeLearn")
+                  : overlayStudyMode === "dynamic"
+                    ? t("overlay.studyModeDynamic")
+                    : overlayStudyMode === "mixed"
+                      ? t("overlay.studyModeMixed")
+                      : t("overlay.studyModeStatic")}
               </button>
 
-              {overlayStudyMode !== "dynamic" && (
+              {overlayStudyMode !== "dynamic" && overlayStudyMode !== "learn" && (
                 <button
                   onClick={() => {
                     const cycle: StudyOrderMode[] = ["smart", "sequential", "random"];
@@ -2280,6 +2769,7 @@ export function OverlayApp() {
                     const nextVis = isHideSupportFirst ? "always_show" : "hide_first";
                     if (nextVis === "hide_first") {
                       setSupportRevealed(false);
+                      setBeat2SupportRevealed(false);
                     }
                     const nextPrefs: StudyLanguagePrefs = {
                       ...langPrefs,
@@ -2474,10 +2964,14 @@ export function OverlayApp() {
               <div className="flex items-center justify-center gap-2 pt-1">
                 <button
                   onClick={() => {
+                    const reviewDeckIds = overlayDeckIds.filter(
+                      (id) => decks.find((dk) => dk.id === id)?.deckKind !== "learn",
+                    );
+                    if (overlayDeckIds.length > 0 && reviewDeckIds.length === 0) return;
                     setDynamicError(null);
                     setDynamicLoading(true);
                     void ensureDynamicBuffer({
-                      deckIds: overlayDeckIds,
+                      deckIds: reviewDeckIds,
                       cardFilter,
                       force: true,
                     }).then((res) => {
@@ -2509,8 +3003,355 @@ export function OverlayApp() {
               <div className="mt-1 text-[11px] text-zinc-400">{t("overlay.allCaughtUpHint")}</div>
             </div>
           )
-        ) : (
+        ) : isTeachStep && currentCurrMeta ? (() => {
+          const step = currentCurrMeta.step;
+          const hideBeat1Support =
+            isForceHideSupport || (isHideSupportFirst && !supportRevealed);
+          const formatTeachText = (text: string) => {
+            const clean = stripStepPrefix(text);
+            return hideBeat1Support
+              ? stripSupportLanguageText(clean, langPrefs.targetLang, langPrefs.supportLang)
+              : clean;
+          };
+          const shouldHideBeat2Support =
+            isForceHideSupport || (isHideSupportFirst && !beat2SupportRevealed);
+          const formatBeat2Text = (text: string) => {
+            const clean = stripStepPrefix(text);
+            return shouldHideBeat2Support
+              ? stripSupportLanguageText(clean, langPrefs.targetLang, langPrefs.supportLang)
+              : clean;
+          };
+          const canRevealTeachSupport =
+            !revealed && isHideSupportFirst && !supportRevealed && teachSupportAvail.beat1HasSupport;
+          const canRevealBeat2Support =
+            revealed &&
+            isHideSupportFirst &&
+            !beat2SupportRevealed &&
+            teachSupportAvail.beat2HasSupport;
+          const hasBeat1Content = Boolean(
+            step.title || step.hook || step.analogy || step.microPrompt,
+          );
+          const showWorkedExampleInline = isWideBanner || isFocusReading;
+
+          const renderBeat1Card = (fullBilingual: boolean) => {
+            const fmt = (txt: string) =>
+              fullBilingual ? stripStepPrefix(txt) : formatTeachText(txt);
+            return (
+              <div className="space-y-1.5 rounded-lg border border-white/10 bg-white/5 p-2.5">
+                {(step.title || (!fullBilingual && canRevealTeachSupport)) && (
+                  <div className="flex items-start justify-between gap-2">
+                    {step.title ? (
+                      <div className="ps-hud-text min-w-0 flex-1 text-[13px] font-semibold text-[#F3F5F8]">
+                        {fmt(step.title)}
+                      </div>
+                    ) : (
+                      <span />
+                    )}
+                    {!fullBilingual && canRevealTeachSupport && (
+                      <button
+                        type="button"
+                        onClick={revealSupportNow}
+                        className="inline-flex shrink-0 items-center gap-1 rounded-md border border-[var(--ps-hud-accent)]/35 bg-[var(--ps-hud-accent)]/15 px-1.5 py-0.5 text-[10.5px] font-medium text-[#F3F5F8] transition hover:bg-[var(--ps-hud-accent)]/25"
+                      >
+                        <Eye className="h-3 w-3" />
+                        <span>{revealSupportActionLabel}</span>
+                      </button>
+                    )}
+                  </div>
+                )}
+                {(step.hook || step.analogy) && (
+                  <div
+                    onClick={() => {
+                      if (!fullBilingual && canRevealTeachSupport) {
+                        revealSupportNow();
+                      }
+                    }}
+                    title={
+                      !fullBilingual && canRevealTeachSupport
+                        ? revealSupportActionLabel
+                        : undefined
+                    }
+                    className={`space-y-1.5 ${
+                      !fullBilingual && canRevealTeachSupport
+                        ? "cursor-pointer rounded transition hover:bg-white/5"
+                        : ""
+                    }`}
+                  >
+                    {step.hook && (
+                      <div className="ps-hud-text text-[12.5px] leading-snug text-zinc-200">
+                        💡 <RichText text={fmt(step.hook)} revealCloze />
+                      </div>
+                    )}
+                    {step.analogy && (
+                      <div className="ps-hud-text text-[12px] leading-snug text-zinc-300/90">
+                        <RichText text={fmt(step.analogy)} revealCloze />
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {step.microPrompt && (
+                  <div className="space-y-1 border-t border-white/10 pt-1.5">
+                    <div
+                      onClick={() => {
+                        if (!fullBilingual && canRevealTeachSupport) {
+                          revealSupportNow();
+                        }
+                      }}
+                      title={
+                        !fullBilingual && canRevealTeachSupport
+                          ? revealSupportActionLabel
+                          : undefined
+                      }
+                      className={`text-[12px] font-medium text-[#F3F5F8] ${
+                        !fullBilingual && canRevealTeachSupport
+                          ? "cursor-pointer rounded transition hover:bg-white/5"
+                          : ""
+                      }`}
+                    >
+                      <RichText text={fmt(step.microPrompt)} revealCloze />
+                    </div>
+                    {step.microOptions && step.microOptions.length > 0 && (
+                      <div
+                        className={`grid gap-1 ${
+                          isWideBanner || isSubtitleTicker ? "grid-cols-2" : "grid-cols-1"
+                        }`}
+                      >
+                        {step.microOptions.map((opt, idx) => {
+                          const isPicked = teachMicroPickedIdx === idx;
+                          const isRight = idx === (step.microAnswerIdx ?? 0);
+                          const isFocused = !revealed && focusedIndex === idx;
+                          return (
+                            <button
+                              key={idx}
+                              type="button"
+                              onMouseEnter={() => {
+                                if (!revealed) setFocusedIndex(idx);
+                              }}
+                              onClick={() => {
+                                if (revealed) return;
+                                if (nextConfirmAction === "reveal_support") {
+                                  setFocusedIndex(idx);
+                                  revealSupportNow();
+                                  return;
+                                }
+                                setTeachMicroPickedIdx(idx);
+                                setRevealed(true);
+                                revealedAtRef.current = Date.now();
+                              }}
+                              className={`flex items-start gap-1.5 rounded border px-2 py-1 text-left text-[12px] transition ${
+                                !revealed
+                                  ? isFocused
+                                    ? "ring-1 ring-[var(--ps-hud-accent)]/70 border-[var(--ps-hud-accent)]/60 bg-white/10 text-white"
+                                    : "border-white/15 bg-white/5 text-zinc-200 hover:bg-white/10"
+                                  : isRight
+                                    ? "border-emerald-400/50 bg-emerald-500/20 text-emerald-100"
+                                    : isPicked
+                                      ? "border-amber-400/50 bg-amber-500/20 text-amber-100"
+                                      : "border-white/10 bg-white/5 opacity-60"
+                              }`}
+                            >
+                              <Keycap
+                                label={choiceLabels[idx]?.trim() || String(idx + 1)}
+                                highlight={isFocused}
+                              />
+                              <span className="min-w-0 flex-1 leading-snug">
+                                <RichText text={fmt(opt)} revealCloze />
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            );
+          };
+
+          const teachConfirmBtnLabel =
+            nextConfirmAction === "reveal_support" ||
+            nextConfirmAction === "reveal_teach_beat2_support"
+              ? revealSupportActionLabel
+              : nextConfirmAction === "reveal_teach_insight"
+                ? t("overlay.teachRevealHint")
+                : nextConfirmAction === "reveal_teach_example"
+                  ? t("overlay.toggleWorkedExampleShow")
+                  : t("overlay.teachNextCheckHint");
+
+          return (
+            <div className="space-y-2">
+              {/* Micro-lesson bundle strip */}
+              <div className="flex flex-wrap items-center justify-between gap-1.5 text-[11px]">
+                <div className="flex items-center gap-1.5">
+                  <span className="rounded border border-sky-400/35 bg-sky-500/15 px-1.5 py-0.5 font-medium text-sky-200">
+                    🌱 {t("overlay.teachBadge")} {currentCurrMeta.bundleMeta.bundleStepIndex + 1}/
+                    {currentCurrMeta.bundleMeta.bundleStepTotal}
+                  </span>
+                  <span className="rounded border border-white/12 bg-white/8 px-1.5 py-0.5 font-mono text-[10px] text-zinc-300">
+                    {step.cognitiveTier || "C1"}
+                  </span>
+                </div>
+                <span className="truncate text-zinc-400">
+                  {currentCurrMeta.bundleMeta.lessonTitle}
+                </span>
+              </div>
+
+              {/* Paginated Beat 1 (when !revealed) vs Beat 2 (when revealed) */}
+              {!revealed ? (
+                renderBeat1Card(false)
+              ) : (
+                <>
+                  {/* Compact top bar inside [Teach] Beat 2 view */}
+                  <div className="flex items-center justify-between gap-2 rounded-lg border border-white/10 bg-white/5 px-2.5 py-1.5">
+                    <div className="ps-hud-text min-w-0 flex-1 truncate text-[12px] font-semibold text-[#F3F5F8]">
+                      {formatBeat2Text(step.title || currentCurrMeta.bundleMeta.lessonTitle)}
+                    </div>
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      {canRevealBeat2Support && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setBeat2SupportRevealed(true);
+                            revealedAtRef.current = Date.now();
+                          }}
+                          className="inline-flex shrink-0 items-center gap-1 rounded-md border border-[var(--ps-hud-accent)]/35 bg-[var(--ps-hud-accent)]/15 px-1.5 py-0.5 text-[10.5px] font-medium text-[#F3F5F8] transition hover:bg-[var(--ps-hud-accent)]/25"
+                        >
+                          <Eye className="h-3 w-3" />
+                          <span>{revealSupportActionLabel}</span>
+                        </button>
+                      )}
+                      {hasBeat1Content && (
+                        <button
+                          type="button"
+                          onClick={() => setShowBeat1InReveal((v) => !v)}
+                          className="inline-flex shrink-0 items-center gap-1 rounded border border-white/15 bg-white/8 px-2 py-0.5 text-[11px] font-medium text-zinc-200 transition hover:bg-white/15"
+                        >
+                          <span>
+                            {showBeat1InReveal
+                              ? t("overlay.toggleBeat1Hide")
+                              : t("overlay.toggleBeat1Show")}
+                          </span>
+                          {cycleKeyLabel && <Keycap label={cycleKeyLabel} />}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {showBeat1InReveal &&
+                    renderBeat1Card(!isForceHideSupport && (beat2SupportRevealed || !shouldHideBeat2Support))}
+
+                  {/* Beat 2: Core Principle + Worked Example + Key Takeaway */}
+                  <div
+                    onClick={(e) => {
+                      if (!canRevealBeat2Support) return;
+                      if ((e.target as HTMLElement).closest("button")) return;
+                      setBeat2SupportRevealed(true);
+                      revealedAtRef.current = Date.now();
+                    }}
+                    title={canRevealBeat2Support ? revealSupportActionLabel : undefined}
+                    className={`space-y-1.5 rounded-lg border border-emerald-400/25 bg-emerald-500/10 p-2.5 ${
+                      canRevealBeat2Support ? "cursor-pointer transition hover:bg-emerald-500/15" : ""
+                    }`}
+                  >
+                    {step.microBridge && (
+                      <div className="text-[11.5px] font-medium text-emerald-200">
+                        <RichText text={formatBeat2Text(step.microBridge)} revealCloze />
+                      </div>
+                    )}
+                    <div
+                      className={
+                        showWorkedExampleInline && isWideBanner && step.workedExample
+                          ? "grid grid-cols-2 gap-2"
+                          : "space-y-1.5"
+                      }
+                    >
+                      {step.bodyMarkdown && (() => {
+                        const cleanBody = formatBeat2Text(step.bodyMarkdown);
+                        const startsWithBlock = /^\s*(?:[-*]\s+|\d+\.\s+|\||#{1,4}\s+|```|>\s+)/.test(
+                          cleanBody,
+                        );
+                        if (startsWithBlock) {
+                          return (
+                            <div className="ps-hud-text text-[12.5px] leading-snug text-[#F3F5F8]">
+                              <RichText text={cleanBody} revealCloze />
+                            </div>
+                          );
+                        }
+                        return (
+                          <div className="ps-hud-text flex items-start gap-1.5 text-[12.5px] leading-snug text-[#F3F5F8]">
+                            <span className="shrink-0">📌</span>
+                            <div className="min-w-0 flex-1">
+                              <RichText text={cleanBody} revealCloze />
+                            </div>
+                          </div>
+                        );
+                      })()}
+                      {step.workedExample &&
+                        (showWorkedExampleInline ? (
+                          <div className="ps-hud-text rounded border border-white/10 bg-black/25 px-2 py-1.5 text-[12px] leading-snug text-zinc-200">
+                            <RichText text={formatBeat2Text(step.workedExample)} revealCloze />
+                          </div>
+                        ) : (
+                          <div className="space-y-1">
+                            <button
+                              type="button"
+                              onClick={() => setShowTeachExample((v) => !v)}
+                              className="inline-flex items-center gap-1 rounded border border-white/15 bg-white/8 px-2 py-0.5 text-[11px] font-medium text-zinc-200 transition hover:bg-white/15"
+                            >
+                              {showTeachExample
+                                ? t("overlay.toggleWorkedExampleHide")
+                                : t("overlay.toggleWorkedExampleShow")}
+                            </button>
+                            {showTeachExample && (
+                              <div className="ps-hud-text rounded border border-white/10 bg-black/25 px-2 py-1.5 text-[12px] leading-snug text-zinc-200">
+                                <RichText text={formatBeat2Text(step.workedExample)} revealCloze />
+                              </div>
+                            )}
+                          </div>
+                        ))}
+                    </div>
+                    {step.keyTakeaway && (
+                      <div className="text-[12px] font-medium text-[#f3d19c]">
+                        🔑 <RichText text={formatBeat2Text(step.keyTakeaway)} revealCloze />
+                      </div>
+                    )}
+                  </div>
+                </>
+              )}
+
+              <button
+                onClick={() => {
+                  if (nextConfirmAction) {
+                    runTeachConfirmAction(nextConfirmAction);
+                  }
+                }}
+                className="flex w-full items-center justify-center gap-2 rounded-lg border border-[var(--ps-hud-accent)]/35 bg-[var(--ps-hud-accent)]/15 py-1.5 text-[11px] font-medium text-[#F3F5F8] hover:bg-[var(--ps-hud-accent)]/25"
+              >
+                {(nextConfirmAction === "reveal_support" ||
+                  nextConfirmAction === "reveal_teach_beat2_support") && (
+                  <Eye className="h-3 w-3" />
+                )}
+                <span>{teachConfirmBtnLabel}</span>
+                <Keycap label={confirmKeyLabel} highlight />
+              </button>
+            </div>
+          );
+        })() : (
           <>
+            {/* Curriculum Step Strip on check/boss cards */}
+            {currentCurrMeta && (
+              <div className="mb-1 flex items-center justify-between gap-1 text-[11px]">
+                <span className="rounded border border-sky-400/35 bg-sky-500/15 px-1.5 py-0.5 font-medium text-sky-200">
+                  🌱 {currentCurrMeta.bundleMeta.lessonTitle} ·{" "}
+                  {currentCurrMeta.bundleMeta.bundleStepIndex + 1}/
+                  {currentCurrMeta.bundleMeta.bundleStepTotal}
+                </span>
+                <span className="rounded border border-white/12 bg-white/8 px-1.5 py-0.5 font-mono text-[10px] text-zinc-300">
+                  {currentCurrMeta.step.cognitiveTier || "C2"}
+                </span>
+              </div>
+            )}
             {/* Dynamic Mode Micro-Strip: Compact Probe Angle + 3-Dimension Dots (no Chinese scenarioTag spoiler) */}
             {overlayStudyMode !== "static" && (() => {
               const meta = dynamicMetaRef.current.get(currentCard.id);
@@ -2558,7 +3399,7 @@ export function OverlayApp() {
                             documentId: meta.buffer.documentId,
                             cardType: meta.buffer.cardType,
                             pageNumber: meta.buffer.pageNumber,
-                            sourceTitle: meta.buffer.sourceTitle || "Dynamic AI",
+                            sourceTitle: meta.buffer.sourceTitle || t("overlay.dynamicAiSource"),
                             question: meta.buffer.question,
                             clozeAnswer: meta.buffer.clozeAnswer,
                             options: meta.buffer.options,
@@ -2927,10 +3768,10 @@ export function OverlayApp() {
                     >
                       {(
                         [
-                          [Rating.Again, "Again", choiceLabels[0]],
-                          [Rating.Hard, "Hard", choiceLabels[1]],
-                          [Rating.Good, "Good", choiceLabels[2]],
-                          [Rating.Easy, "Easy", choiceLabels[3]],
+                          [Rating.Again, t("ratings.again"), choiceLabels[0]],
+                          [Rating.Hard, t("ratings.hard"), choiceLabels[1]],
+                          [Rating.Good, t("ratings.good"), choiceLabels[2]],
+                          [Rating.Easy, t("ratings.easy"), choiceLabels[3]],
                         ] as [Grade, string, string][]
                       ).map(([grade, label, keyLabel], gIdx) => (
                         <button
@@ -3064,7 +3905,7 @@ export function OverlayApp() {
                 {peekImgUrl && (
                   <img
                     src={peekImgUrl}
-                    alt="Slide Peek"
+                    alt={t("overlay.slidePeekAlt")}
                     className={`w-full rounded border border-white/10 object-contain ${
                       isFocusReading
                         ? "max-h-72"

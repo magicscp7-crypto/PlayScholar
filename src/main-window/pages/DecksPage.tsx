@@ -5,6 +5,7 @@ import {
   Download,
   FileUp,
   Flame,
+  GraduationCap,
   MoreHorizontal,
   PauseCircle,
   Pencil,
@@ -13,9 +14,12 @@ import {
   RotateCcw,
   Search,
   Trash2,
+  Unlock,
   X,
 } from "lucide-react";
+import { HelpTip } from "../../shared/components/HelpTip";
 import { RichText } from "../../shared/components/RichText";
+import { PaginationBar, usePagination } from "../../shared/components/PaginationBar";
 import {
   exportDeckToAnkiTsv,
   exportDeckToCsv,
@@ -24,7 +28,18 @@ import {
   triggerTextDownload,
   type DeckExportFormat,
 } from "../../shared/exporters/deckExporter";
-import { parseImportedDeck, type ImportFormat } from "../../shared/importers/deckImporter";
+import {
+  hasCurriculumMarkup,
+  parseImportedCurriculum,
+  parseImportedDeck,
+  type ImportFormat,
+} from "../../shared/importers/deckImporter";
+import {
+  ensureCourseLearnDeck,
+  importCurriculumTree,
+  retrofitDeckIntoCurriculum,
+  setDeckLearningMode,
+} from "../../shared/ipc/curriculum";
 import {
   createDeck,
   deleteCard,
@@ -51,12 +66,18 @@ import {
   type DeckRecord,
 } from "../../shared/types";
 
+function matchesDeckOrCourse(doc: DocumentRecord, deck?: DeckRecord): boolean {
+  if (!deck) return false;
+  return doc.deckId === deck.id || (deck.courseId ? doc.courseId === deck.courseId : false);
+}
+
 interface DecksPageProps {
   decks: DeckRecord[];
   cards: CardRecord[];
   selectedDeckId: string;
   onSelectDeck: (deckId: string) => void;
   onRefresh: () => Promise<void>;
+  onOpenLearn?: (deckId: string) => void;
 }
 
 export function DecksPage({
@@ -65,11 +86,24 @@ export function DecksPage({
   selectedDeckId,
   onSelectDeck,
   onRefresh,
+  onOpenLearn,
 }: DecksPageProps) {
   const { t } = useTranslation();
+  const [deckTypeFilter, setDeckTypeFilter] = useState<"all" | "curriculum" | "review">("all");
+  const [deckSearch, setDeckSearch] = useState("");
   const [search, setSearch] = useState("");
   const [cardStatusFilter, setCardStatusFilter] = useState<
-    "all" | "unreviewed" | "reviewed" | "due" | "lapsed" | "mcq" | "cloze" | "flagged" | "suspended"
+    | "all"
+    | "unreviewed"
+    | "reviewed"
+    | "due"
+    | "lapsed"
+    | "mcq"
+    | "cloze"
+    | "flagged"
+    | "suspended"
+    | "locked"
+    | "retired"
   >("all");
   const [confirmDeleteCardId, setConfirmDeleteCardId] = useState<string | null>(null);
   const [newDeckName, setNewDeckName] = useState("");
@@ -110,7 +144,7 @@ export function DecksPage({
   const [options, setOptions] = useState<[string, string, string, string]>(["", "", "", ""]);
   const [correctOptionIndex, setCorrectOptionIndex] = useState(0);
   const [explanation, setExplanation] = useState("");
-  const [sourceTitle, setSourceTitle] = useState("Lecture Notes.pdf");
+  const [sourceTitle, setSourceTitle] = useState(() => t("decks.defaultLectureNotes"));
   const [pageNumber, setPageNumber] = useState(1);
 
   // Importer state
@@ -125,18 +159,42 @@ export function DecksPage({
   const [copiedPrompt, setCopiedPrompt] = useState(false);
   const [uploadingSourceMsg, setUploadingSourceMsg] = useState<string | null>(null);
 
+  const reviewDecks = useMemo(() => decks.filter((d) => d.deckKind !== "learn"), [decks]);
+
   useEffect(() => {
     void listDocuments().then(setDocuments);
   }, [showImporter]);
 
-  useEffect(() => {
-    if (!importExistingDeckId && decks.length > 0) {
-      setImportExistingDeckId(selectedDeckId || decks[0].id);
+  const activeDeck = useMemo(() => {
+    const direct = reviewDecks.find((d) => d.id === selectedDeckId);
+    if (direct) return direct;
+    const selectedAny = decks.find((d) => d.id === selectedDeckId);
+    if (selectedAny?.courseId) {
+      const sibling = reviewDecks.find((d) => d.courseId === selectedAny.courseId);
+      if (sibling) return sibling;
     }
-  }, [decks, selectedDeckId, importExistingDeckId]);
-
-  const activeDeck = decks.find((d) => d.id === selectedDeckId) ?? decks[0];
+    return reviewDecks[0];
+  }, [reviewDecks, decks, selectedDeckId]);
   const activeDeckId = activeDeck?.id ?? "starter_deck";
+
+  const siblingLearnDeck = useMemo(
+    () =>
+      activeDeck
+        ? decks.find(
+            (d) => d.courseId && d.courseId === activeDeck.courseId && d.deckKind === "learn",
+          ) ?? null
+        : null,
+    [decks, activeDeck],
+  );
+
+  useEffect(() => {
+    if (
+      (!importExistingDeckId || !reviewDecks.some((d) => d.id === importExistingDeckId)) &&
+      reviewDecks.length > 0
+    ) {
+      setImportExistingDeckId(activeDeck?.id || reviewDecks[0].id);
+    }
+  }, [reviewDecks, activeDeck, importExistingDeckId]);
 
   const activeDeckCards = useMemo(
     () => cards.filter((c) => !activeDeck || c.deckId === activeDeck.id),
@@ -153,6 +211,8 @@ export function DecksPage({
     let cloze = 0;
     let flagged = 0;
     let suspended = 0;
+    let locked = 0;
+    let retired = 0;
     for (const c of activeDeckCards) {
       if (c.reps === 0) unreviewed++;
       else reviewed++;
@@ -162,6 +222,8 @@ export function DecksPage({
       if (c.cardType === "cloze") cloze++;
       if (c.flaggedForReview) flagged++;
       if (c.suspended) suspended++;
+      if (c.curriculumLocked) locked++;
+      if (c.curriculumRetired) retired++;
     }
     return {
       all: activeDeckCards.length,
@@ -173,8 +235,25 @@ export function DecksPage({
       cloze,
       flagged,
       suspended,
+      locked,
+      retired,
     };
   }, [activeDeckCards]);
+
+  const filteredDecks = useMemo(() => {
+    const q = deckSearch.trim().toLowerCase();
+    return reviewDecks.filter((deck) => {
+      const isCurriculum =
+        deck.learningMode === "curriculum" || (deck.lessonCount ?? 0) > 0;
+      if (deckTypeFilter === "curriculum" && !isCurriculum) return false;
+      if (deckTypeFilter === "review" && isCurriculum) return false;
+      if (!q) return true;
+      return (
+        deck.name.toLowerCase().includes(q) ||
+        (deck.description || "").toLowerCase().includes(q)
+      );
+    });
+  }, [reviewDecks, deckTypeFilter, deckSearch]);
 
   const filteredCards = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -189,6 +268,8 @@ export function DecksPage({
       if (cardStatusFilter === "cloze" && c.cardType !== "cloze") return false;
       if (cardStatusFilter === "flagged" && !c.flaggedForReview) return false;
       if (cardStatusFilter === "suspended" && !c.suspended) return false;
+      if (cardStatusFilter === "locked" && !c.curriculumLocked) return false;
+      if (cardStatusFilter === "retired" && !c.curriculumRetired) return false;
       if (!q) return true;
       return (
         c.question.toLowerCase().includes(q) ||
@@ -197,6 +278,12 @@ export function DecksPage({
       );
     });
   }, [activeDeckCards, search, cardStatusFilter]);
+
+  const paginatedCards = usePagination(filteredCards, 12);
+  const { setPage: setCardPage } = paginatedCards;
+  useEffect(() => {
+    setCardPage(1);
+  }, [activeDeckId, search, cardStatusFilter, setCardPage]);
 
   const handleExportDeck = (format: DeckExportFormat) => {
     const deckCards = cards.filter((c) => !activeDeck || c.deckId === activeDeck.id);
@@ -227,6 +314,28 @@ export function DecksPage({
       );
     }
   };
+
+  const importerTargetDeck = useMemo(
+    () =>
+      importTargetMode === "existing"
+        ? reviewDecks.find((d) => d.id === (importExistingDeckId || activeDeckId)) ?? activeDeck
+        : activeDeck,
+    [importTargetMode, reviewDecks, importExistingDeckId, activeDeckId, activeDeck],
+  );
+
+  const importerDocuments = useMemo(() => {
+    if (!importerTargetDeck) return documents;
+    const matching: DocumentRecord[] = [];
+    const others: DocumentRecord[] = [];
+    for (const doc of documents) {
+      if (matchesDeckOrCourse(doc, importerTargetDeck)) {
+        matching.push(doc);
+      } else {
+        others.push(doc);
+      }
+    }
+    return [...matching, ...others];
+  }, [documents, importerTargetDeck]);
 
   const linkedDocs = useMemo(
     () =>
@@ -262,27 +371,72 @@ export function DecksPage({
     });
   };
 
+  const isCurriculumImport = useMemo(
+    () => importFormat !== "csv_tsv" && hasCurriculumMarkup(importText),
+    [importFormat, importText],
+  );
+
+  const parsedCurriculumPreview = useMemo(() => {
+    if (!isCurriculumImport) return null;
+    return parseImportedCurriculum(
+      importText,
+      activeDeckId,
+      importSource || "Curriculum",
+      linkedDocs,
+    );
+  }, [isCurriculumImport, importText, activeDeckId, importSource, linkedDocs]);
+
+  const curriculumPreviewStepCount = useMemo(() => {
+    if (!parsedCurriculumPreview) return 0;
+    let count = 0;
+    for (const mod of parsedCurriculumPreview.modules) {
+      for (const les of mod.lessons) {
+        count += les.steps.length;
+      }
+    }
+    return count;
+  }, [parsedCurriculumPreview]);
+
   const parsedPreview = useMemo(
     () =>
-      parseImportedDeck(
-        importText,
-        activeDeckId,
-        importFormat,
-        linkedDocs[0] ? linkedDocs[0].filename : importSource,
-        linkedDocs.map((d) => ({ id: d.id, filename: d.filename })),
-      ),
-    [importText, activeDeckId, importFormat, importSource, linkedDocs],
+      isCurriculumImport
+        ? []
+        : parseImportedDeck(
+            importText,
+            activeDeckId,
+            importFormat,
+            linkedDocs[0] ? linkedDocs[0].filename : importSource,
+            linkedDocs.map((d) => ({ id: d.id, filename: d.filename })),
+          ),
+    [isCurriculumImport, importText, activeDeckId, importFormat, importSource, linkedDocs],
   );
+
+  const effectiveImportCount = isCurriculumImport
+    ? curriculumPreviewStepCount
+    : parsedPreview.length;
 
   const matchedCountByDocId = useMemo(() => {
     const counts = new Map<string, number>();
+    if (parsedCurriculumPreview) {
+      for (const mod of parsedCurriculumPreview.modules) {
+        for (const les of mod.lessons) {
+          for (const step of les.steps) {
+            const docId = step.documentId ?? step.card?.documentId;
+            if (docId) {
+              counts.set(docId, (counts.get(docId) ?? 0) + 1);
+            }
+          }
+        }
+      }
+      return counts;
+    }
     for (const card of parsedPreview) {
       if (card.documentId) {
         counts.set(card.documentId, (counts.get(card.documentId) ?? 0) + 1);
       }
     }
     return counts;
-  }, [parsedPreview]);
+  }, [parsedPreview, parsedCurriculumPreview]);
 
   const handleCreateDeck = async () => {
     const name = newDeckName.trim();
@@ -302,7 +456,7 @@ export function DecksPage({
     setOptions(["", "", "", ""]);
     setCorrectOptionIndex(0);
     setExplanation("");
-    setSourceTitle("Lecture Notes.pdf");
+    setSourceTitle(t("decks.defaultLectureNotes"));
     setPageNumber(1);
     setShowEditor(true);
     setShowImporter(false);
@@ -363,7 +517,9 @@ export function DecksPage({
         let targetId = importTargetMode === "existing" ? importExistingDeckId || activeDeckId : activeDeckId;
         if (importTargetMode === "new") {
           const deckName =
-            importNewDeckName.trim() || file.name.replace(/\.apkg$/i, "").trim() || "Anki Deck";
+            importNewDeckName.trim() ||
+            file.name.replace(/\.apkg$/i, "").trim() ||
+            t("decks.defaultAnkiDeck");
           const created = await createDeck({ name: deckName, description: `Anki .apkg: ${file.name}` });
           targetId = created.id;
           onSelectDeck(created.id);
@@ -371,7 +527,7 @@ export function DecksPage({
         const b64 = await new Promise<string>((resolve, reject) => {
           const reader = new FileReader();
           reader.onload = () => resolve(String(reader.result ?? ""));
-          reader.onerror = () => reject(new Error("Failed reading .apkg"));
+          reader.onerror = () => reject(new Error(t("decks.apkgReadFailed")));
           reader.readAsDataURL(file);
         });
         const res = await importApkgDeck(targetId, file.name, b64);
@@ -456,8 +612,9 @@ export function DecksPage({
   };
 
   const handleConfirmImport = async () => {
-    if (parsedPreview.length === 0) return;
+    if (effectiveImportCount === 0) return;
     let targetId = importExistingDeckId || activeDeckId;
+    let targetDeckObj = reviewDecks.find((d) => d.id === targetId);
     if (importTargetMode === "new") {
       const name =
         importNewDeckName.trim() ||
@@ -466,17 +623,31 @@ export function DecksPage({
         t("decksPage.defaultImportedDeckName");
       const created = await createDeck({ name });
       targetId = created.id;
+      targetDeckObj = created;
     }
 
     // Ensure any linked PDF/PPTX courseware uploaded during New Deck import is moved to targetId
     for (const doc of linkedDocs) {
-      if (doc.deckId !== targetId) {
+      if (!matchesDeckOrCourse(doc, targetDeckObj)) {
         await reassignDocumentDeck(doc.id, targetId);
       }
     }
 
-    const cardsForTarget = parsedPreview.map((c) => ({ ...c, deckId: targetId }));
-    const count = await importCardsBatch(cardsForTarget);
+    let count = 0;
+    if (isCurriculumImport) {
+      const learnDeck = await ensureCourseLearnDeck(targetId);
+      const tree = parseImportedCurriculum(
+        importText,
+        learnDeck.id,
+        importSource || "Curriculum",
+        linkedDocs,
+      );
+      const overview = await importCurriculumTree(learnDeck.id, tree);
+      count = overview.totalCurriculumCards || curriculumPreviewStepCount;
+    } else {
+      const cardsForTarget = parsedPreview.map((c) => ({ ...c, deckId: targetId }));
+      count = await importCardsBatch(cardsForTarget);
+    }
     setImportText("");
     setImportNewDeckName("");
     setShowImporter(false);
@@ -528,7 +699,7 @@ export function DecksPage({
   const handleDeleteActiveDeck = async () => {
     if (!activeDeck) return;
     const deletedName = activeDeck.name;
-    const nextDeck = decks.find((d) => d.id !== activeDeck.id);
+    const nextDeck = reviewDecks.find((d) => d.id !== activeDeck.id);
     await deleteDeck(activeDeck.id);
     setConfirmDeleteDeck(false);
     await onRefresh();
@@ -550,6 +721,7 @@ export function DecksPage({
         </div>
         <div className="flex items-center gap-2">
           <button
+            data-tour="decks-import"
             onClick={() => {
               setShowImporter((v) => !v);
               setShowNewDeckBar(false);
@@ -560,6 +732,9 @@ export function DecksPage({
             <FileUp className="h-3.5 w-3.5" strokeWidth={1.5} />
             <span>{t("decks.importCards")}</span>
           </button>
+          <HelpTip title={t("helpTip.decksImportTitle")} placement="bottom">
+            {t("helpTip.decksImportBody")}
+          </HelpTip>
           <button
             onClick={() => {
               setShowNewDeckBar((v) => !v);
@@ -639,50 +814,104 @@ export function DecksPage({
       )}
 
       {/* Deck Tabs + Search */}
-      <div className="flex flex-wrap items-center gap-2">
-        {decks.map((deck) => (
-          <button
-            key={deck.id}
-            onClick={() => {
-              onSelectDeck(deck.id);
-              setConfirmResetDeck(false);
-              setConfirmDeleteDeck(false);
-              setRenamingDeck(false);
-              setDeckMenuOpen(false);
-            }}
-            onDoubleClick={() => {
-              onSelectDeck(deck.id);
-              startRenameDeck(deck);
-            }}
-            title={t("decksPage.doubleClickRenameHint")}
-            className="flex h-9 items-center gap-2 rounded-lg border px-3 text-xs transition-colors duration-150"
-            style={{
-              borderColor: deck.id === activeDeckId ? "var(--ps-accent)" : "var(--ps-hairline)",
-              backgroundColor: deck.id === activeDeckId ? "var(--ps-raised)" : "var(--ps-card)",
-              color: deck.id === activeDeckId ? "var(--ps-text)" : "var(--ps-text-secondary)",
-              fontWeight: deck.id === activeDeckId ? 500 : 400,
-            }}
-          >
-            <span>{deck.name}</span>
-            <span className="font-mono text-[11px] tabular-nums" style={{ color: "var(--ps-text-muted)" }}>
-              {deck.dueCount}/{deck.cardCount}
-            </span>
-          </button>
-        ))}
+      <div data-tour="decks-strip" className="space-y-2.5">
+        <div className="flex flex-wrap items-center gap-2">
+          {reviewDecks.length > 0 && (
+            <div className="flex items-center gap-1 rounded-lg border border-[var(--ps-hairline)] bg-[var(--ps-card)] p-0.5">
+              {(
+                [
+                  ["all", t("decks.filterAllTypes")],
+                  ["curriculum", t("decks.filterCurriculumTypes")],
+                  ["review", t("decks.filterReviewTypes")],
+                ] as const
+              ).map(([key, label]) => (
+                <button
+                  key={key}
+                  type="button"
+                  onClick={() => setDeckTypeFilter(key)}
+                  className="rounded-md px-2.5 py-1 text-xs transition-colors"
+                  style={
+                    deckTypeFilter === key
+                      ? {
+                          backgroundColor: "var(--ps-raised)",
+                          color: "var(--ps-text)",
+                          fontWeight: 500,
+                        }
+                      : {
+                          color: "var(--ps-text-muted)",
+                        }
+                  }
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          )}
 
-        <div className="relative ml-auto">
-          <Search
-            className="pointer-events-none absolute top-2.5 left-2.5 h-3.5 w-3.5"
-            strokeWidth={1.5}
-            style={{ color: "var(--ps-text-muted)" }}
-          />
-          <input
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder={t("decks.searchPlaceholder")}
-            className="h-9 w-56 rounded-lg border border-[var(--ps-hairline)] bg-[var(--ps-card)] pr-3 pl-8 text-xs text-[var(--ps-text)] placeholder:text-[var(--ps-text-muted)] focus:border-[var(--ps-accent)] focus-visible:outline-none"
-          />
+          {reviewDecks.length > 5 && (
+            <div className="relative">
+              <Search
+                className="pointer-events-none absolute top-2.5 left-2.5 h-3.5 w-3.5"
+                strokeWidth={1.5}
+                style={{ color: "var(--ps-text-muted)" }}
+              />
+              <input
+                value={deckSearch}
+                onChange={(e) => setDeckSearch(e.target.value)}
+                placeholder={t("decks.searchDecksPlaceholder")}
+                className="h-9 w-48 rounded-lg border border-[var(--ps-hairline)] bg-[var(--ps-card)] pr-3 pl-8 text-xs text-[var(--ps-text)] placeholder:text-[var(--ps-text-muted)] focus:border-[var(--ps-accent)] focus-visible:outline-none"
+              />
+            </div>
+          )}
+
+          <div className="relative ml-auto">
+            <Search
+              className="pointer-events-none absolute top-2.5 left-2.5 h-3.5 w-3.5"
+              strokeWidth={1.5}
+              style={{ color: "var(--ps-text-muted)" }}
+            />
+            <input
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder={t("decks.searchPlaceholder")}
+              className="h-9 w-56 rounded-lg border border-[var(--ps-hairline)] bg-[var(--ps-card)] pr-3 pl-8 text-xs text-[var(--ps-text)] placeholder:text-[var(--ps-text-muted)] focus:border-[var(--ps-accent)] focus-visible:outline-none"
+            />
+          </div>
         </div>
+
+        {reviewDecks.length > 0 && (
+          <div className="flex max-h-28 flex-wrap items-center gap-2 overflow-y-auto pr-1">
+            {filteredDecks.map((deck) => (
+              <button
+                key={deck.id}
+                onClick={() => {
+                  onSelectDeck(deck.id);
+                  setConfirmResetDeck(false);
+                  setConfirmDeleteDeck(false);
+                  setRenamingDeck(false);
+                  setDeckMenuOpen(false);
+                }}
+                onDoubleClick={() => {
+                  onSelectDeck(deck.id);
+                  startRenameDeck(deck);
+                }}
+                title={t("decksPage.doubleClickRenameHint")}
+                className="flex h-9 items-center gap-2 rounded-lg border px-3 text-xs transition-colors duration-150"
+                style={{
+                  borderColor: deck.id === activeDeckId ? "var(--ps-accent)" : "var(--ps-hairline)",
+                  backgroundColor: deck.id === activeDeckId ? "var(--ps-raised)" : "var(--ps-card)",
+                  color: deck.id === activeDeckId ? "var(--ps-text)" : "var(--ps-text-secondary)",
+                  fontWeight: deck.id === activeDeckId ? 500 : 400,
+                }}
+              >
+                <span>{deck.name}</span>
+                <span className="font-mono text-[11px] tabular-nums" style={{ color: "var(--ps-text-muted)" }}>
+                  {deck.dueCount}/{deck.cardCount}
+                </span>
+              </button>
+            ))}
+          </div>
+        )}
       </div>
 
       {/* Selected Deck Header & Filter Rail */}
@@ -690,9 +919,23 @@ export function DecksPage({
         <div className="ps-surface-card space-y-4 p-5">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="min-w-0 space-y-0.5">
-              <h2 className="truncate text-base font-semibold tracking-tight text-[var(--ps-text)]">
-                {activeDeck.name}
-              </h2>
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="truncate text-base font-semibold tracking-tight text-[var(--ps-text)]">
+                  {activeDeck.name}
+                </h2>
+                <span className="inline-flex items-center rounded-md border border-[var(--ps-hairline)] bg-[var(--ps-raised)] px-2 py-0.5 text-[11px] font-medium text-[var(--ps-text-secondary)]">
+                  {t("decksPage.reviewDeckBadge")}
+                </span>
+                {(activeDeck.learningMode === "curriculum" || (activeDeck.lessonCount ?? 0) > 0) && (
+                  <span className="inline-flex items-center gap-1 rounded-md border border-[var(--ps-accent)]/30 bg-[var(--ps-accent-soft)] px-2 py-0.5 font-mono text-[11px] font-medium text-[var(--ps-accent)] tabular-nums">
+                    <GraduationCap className="h-3 w-3" strokeWidth={1.5} />
+                    <span>{t("decks.curriculumProgressBadge")}</span>
+                    <span>
+                      {activeDeck.completedLessonCount ?? 0}/{activeDeck.lessonCount ?? 0}
+                    </span>
+                  </span>
+                )}
+              </div>
               <div className="font-mono text-xs tabular-nums text-[var(--ps-text-secondary)]">
                 {t("decksPage.deckProgressStats", {
                   mastered: activeDeck.masteredCount,
@@ -706,6 +949,28 @@ export function DecksPage({
             <div className="flex flex-wrap items-center gap-2">
               {!confirmResetDeck && !confirmDeleteDeck && !renamingDeck && (
                 <>
+                  {siblingLearnDeck && onOpenLearn ? (
+                    <button
+                      type="button"
+                      onClick={() => onOpenLearn(siblingLearnDeck.id)}
+                      className="ps-btn-secondary flex h-8 items-center gap-1.5 rounded-lg px-3 text-xs font-medium"
+                    >
+                      <GraduationCap className="h-3.5 w-3.5 text-[var(--ps-accent)]" strokeWidth={1.5} />
+                      <span>{t("decksPage.goToCourseLearn")}</span>
+                    </button>
+                  ) : (
+                    (activeDeck.learningMode === "curriculum" ||
+                      (activeDeck.lessonCount ?? 0) > 0) && (
+                      <button
+                        type="button"
+                        onClick={() => onOpenLearn?.(activeDeck.id)}
+                        className="ps-btn-secondary flex h-8 items-center gap-1.5 rounded-lg px-3 text-xs font-medium"
+                      >
+                        <GraduationCap className="h-3.5 w-3.5 text-[var(--ps-accent)]" strokeWidth={1.5} />
+                        <span>{t("decks.openLearnPage")}</span>
+                      </button>
+                    )
+                  )}
                   <button
                     type="button"
                     onClick={openNewCard}
@@ -744,6 +1009,34 @@ export function DecksPage({
                           <Pencil className="h-3.5 w-3.5 text-[var(--ps-text-secondary)]" strokeWidth={1.5} />
                           <span>{t("decksPage.rename")}</span>
                         </button>
+
+                        {activeDeck.learningMode !== "curriculum" ? (
+                          <button
+                            type="button"
+                            role="menuitem"
+                            onClick={() => {
+                              setDeckMenuOpen(false);
+                              void retrofitDeckIntoCurriculum(activeDeck.id, 4).then(onRefresh);
+                            }}
+                            className="ps-row-hover flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs text-[var(--ps-text)]"
+                          >
+                            <GraduationCap className="h-3.5 w-3.5 text-[var(--ps-accent)]" strokeWidth={1.5} />
+                            <span>{t("decks.switchToCurriculum")}</span>
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            role="menuitem"
+                            onClick={() => {
+                              setDeckMenuOpen(false);
+                              void setDeckLearningMode(activeDeck.id, "review", true).then(onRefresh);
+                            }}
+                            className="ps-row-hover flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs text-[var(--ps-text)]"
+                          >
+                            <Unlock className="h-3.5 w-3.5 text-[var(--ps-text-secondary)]" strokeWidth={1.5} />
+                            <span>{t("decks.unlockAllToReview")}</span>
+                          </button>
+                        )}
 
                         <div className="my-1 border-t border-[var(--ps-hairline)]" />
 
@@ -897,6 +1190,8 @@ export function DecksPage({
                 ["cloze", t("decksPage.filterCloze")],
                 ["flagged", t("decksPage.filterFlagged")],
                 ["suspended", t("decksPage.filterSuspended")],
+                ["locked", t("decks.filterLocked")],
+                ["retired", t("decks.filterRetired")],
               ] as const
             ).map(([key, label]) => {
               const isActive = cardStatusFilter === key;
@@ -929,12 +1224,15 @@ export function DecksPage({
 
       {/* Exam Countdown & Crunch Mode Strip */}
       {activeDeck && (
-        <div className="ps-surface-card flex flex-wrap items-center justify-between gap-4 p-4">
+        <div data-tour="decks-crunch" className="ps-surface-card flex flex-wrap items-center justify-between gap-4 p-4">
           <div className="flex items-center gap-3">
             <CalendarClock className="h-4 w-4 text-[var(--ps-warning)]" strokeWidth={1.5} />
             <div className="text-xs">
-              <div className="font-medium text-[var(--ps-text)]">
-                {t("decks.crunchMode")}
+              <div className="flex items-center gap-1.5 font-medium text-[var(--ps-text)]">
+                <span>{t("decks.crunchMode")}</span>
+                <HelpTip title={t("helpTip.crunchModeTitle")} placement="top">
+                  {t("helpTip.crunchModeBody")}
+                </HelpTip>
                 {daysLeft !== null && (
                   <span
                     className="ml-2 rounded px-1.5 py-0.5 text-[11px] tabular-nums"
@@ -984,7 +1282,7 @@ export function DecksPage({
               }
             >
               <Flame className="h-3.5 w-3.5" />
-              <span>{activeDeck.crunchMode ? "ON" : "OFF"}</span>
+              <span>{activeDeck.crunchMode ? t("decks.crunchOn") : t("decks.crunchOff")}</span>
             </button>
           </div>
         </div>
@@ -1028,7 +1326,7 @@ export function DecksPage({
                   {t("decksPage.importToNewDeck")}
                 </button>
                 <button
-                  disabled={decks.length === 0}
+                  disabled={reviewDecks.length === 0}
                   onClick={() => setImportTargetMode("existing")}
                   className={`rounded-md px-2.5 py-1 text-xs transition-colors disabled:opacity-40 ${
                     importTargetMode === "existing"
@@ -1053,7 +1351,7 @@ export function DecksPage({
                   onChange={(e) => setImportExistingDeckId(e.target.value)}
                   className="min-w-52 flex-1 rounded-md border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 text-xs text-zinc-100 focus:border-[var(--ps-accent)] focus-visible:outline-none"
                 >
-                  {decks.map((d) => (
+                  {reviewDecks.map((d) => (
                     <option key={d.id} value={d.id}>
                       {t("decksPage.deckCardCountOption", { name: d.name, count: d.cardCount })}
                     </option>
@@ -1087,8 +1385,8 @@ export function DecksPage({
                 className="rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 text-xs text-zinc-200 focus:border-[var(--ps-accent)] focus-visible:outline-none"
               >
                 <option value="auto">{t("decksPage.formatAuto")}</option>
-                <option value="csv_tsv">CSV / Anki TSV</option>
-                <option value="markdown">Markdown</option>
+                <option value="csv_tsv">{t("decks.formatCsvTsv")}</option>
+                <option value="markdown">{t("decks.formatMarkdown")}</option>
               </select>
               <label className="ps-btn-secondary cursor-pointer rounded-lg px-2.5 py-1.5 text-xs">
                 {uploadingSourceMsg ? uploadingSourceMsg : t("decksPage.uploadSourceCourseware")}
@@ -1102,9 +1400,16 @@ export function DecksPage({
                 />
               </label>
               <span className="ml-auto font-mono text-xs tabular-nums" style={{ color: "var(--ps-positive)" }}>
-                {t("decks.parsedCount", { count: parsedPreview.length })}
+                {t("decks.parsedCount", { count: effectiveImportCount })}
               </span>
             </div>
+
+            {isCurriculumImport && (
+              <div className="flex items-center gap-2 rounded-lg border border-[var(--ps-accent)]/30 bg-[var(--ps-accent-soft)] px-3 py-2 text-xs text-[var(--ps-text)]">
+                <GraduationCap className="h-3.5 w-3.5 shrink-0 text-[var(--ps-accent)]" strokeWidth={1.5} />
+                <span>{t("decks.curriculumImportDetected")}</span>
+              </div>
+            )}
 
             {/* Multi-Document Source Linking Panel */}
             <div className="space-y-2 rounded-lg border border-zinc-800/80 bg-zinc-950/50 p-3">
@@ -1137,13 +1442,13 @@ export function DecksPage({
                   )}
                 </div>
               </div>
-              {documents.length === 0 ? (
+              {importerDocuments.length === 0 ? (
                 <div className="text-[11px]" style={{ color: "var(--ps-text-muted)" }}>
                   {t("decksPage.noCachedDocs")}
                 </div>
               ) : (
                 <div className="flex flex-wrap gap-1.5">
-                  {documents.map((doc) => {
+                  {importerDocuments.map((doc) => {
                     const selectedIdx = linkedDocumentIds.indexOf(doc.id);
                     const isSelected = selectedIdx !== -1;
                     const matchedCount = matchedCountByDocId.get(doc.id) ?? 0;
@@ -1175,7 +1480,7 @@ export function DecksPage({
                             {t("decksPage.defaultTag")}
                           </span>
                         )}
-                        {isSelected && parsedPreview.length > 0 && (
+                        {isSelected && effectiveImportCount > 0 && (
                           <span
                             className="font-mono text-[10px] tabular-nums"
                             style={{ color: matchedCount > 0 ? "var(--ps-positive)" : "var(--ps-text-muted)" }}
@@ -1206,13 +1511,13 @@ export function DecksPage({
                 {t("decks.cancel")}
               </button>
               <button
-                disabled={parsedPreview.length === 0}
+                disabled={effectiveImportCount === 0}
                 onClick={() => void handleConfirmImport()}
                 className="ps-btn-primary rounded-lg px-3.5 py-1.5 text-xs font-medium tabular-nums disabled:opacity-40"
               >
                 {importTargetMode === "new"
-                  ? t("decksPage.confirmCreateAndImport", { count: parsedPreview.length })
-                  : t("decksPage.confirmAppendImport", { count: parsedPreview.length })}
+                  ? t("decksPage.confirmCreateAndImport", { count: effectiveImportCount })
+                  : t("decksPage.confirmAppendImport", { count: effectiveImportCount })}
               </button>
             </div>
           </div>
@@ -1362,7 +1667,8 @@ export function DecksPage({
       )}
 
       {/* Card List */}
-      {decks.length === 0 ? (
+      <div data-tour="decks-card-list">
+      {reviewDecks.length === 0 ? (
         <div className="ps-surface-card border-dashed p-8 text-center text-xs text-[var(--ps-text-muted)]">
           {t("decksPage.noDecksHint")}
         </div>
@@ -1372,7 +1678,7 @@ export function DecksPage({
         </div>
       ) : (
         <div className="space-y-3">
-          {filteredCards.map((card) => (
+          {paginatedCards.pageItems.map((card) => (
             <div
               key={card.id}
               className="ps-surface-card p-4 transition-colors hover:border-[var(--ps-hairline-strong)]"
@@ -1384,6 +1690,21 @@ export function DecksPage({
                       ? t("decksPage.typeMcq")
                       : t("decksPage.typeCloze")}
                   </span>
+                  {card.cognitiveTier && (card.lessonId || card.cognitiveTier !== "C3") && (
+                    <span className="rounded border border-[var(--ps-hairline)] bg-[var(--ps-raised)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--ps-text-secondary)]">
+                      [{card.cognitiveTier}]
+                    </span>
+                  )}
+                  {card.curriculumLocked && (
+                    <span className="rounded border border-[var(--ps-warning)]/30 bg-[var(--ps-warning-soft)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--ps-warning)]">
+                      🔒 {t("decks.filterLocked")}
+                    </span>
+                  )}
+                  {card.curriculumRetired && (
+                    <span className="rounded border border-[var(--ps-hairline)] bg-[var(--ps-raised)] px-1.5 py-0.5 text-[10px] text-[var(--ps-text-muted)]">
+                      {t("decks.filterRetired")}
+                    </span>
+                  )}
                   <span>{card.sourceTitle}</span>
                   <span className="tabular-nums">· {t("common.sourcePage", { page: card.pageNumber })}</span>
                   <span className="text-[var(--ps-text-muted)] tabular-nums">
@@ -1498,8 +1819,17 @@ export function DecksPage({
                 ))}
             </div>
           ))}
+          <PaginationBar
+            totalItems={paginatedCards.totalItems}
+            page={paginatedCards.page}
+            pageSize={paginatedCards.pageSize}
+            pageSizeOptions={[12, 24, 50]}
+            onPageChange={paginatedCards.setPage}
+            onPageSizeChange={paginatedCards.setPageSize}
+          />
         </div>
       )}
+      </div>
     </div>
   );
 }

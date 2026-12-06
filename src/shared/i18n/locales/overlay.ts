@@ -88,6 +88,33 @@ const zh: Record<string, unknown> = {
       other: "译文",
     },
   },
+  overlayConfig: {
+    learnBadge: "📖 初学",
+    reviewBadge: "⚡ 复习",
+    lessonProgress: "{{completed}}/{{total}} 节",
+    studyModeLearn: "从零精学",
+    studyModeLearnDesc:
+      "按微课路线逐课精学（💡助学铺垫 → 📌核心讲解 → [Check]/[Boss] 巩固），通关后自动解锁下一课并送入 FSRS。",
+    includeLearnInMixed: "在混合模式中穿插精学微课",
+    reviewPerBundle: "每轮精学插入复习卡数",
+    backlogThreshold: "复习积压熔断阈值",
+    backlogThresholdHint:
+      "当待复习到期卡超过该数量时，自动暂停推送新精学课，优先清理复习积压",
+  },
+  overlay: {
+    teachBadge: "微课讲解",
+    teachRevealHint: "点击或按确认揭晓核心原理",
+    teachNextCheckHint: "按确认进入随堂检验",
+    toggleBeat1Show: "💡 回看铺垫",
+    toggleBeat1Hide: "💡 收起铺垫",
+    toggleWorkedExampleShow: "📝 展开例题",
+    toggleWorkedExampleHide: "📝 收起例题",
+    backlogCircuitBreakerBadge: "积压熔断 · 优先复习",
+    lessonGraduatedToast: "本课已通关！核心卡片已入列 FSRS，并已解锁下一课",
+    peekSource: "查看来源课件原图",
+    slidePeekAlt: "来源课件原页预览",
+    dynamicAiSource: "AI 实时变式",
+  },
 };
 
 const en: Record<string, unknown> = {
@@ -179,6 +206,34 @@ const en: Record<string, unknown> = {
       ru: "Russian",
       other: "Other",
     },
+  },
+  overlayConfig: {
+    learnBadge: "📖 Learn",
+    reviewBadge: "⚡ Review",
+    lessonProgress: "{{completed}}/{{total}} lessons",
+    studyModeLearn: "Learn Path",
+    studyModeLearnDesc:
+      "Progress step-by-step through micro-lessons (Warm-up → Core Principle → Check/Boss), graduating cards into FSRS upon completion.",
+    includeLearnInMixed: "Include Learn Path steps in Mixed mode",
+    reviewPerBundle: "Review cards interleaved per bundle",
+    backlogThreshold: "Backlog circuit-breaker threshold",
+    backlogThresholdHint:
+      "Pause new curriculum lessons and prioritize due reviews once overdue cards exceed this count",
+  },
+  overlay: {
+    teachBadge: "Micro-Teach",
+    teachRevealHint: "Click or confirm to reveal core insight",
+    teachNextCheckHint: "Confirm to start practice check",
+    toggleBeat1Show: "💡 Show intuition",
+    toggleBeat1Hide: "💡 Hide intuition",
+    toggleWorkedExampleShow: "📝 Show example",
+    toggleWorkedExampleHide: "📝 Hide example",
+    backlogCircuitBreakerBadge: "Backlog Guard · Review First",
+    lessonGraduatedToast:
+      "Lesson complete! Core cards graduated to FSRS & next lesson unlocked",
+    peekSource: "Peek original slide",
+    slidePeekAlt: "Slide Peek",
+    dynamicAiSource: "Dynamic AI",
   },
 };
 

@@ -82,6 +82,7 @@ impl Default for AiSettings {
 pub struct DocumentRecord {
     pub id: String,
     pub deck_id: String,
+    pub course_id: String,
     pub filename: String,
     pub file_type: String,
     pub total_pages: i64,
@@ -458,12 +459,21 @@ pub fn create_document_with_pages(
     let img_dir = pages_dir_for_doc(&app, &doc_id)?;
 
     let mut conn = db.0.lock().unwrap_or_else(|e| e.into_inner());
+    let course_id: String = conn
+        .query_row(
+            "SELECT COALESCE(course_id, '') FROM decks WHERE id = ?1",
+            params![&deck_id],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(|e| e.to_string())?
+        .unwrap_or_default();
     let tx = conn.transaction().map_err(|e| e.to_string())?;
 
     tx.execute(
-        "INSERT INTO documents (id, deck_id, filename, file_type, total_pages, parse_status, created_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, 'parsed', ?6)",
-        params![&doc_id, &deck_id, &filename, &file_type, total_pages, &now],
+        "INSERT INTO documents (id, deck_id, course_id, filename, file_type, total_pages, parse_status, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'parsed', ?7)",
+        params![&doc_id, &deck_id, &course_id, &filename, &file_type, total_pages, &now],
     )
     .map_err(|e| e.to_string())?;
 
@@ -505,6 +515,7 @@ pub fn create_document_with_pages(
     Ok(DocumentRecord {
         id: doc_id,
         deck_id,
+        course_id,
         filename,
         file_type,
         total_pages,
@@ -514,24 +525,53 @@ pub fn create_document_with_pages(
 }
 
 #[tauri::command]
-pub fn list_documents(db: State<'_, DbState>) -> Result<Vec<DocumentRecord>, String> {
+pub fn list_documents(
+    db: State<'_, DbState>,
+    course_id: Option<String>,
+    deck_id: Option<String>,
+) -> Result<Vec<DocumentRecord>, String> {
     let conn = db.0.lock().unwrap_or_else(|e| e.into_inner());
-    let mut stmt = conn
-        .prepare(
-            "SELECT id, deck_id, filename, file_type, total_pages, parse_status, created_at
-             FROM documents ORDER BY created_at DESC",
-        )
-        .map_err(|e| e.to_string())?;
+    let scoped_course = course_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && *s != "all");
+    let scoped_deck = deck_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && *s != "all");
+
+    let mut sql = String::from(
+        "SELECT id, deck_id, COALESCE(course_id, ''), filename, file_type, total_pages, parse_status, created_at
+         FROM documents WHERE 1=1",
+    );
+    let mut bind_values: Vec<String> = Vec::new();
+    if let Some(cid) = scoped_course {
+        bind_values.push(cid.to_string());
+        let p = bind_values.len();
+        sql.push_str(&format!(
+            " AND (course_id = ?{p} OR deck_id IN (SELECT id FROM decks WHERE course_id = ?{p}))"
+        ));
+    }
+    if let Some(did) = scoped_deck {
+        bind_values.push(did.to_string());
+        sql.push_str(&format!(" AND deck_id = ?{}", bind_values.len()));
+    }
+    sql.push_str(" ORDER BY created_at DESC");
+
+    let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
+    let params_refs: Vec<&dyn rusqlite::ToSql> =
+        bind_values.iter().map(|s| s as &dyn rusqlite::ToSql).collect();
     let rows = stmt
-        .query_map([], |r| {
+        .query_map(params_refs.as_slice(), |r| {
             Ok(DocumentRecord {
                 id: r.get(0)?,
                 deck_id: r.get(1)?,
-                filename: r.get(2)?,
-                file_type: r.get(3)?,
-                total_pages: r.get(4)?,
-                parse_status: r.get(5)?,
-                created_at: r.get(6)?,
+                course_id: r.get(2)?,
+                filename: r.get(3)?,
+                file_type: r.get(4)?,
+                total_pages: r.get(5)?,
+                parse_status: r.get(6)?,
+                created_at: r.get(7)?,
             })
         })
         .map_err(|e| e.to_string())?;
@@ -551,9 +591,18 @@ pub fn reassign_document_deck(
     deck_id: String,
 ) -> Result<(), String> {
     let conn = db.0.lock().unwrap_or_else(|e| e.into_inner());
+    let course_id: String = conn
+        .query_row(
+            "SELECT COALESCE(course_id, '') FROM decks WHERE id = ?1",
+            params![&deck_id],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(|e| e.to_string())?
+        .unwrap_or_default();
     conn.execute(
-        "UPDATE documents SET deck_id = ?1 WHERE id = ?2",
-        params![&deck_id, &document_id],
+        "UPDATE documents SET deck_id = ?1, course_id = ?2 WHERE id = ?3",
+        params![&deck_id, &course_id, &document_id],
     )
     .map_err(|e| e.to_string())?;
     conn.execute(

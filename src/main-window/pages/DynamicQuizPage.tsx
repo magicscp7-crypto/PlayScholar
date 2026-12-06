@@ -17,6 +17,7 @@ import {
   XCircle,
 } from "lucide-react";
 import { RichText } from "../../shared/components/RichText";
+import { PaginationBar, usePagination } from "../../shared/components/PaginationBar";
 import {
   ensureDynamicBuffer,
   generateImmediateQuestionForUnit,
@@ -579,6 +580,7 @@ export function DynamicQuizPage({
   }, [units, masteryFilter, searchQuery]);
 
   const dailyUsed = getDailyGeneratedCount();
+  const paginatedUnits = usePagination(filteredUnits, 15);
   const unitDims = currentUnit ? parseDimensionStats(currentUnit.dimensionStatsJson) : null;
 
   return (
@@ -1284,7 +1286,7 @@ export function DynamicQuizPage({
                 {t("dynamicQuizPage.noMatchingUnits")}
               </div>
             ) : (
-              filteredUnits.map((unit) => {
+              paginatedUnits.pageItems.map((unit) => {
                 const key = `${unit.deckId}::${unit.kpId}`;
                 const dims = parseDimensionStats(unit.dimensionStatsJson);
                 const meta = MASTERY_STYLE_MAP[unit.masteryLevel];
@@ -1451,6 +1453,14 @@ export function DynamicQuizPage({
               })
             )}
           </div>
+          <PaginationBar
+            totalItems={paginatedUnits.totalItems}
+            page={paginatedUnits.page}
+            pageSize={paginatedUnits.pageSize}
+            pageSizeOptions={[15, 30, 50]}
+            onPageChange={paginatedUnits.setPage}
+            onPageSizeChange={paginatedUnits.setPageSize}
+          />
         </div>
       )}
     </div>

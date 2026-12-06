@@ -20,6 +20,7 @@ import {
   Volume2,
   XCircle,
 } from "lucide-react";
+import { HelpTip } from "../../shared/components/HelpTip";
 import {
   CUSTOM_TTS_PRESETS,
   EDGE_VOICE_OPTIONS,
@@ -1774,6 +1775,7 @@ export function SettingsPage({
           {/* Study Language Mode: Monolingual vs Bilingual Preferences */}
           <section
             id="study-language-settings"
+            data-tour="settings-study-language"
             className="ps-surface-card space-y-4 p-5"
           >
             <div className="flex flex-wrap items-center justify-between gap-3">
@@ -1961,6 +1963,7 @@ export function SettingsPage({
           aria-labelledby="settings-tab-ai"
           className="space-y-6"
         >
+          <div data-tour="settings-ai-provider" className="space-y-6">
           {/* Saved Custom AI Profiles + Non-Destructive Template Fill */}
           <section
             id="ai-profiles-settings"
@@ -1978,6 +1981,7 @@ export function SettingsPage({
 
           <div className="flex flex-wrap items-center gap-2">
             <select
+              data-tour="settings-manual-bridge"
               value=""
               onChange={(e) => {
                 const preset = PROVIDER_PRESETS.find((p) => p.id === e.target.value);
@@ -1999,6 +2003,10 @@ export function SettingsPage({
                 </option>
               ))}
             </select>
+
+            <HelpTip title={t("helpTip.manualBridgeTitle")} placement="bottom">
+              {t("helpTip.manualBridgeBody")}
+            </HelpTip>
 
             <button
               type="button"
@@ -2286,6 +2294,7 @@ export function SettingsPage({
                 </div>
               )}
             </section>
+          </div>
           </div>
 
           {/* Dynamic Real-Time AI Quiz Settings */}

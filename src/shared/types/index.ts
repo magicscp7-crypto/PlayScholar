@@ -5,6 +5,24 @@ export type SafetyTier = "online_strict" | "offline_emulator";
 export type GamepadChord = "lb_rb" | "back_start";
 export type CardType = "cloze" | "mcq";
 export type CardFilter = "all" | "mcq" | "cloze";
+export type CognitiveTier = "C1" | "C2" | "C3" | "C4" | "C5";
+export type DeckLearningMode = "review" | "curriculum";
+export type DeckKind = "review" | "learn";
+export type CurriculumTrack = "intuition" | "engineering" | "math_rigor";
+export type CurriculumScale = "quick" | "standard" | "deep";
+export type CurriculumStepType = "teach" | "check_card" | "boss_card" | "rescue_teach";
+export type CurriculumLessonStatus = "locked" | "available" | "in_progress" | "completed";
+export type CurriculumLessonKind = "standard" | "module_synthesis";
+export type CurriculumGenerationStatus = "outline_only" | "generating" | "ready";
+export type CurriculumGroundingMode = "courseware_grounded" | "topic";
+
+export interface CurriculumMeta {
+  track?: CurriculumTrack;
+  scale?: CurriculumScale;
+  topic?: string;
+  source?: "topic" | "courseware" | "markdown" | "retrofit";
+  backlogThreshold?: number;
+}
 
 export interface GameProfile {
   id: string;
@@ -119,6 +137,8 @@ export interface OverlayRuntimeState {
 
 export interface DeckRecord {
   id: string;
+  courseId?: string;
+  deckKind?: DeckKind;
   name: string;
   description: string;
   examDate: string | null;
@@ -127,6 +147,28 @@ export interface DeckRecord {
   dueCount: number;
   masteredCount: number;
   createdAt: string;
+  learningMode?: DeckLearningMode;
+  curriculumMetaJson?: string;
+  unlockedCardCount?: number;
+  lessonCount?: number;
+  completedLessonCount?: number;
+}
+
+export interface CourseRecord {
+  id: string;
+  name: string;
+  description: string;
+  examDate: string | null;
+  crunchMode: boolean;
+  createdAt: string;
+  reviewDeckId: string | null;
+  learnDeckId: string | null;
+  documentCount: number;
+  reviewCardCount: number;
+  reviewDueCount: number;
+  reviewMasteredCount: number;
+  lessonCount: number;
+  completedLessonCount: number;
 }
 
 export interface CardRecord {
@@ -159,6 +201,11 @@ export interface CardRecord {
   buriedUntil: string | null;
   createdAt: string;
   importance?: number;
+  lessonId?: string | null;
+  cognitiveTier?: CognitiveTier | string;
+  curriculumLocked?: boolean;
+  curriculumRetired?: boolean;
+  stepOrder?: number;
 }
 
 export interface UpsertCardInput {
@@ -177,6 +224,159 @@ export interface UpsertCardInput {
   speechQuestion?: string;
   speechAnswer?: string;
   importance?: number;
+  lessonId?: string | null;
+  cognitiveTier?: CognitiveTier | string;
+  curriculumLocked?: boolean;
+  curriculumRetired?: boolean;
+  stepOrder?: number;
+}
+
+export interface CurriculumLessonRecord {
+  id: string;
+  deckId: string;
+  moduleId: string;
+  title: string;
+  subtitle: string;
+  orderIndex: number;
+  prerequisiteLessonId: string | null;
+  lessonKind: CurriculumLessonKind;
+  generationStatus: CurriculumGenerationStatus;
+  status: CurriculumLessonStatus;
+  estimatedMinutes: number;
+  documentId: string | null;
+  pageStart: number | null;
+  pageEnd: number | null;
+  completedAt: string | null;
+  createdAt: string;
+  stepCount: number;
+  completedStepCount: number;
+  cardCount: number;
+}
+
+export interface CurriculumModuleRecord {
+  id: string;
+  deckId: string;
+  title: string;
+  description: string;
+  orderIndex: number;
+  createdAt: string;
+  lessons: CurriculumLessonRecord[];
+}
+
+export interface CurriculumOverview {
+  deckId: string;
+  learningMode: DeckLearningMode;
+  curriculumMetaJson: string;
+  modules: CurriculumModuleRecord[];
+  totalLessons: number;
+  completedLessons: number;
+  unlockedCards: number;
+  totalCurriculumCards: number;
+  retiredCards: number;
+}
+
+export interface CurriculumStepRecord {
+  id: string;
+  lessonId: string;
+  deckId: string;
+  orderIndex: number;
+  stepType: CurriculumStepType;
+  cognitiveTier: CognitiveTier | string;
+  groundingMode: CurriculumGroundingMode | string;
+  title: string;
+  hook: string;
+  analogy: string;
+  microPrompt: string;
+  microOptions: string[] | null;
+  microAnswerIdx: number | null;
+  microBridge: string;
+  bodyMarkdown: string;
+  workedExample: string;
+  keyTakeaway: string;
+  speechScript: string;
+  cardId: string | null;
+  knowledgePointId: string | null;
+  documentId: string | null;
+  pageNumber: number | null;
+  completed: boolean;
+  completedAt: string | null;
+  card: CardRecord | null;
+}
+
+export interface AtomicLearnBundle {
+  deckId: string;
+  moduleId: string;
+  moduleTitle: string;
+  lessonId: string;
+  lessonTitle: string;
+  lessonKind: CurriculumLessonKind;
+  lessonStepTotal: number;
+  lessonStepCompleted: number;
+  steps: CurriculumStepRecord[];
+}
+
+export interface OutlineLessonInput {
+  id?: string;
+  title: string;
+  subtitle?: string;
+  lessonKind?: CurriculumLessonKind;
+  estimatedMinutes?: number;
+  documentId?: string | null;
+  pageStart?: number | null;
+  pageEnd?: number | null;
+}
+
+export interface OutlineModuleInput {
+  id?: string;
+  title: string;
+  description?: string;
+  lessons: OutlineLessonInput[];
+}
+
+export interface SaveStepInput {
+  id?: string;
+  stepType: CurriculumStepType;
+  cognitiveTier?: CognitiveTier | string;
+  groundingMode?: CurriculumGroundingMode | string;
+  title?: string;
+  hook?: string;
+  analogy?: string;
+  microPrompt?: string;
+  microOptions?: string[] | null;
+  microAnswerIdx?: number | null;
+  microBridge?: string;
+  bodyMarkdown?: string;
+  workedExample?: string;
+  keyTakeaway?: string;
+  speechScript?: string;
+  knowledgePointId?: string | null;
+  documentId?: string | null;
+  pageNumber?: number | null;
+  card?: UpsertCardInput | null;
+}
+
+export interface ImportCurriculumLessonInput extends OutlineLessonInput {
+  steps: SaveStepInput[];
+}
+
+export interface ImportCurriculumModuleInput {
+  id?: string;
+  title: string;
+  description?: string;
+  lessons: ImportCurriculumLessonInput[];
+}
+
+export interface ImportCurriculumTreeInput {
+  metaJson?: string;
+  modules: ImportCurriculumModuleInput[];
+}
+
+export interface LessonCompletionResult {
+  lessonId: string;
+  graduatedCount: number;
+  retiredCount: number;
+  unlockedLessonId: string | null;
+  unlockedGenerationStatus: CurriculumGenerationStatus | null;
 }
 
 export interface SubmitReviewInput {

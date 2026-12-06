@@ -1,4 +1,5 @@
 pub mod backup;
+pub mod curriculum;
 pub mod documents;
 pub mod dynamic;
 pub mod profiles;
@@ -48,6 +49,8 @@ pub struct UndoStore(pub Mutex<Option<ReviewUndoSnapshot>>);
 #[serde(rename_all = "camelCase")]
 pub struct DeckRecord {
     pub id: String,
+    pub course_id: String,
+    pub deck_kind: String,
     pub name: String,
     pub description: String,
     pub exam_date: Option<String>,
@@ -56,6 +59,30 @@ pub struct DeckRecord {
     pub due_count: i64,
     pub mastered_count: i64,
     pub created_at: String,
+    pub learning_mode: String,
+    pub curriculum_meta_json: String,
+    pub unlocked_card_count: i64,
+    pub lesson_count: i64,
+    pub completed_lesson_count: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CourseRecord {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub exam_date: Option<String>,
+    pub crunch_mode: bool,
+    pub created_at: String,
+    pub review_deck_id: Option<String>,
+    pub learn_deck_id: Option<String>,
+    pub document_count: i64,
+    pub review_card_count: i64,
+    pub review_due_count: i64,
+    pub review_mastered_count: i64,
+    pub lesson_count: i64,
+    pub completed_lesson_count: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -90,6 +117,11 @@ pub struct CardRecord {
     pub buried_until: Option<String>,
     pub created_at: String,
     pub importance: i64,
+    pub lesson_id: Option<String>,
+    pub cognitive_tier: String,
+    pub curriculum_locked: bool,
+    pub curriculum_retired: bool,
+    pub step_order: i64,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -110,6 +142,16 @@ pub struct UpsertCardInput {
     pub speech_question: Option<String>,
     pub speech_answer: Option<String>,
     pub importance: Option<i64>,
+    #[serde(default)]
+    pub lesson_id: Option<String>,
+    #[serde(default)]
+    pub cognitive_tier: Option<String>,
+    #[serde(default)]
+    pub curriculum_locked: Option<bool>,
+    #[serde(default)]
+    pub curriculum_retired: Option<bool>,
+    #[serde(default)]
+    pub step_order: Option<i64>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -183,9 +225,12 @@ fn emit_data_changed(app: &AppHandle) {
     let _ = app.emit(DATA_CHANGED_EVENT, ());
 }
 
+static NEXT_ID_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 fn generate_id(prefix: &str) -> String {
     let ts = Utc::now().timestamp_nanos_opt().unwrap_or_default();
-    format!("{prefix}_{ts:x}")
+    let seq = NEXT_ID_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    format!("{prefix}_{ts:x}_{seq:x}")
 }
 
 /// Converts a local calendar date into `[start_utc, end_utc)` 19-char UTC ISO prefixes
@@ -313,6 +358,7 @@ pub fn init_schema(conn: &Connection) -> Result<(), String> {
     profiles::init_profiles_table(conn)?;
     documents::init_documents_tables(conn)?;
     dynamic::init_dynamic_tables(conn)?;
+    curriculum::init_curriculum_tables(conn)?;
     seed_starter_deck_if_empty(conn)?;
     let _ = conn.execute_batch("PRAGMA user_version = 1;");
     Ok(())
@@ -345,14 +391,27 @@ fn seed_starter_deck_if_empty(conn: &Connection) -> Result<(), String> {
 
     let now = Utc::now().to_rfc3339();
     let deck_id = "starter_deck";
+    let course_id = "course_starter_deck";
     conn.execute(
-        "INSERT INTO decks (id, name, description, exam_date, crunch_mode, created_at)
+        "INSERT OR IGNORE INTO courses (id, name, description, exam_date, crunch_mode, created_at)
          VALUES (?1, ?2, ?3, NULL, 0, ?4)",
+        params![
+            course_id,
+            "PlayScholar 体验卡组 / Starter Deck",
+            "内置双轨体验卡（含姊妹卡避让与 KaTeX 公式示例），免 API Key 即开即玩",
+            &now
+        ],
+    )
+    .map_err(|e| e.to_string())?;
+    conn.execute(
+        "INSERT INTO decks (id, name, description, exam_date, crunch_mode, created_at, course_id, deck_kind, learning_mode)
+         VALUES (?1, ?2, ?3, NULL, 0, ?4, ?5, 'review', 'review')",
         params![
             deck_id,
             "PlayScholar 体验卡组 / Starter Deck",
             "内置双轨体验卡（含姊妹卡避让与 KaTeX 公式示例），免 API Key 即开即玩",
-            &now
+            &now,
+            course_id
         ],
     )
     .map_err(|e| e.to_string())?;
@@ -479,7 +538,7 @@ fn seed_starter_deck_if_empty(conn: &Connection) -> Result<(), String> {
     Ok(())
 }
 
-fn row_to_card(row: &rusqlite::Row<'_>) -> rusqlite::Result<CardRecord> {
+pub(crate) fn row_to_card(row: &rusqlite::Row<'_>) -> rusqlite::Result<CardRecord> {
     let options_json: Option<String> = row.get(8)?;
     let options = options_json
         .as_deref()
@@ -514,50 +573,269 @@ fn row_to_card(row: &rusqlite::Row<'_>) -> rusqlite::Result<CardRecord> {
         document_id: row.get(26)?,
         importance: row.get::<_, Option<i64>>(27)?.unwrap_or(1),
         learning_steps: row.get::<_, Option<i64>>(28)?.unwrap_or(0),
+        lesson_id: row.get::<_, Option<String>>(29)?,
+        cognitive_tier: row
+            .get::<_, Option<String>>(30)?
+            .unwrap_or_else(|| "C3".to_string()),
+        curriculum_locked: row.get::<_, Option<i64>>(31)?.unwrap_or(0) != 0,
+        curriculum_retired: row.get::<_, Option<i64>>(32)?.unwrap_or(0) != 0,
+        step_order: row.get::<_, Option<i64>>(33)?.unwrap_or(0),
     })
 }
 
-const CARD_SELECT_COLS: &str = "
+pub(crate) const CARD_SELECT_COLS: &str = "
     id, knowledge_point_id, deck_id, card_type, page_number, source_title,
     question, cloze_answer, options_json, correct_option_index,
     explanation, speech_question, speech_answer,
     fsrs_state, due_at, stability, difficulty, elapsed_days, scheduled_days,
     reps, lapses, last_review, suspended, flagged_for_review, buried_until, created_at, document_id,
-    importance, learning_steps
+    importance, learning_steps, lesson_id, cognitive_tier, curriculum_locked, curriculum_retired, step_order
 ";
 
-#[tauri::command]
-pub fn list_decks(db: State<'_, DbState>) -> Result<Vec<DeckRecord>, String> {
-    let conn = db.0.lock().unwrap_or_else(|e| e.into_inner());
+const DECK_SELECT_EXPR: &str = "
+    SELECT
+        d.id, d.name, d.description, d.exam_date, d.crunch_mode, d.created_at,
+        (SELECT COUNT(*) FROM cards c WHERE c.deck_id = d.id AND c.suspended = 0) AS card_count,
+        (SELECT COUNT(*) FROM cards c WHERE c.deck_id = d.id AND c.suspended = 0
+            AND c.curriculum_locked = 0 AND c.curriculum_retired = 0
+            AND c.due_at <= ?1 AND (c.buried_until IS NULL OR c.buried_until <= ?1)) AS due_count,
+        (SELECT COUNT(*) FROM cards c WHERE c.deck_id = d.id AND c.suspended = 0
+            AND c.curriculum_locked = 0 AND c.curriculum_retired = 0
+            AND c.fsrs_state = 2 AND c.stability >= 7.0) AS mastered_count,
+        COALESCE(d.learning_mode, 'review') AS learning_mode,
+        COALESCE(d.curriculum_meta_json, '{}') AS curriculum_meta_json,
+        (SELECT COUNT(*) FROM cards c WHERE c.deck_id = d.id AND c.suspended = 0
+            AND c.curriculum_locked = 0 AND c.curriculum_retired = 0) AS unlocked_card_count,
+        (SELECT COUNT(*) FROM curriculum_lessons l WHERE l.deck_id = d.id) AS lesson_count,
+        (SELECT COUNT(*) FROM curriculum_lessons l WHERE l.deck_id = d.id AND l.status = 'completed') AS completed_lesson_count,
+        COALESCE(d.course_id, '') AS course_id,
+        COALESCE(d.deck_kind, 'review') AS deck_kind
+     FROM decks d
+";
+
+fn row_to_deck(row: &rusqlite::Row<'_>) -> rusqlite::Result<DeckRecord> {
+    Ok(DeckRecord {
+        id: row.get(0)?,
+        name: row.get(1)?,
+        description: row.get(2)?,
+        exam_date: row.get(3)?,
+        crunch_mode: row.get::<_, i64>(4)? != 0,
+        created_at: row.get(5)?,
+        card_count: row.get(6)?,
+        due_count: row.get(7)?,
+        mastered_count: row.get(8)?,
+        learning_mode: row.get(9)?,
+        curriculum_meta_json: row.get(10)?,
+        unlocked_card_count: row.get(11)?,
+        lesson_count: row.get(12)?,
+        completed_lesson_count: row.get(13)?,
+        course_id: row.get(14)?,
+        deck_kind: row.get(15)?,
+    })
+}
+
+fn load_deck_record(conn: &Connection, deck_id: &str) -> Result<DeckRecord, String> {
+    let now = Utc::now().to_rfc3339();
+    conn.query_row(
+        &format!("{DECK_SELECT_EXPR} WHERE d.id = ?2"),
+        params![&now, deck_id],
+        row_to_deck,
+    )
+    .map_err(|e| format!("Deck not found ({deck_id}): {e}"))
+}
+
+pub fn list_courses_inner(conn: &Connection) -> Result<Vec<CourseRecord>, String> {
     let now = Utc::now().to_rfc3339();
     let mut stmt = conn
         .prepare(
             "SELECT
-                d.id, d.name, d.description, d.exam_date, d.crunch_mode, d.created_at,
-                (SELECT COUNT(*) FROM cards c WHERE c.deck_id = d.id AND c.suspended = 0) AS card_count,
-                (SELECT COUNT(*) FROM cards c WHERE c.deck_id = d.id AND c.suspended = 0
-                    AND c.due_at <= ?1 AND (c.buried_until IS NULL OR c.buried_until <= ?1)) AS due_count,
-                (SELECT COUNT(*) FROM cards c WHERE c.deck_id = d.id AND c.suspended = 0
-                    AND c.fsrs_state = 2 AND c.stability >= 7.0) AS mastered_count
-             FROM decks d
-             ORDER BY d.created_at ASC",
+                c.id, c.name, c.description, c.exam_date, c.crunch_mode, c.created_at,
+                (SELECT d.id FROM decks d WHERE d.course_id = c.id AND COALESCE(d.deck_kind, 'review') = 'review' ORDER BY d.created_at ASC LIMIT 1) AS review_deck_id,
+                (SELECT d.id FROM decks d WHERE d.course_id = c.id AND d.deck_kind = 'learn' ORDER BY d.created_at ASC LIMIT 1) AS learn_deck_id,
+                (SELECT COUNT(*) FROM documents doc WHERE doc.course_id = c.id OR doc.deck_id IN (SELECT d.id FROM decks d WHERE d.course_id = c.id)) AS document_count,
+                (SELECT COUNT(*) FROM cards card JOIN decks d ON d.id = card.deck_id
+                 WHERE d.course_id = c.id AND COALESCE(d.deck_kind, 'review') = 'review' AND card.suspended = 0) AS review_card_count,
+                (SELECT COUNT(*) FROM cards card JOIN decks d ON d.id = card.deck_id
+                 WHERE d.course_id = c.id AND COALESCE(d.deck_kind, 'review') = 'review' AND card.suspended = 0
+                   AND card.curriculum_locked = 0 AND card.curriculum_retired = 0
+                   AND card.due_at <= ?1 AND (card.buried_until IS NULL OR card.buried_until <= ?1)) AS review_due_count,
+                (SELECT COUNT(*) FROM cards card JOIN decks d ON d.id = card.deck_id
+                 WHERE d.course_id = c.id AND COALESCE(d.deck_kind, 'review') = 'review' AND card.suspended = 0
+                   AND card.curriculum_locked = 0 AND card.curriculum_retired = 0
+                   AND card.fsrs_state = 2 AND card.stability >= 7.0) AS review_mastered_count,
+                (SELECT COUNT(*) FROM curriculum_lessons l JOIN decks d ON d.id = l.deck_id
+                 WHERE d.course_id = c.id AND d.deck_kind = 'learn') AS lesson_count,
+                (SELECT COUNT(*) FROM curriculum_lessons l JOIN decks d ON d.id = l.deck_id
+                 WHERE d.course_id = c.id AND d.deck_kind = 'learn' AND l.status = 'completed') AS completed_lesson_count
+             FROM courses c
+             ORDER BY c.created_at ASC",
         )
         .map_err(|e| e.to_string())?;
 
     let rows = stmt
         .query_map(params![&now], |row| {
-            Ok(DeckRecord {
+            Ok(CourseRecord {
                 id: row.get(0)?,
                 name: row.get(1)?,
                 description: row.get(2)?,
                 exam_date: row.get(3)?,
                 crunch_mode: row.get::<_, i64>(4)? != 0,
                 created_at: row.get(5)?,
-                card_count: row.get(6)?,
-                due_count: row.get(7)?,
-                mastered_count: row.get(8)?,
+                review_deck_id: row.get(6)?,
+                learn_deck_id: row.get(7)?,
+                document_count: row.get(8)?,
+                review_card_count: row.get(9)?,
+                review_due_count: row.get(10)?,
+                review_mastered_count: row.get(11)?,
+                lesson_count: row.get(12)?,
+                completed_lesson_count: row.get(13)?,
             })
         })
+        .map_err(|e| e.to_string())?;
+
+    let mut result = Vec::new();
+    for item in rows {
+        result.push(item.map_err(|e| e.to_string())?);
+    }
+    Ok(result)
+}
+
+#[tauri::command]
+pub fn list_courses(db: State<'_, DbState>) -> Result<Vec<CourseRecord>, String> {
+    let conn = db.0.lock().unwrap_or_else(|e| e.into_inner());
+    list_courses_inner(&conn)
+}
+
+#[tauri::command]
+pub fn create_course(
+    app: AppHandle,
+    db: State<'_, DbState>,
+    name: String,
+    description: Option<String>,
+    exam_date: Option<String>,
+    crunch_mode: Option<bool>,
+) -> Result<CourseRecord, String> {
+    let conn = db.0.lock().unwrap_or_else(|e| e.into_inner());
+    let course_id = generate_id("course");
+    let review_deck_id = generate_id("deck");
+    let now = Utc::now().to_rfc3339();
+    let desc = description.unwrap_or_default();
+    let crunch = crunch_mode.unwrap_or(false);
+    let crunch_int = if crunch { 1 } else { 0 };
+
+    conn.execute(
+        "INSERT INTO courses (id, name, description, exam_date, crunch_mode, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![&course_id, &name, &desc, &exam_date, crunch_int, &now],
+    )
+    .map_err(|e| e.to_string())?;
+
+    conn.execute(
+        "INSERT INTO decks (id, name, description, exam_date, crunch_mode, created_at, course_id, deck_kind, learning_mode)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'review', 'review')",
+        params![&review_deck_id, &name, &desc, &exam_date, crunch_int, &now, &course_id],
+    )
+    .map_err(|e| e.to_string())?;
+
+    emit_data_changed(&app);
+    Ok(CourseRecord {
+        id: course_id,
+        name,
+        description: desc,
+        exam_date,
+        crunch_mode: crunch,
+        created_at: now,
+        review_deck_id: Some(review_deck_id),
+        learn_deck_id: None,
+        document_count: 0,
+        review_card_count: 0,
+        review_due_count: 0,
+        review_mastered_count: 0,
+        lesson_count: 0,
+        completed_lesson_count: 0,
+    })
+}
+
+#[tauri::command]
+pub fn ensure_course_learn_deck(
+    app: AppHandle,
+    db: State<'_, DbState>,
+    course_or_deck_id: String,
+) -> Result<DeckRecord, String> {
+    let deck = {
+        let conn = db.0.lock().unwrap_or_else(|e| e.into_inner());
+        let learn_deck_id =
+            curriculum::ensure_course_learn_deck_inner(&conn, &course_or_deck_id)?;
+        load_deck_record(&conn, &learn_deck_id)?
+    };
+    emit_data_changed(&app);
+    Ok(deck)
+}
+
+pub fn delete_course_inner(conn: &mut Connection, course_id: &str) -> Result<Vec<String>, String> {
+    let mut doc_ids = Vec::new();
+    if let Ok(mut stmt) = conn.prepare(
+        "SELECT id FROM documents
+         WHERE course_id = ?1 OR deck_id IN (SELECT id FROM decks WHERE course_id = ?1)",
+    ) {
+        if let Ok(rows) = stmt.query_map(params![course_id], |r| r.get::<_, String>(0)) {
+            for id in rows.flatten() {
+                doc_ids.push(id);
+            }
+        }
+    }
+
+    let tx = conn
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(|e| e.to_string())?;
+    tx.execute(
+        "DELETE FROM documents
+         WHERE course_id = ?1 OR deck_id IN (SELECT id FROM decks WHERE course_id = ?1)",
+        params![course_id],
+    )
+    .map_err(|e| e.to_string())?;
+    tx.execute("DELETE FROM decks WHERE course_id = ?1", params![course_id])
+        .map_err(|e| e.to_string())?;
+    tx.execute("DELETE FROM courses WHERE id = ?1", params![course_id])
+        .map_err(|e| e.to_string())?;
+    tx.commit().map_err(|e| e.to_string())?;
+    Ok(doc_ids)
+}
+
+#[tauri::command]
+pub fn delete_course(
+    app: AppHandle,
+    db: State<'_, DbState>,
+    course_id: String,
+) -> Result<(), String> {
+    let doc_ids = {
+        let mut conn = db.0.lock().unwrap_or_else(|e| e.into_inner());
+        delete_course_inner(&mut conn, &course_id)?
+    };
+
+    if let Ok(app_dir) = app.path().app_data_dir() {
+        for doc_id in doc_ids {
+            let dir = app_dir.join("pages").join(&doc_id);
+            if dir.exists() {
+                let _ = fs::remove_dir_all(dir);
+            }
+        }
+    }
+
+    emit_data_changed(&app);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn list_decks(db: State<'_, DbState>) -> Result<Vec<DeckRecord>, String> {
+    let conn = db.0.lock().unwrap_or_else(|e| e.into_inner());
+    let now = Utc::now().to_rfc3339();
+    let mut stmt = conn
+        .prepare(&format!("{DECK_SELECT_EXPR} ORDER BY d.created_at ASC"))
+        .map_err(|e| e.to_string())?;
+
+    let rows = stmt
+        .query_map(params![&now], row_to_deck)
         .map_err(|e| e.to_string())?;
 
     let mut result = Vec::new();
@@ -578,20 +856,31 @@ pub fn create_deck(
 ) -> Result<DeckRecord, String> {
     let conn = db.0.lock().unwrap_or_else(|e| e.into_inner());
     let id = generate_id("deck");
+    let course_id = curriculum::unique_course_id(&conn, &id)?;
     let now = Utc::now().to_rfc3339();
     let desc = description.unwrap_or_default();
     let crunch = crunch_mode.unwrap_or(false);
+    let crunch_int = if crunch { 1 } else { 0 };
 
     conn.execute(
-        "INSERT INTO decks (id, name, description, exam_date, crunch_mode, created_at)
+        "INSERT INTO courses (id, name, description, exam_date, crunch_mode, created_at)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-        params![&id, &name, &desc, &exam_date, if crunch { 1 } else { 0 }, &now],
+        params![&course_id, &name, &desc, &exam_date, crunch_int, &now],
+    )
+    .map_err(|e| e.to_string())?;
+
+    conn.execute(
+        "INSERT INTO decks (id, name, description, exam_date, crunch_mode, created_at, course_id, deck_kind, learning_mode)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'review', 'review')",
+        params![&id, &name, &desc, &exam_date, crunch_int, &now, &course_id],
     )
     .map_err(|e| e.to_string())?;
 
     emit_data_changed(&app);
     Ok(DeckRecord {
         id,
+        course_id,
+        deck_kind: "review".to_string(),
         name,
         description: desc,
         exam_date,
@@ -600,6 +889,11 @@ pub fn create_deck(
         due_count: 0,
         mastered_count: 0,
         created_at: now,
+        learning_mode: "review".to_string(),
+        curriculum_meta_json: "{}".to_string(),
+        unlocked_card_count: 0,
+        lesson_count: 0,
+        completed_lesson_count: 0,
     })
 }
 
@@ -615,11 +909,33 @@ pub fn rename_deck(
         return Err("Deck name cannot be empty".to_string());
     }
     let conn = db.0.lock().unwrap_or_else(|e| e.into_inner());
-    conn.execute(
-        "UPDATE decks SET name = ?1 WHERE id = ?2",
-        params![trimmed, &deck_id],
-    )
-    .map_err(|e| e.to_string())?;
+    let course_id: String = conn
+        .query_row(
+            "SELECT COALESCE(course_id, '') FROM decks WHERE id = ?1",
+            params![&deck_id],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(|e| e.to_string())?
+        .unwrap_or_default();
+    if !course_id.is_empty() {
+        conn.execute(
+            "UPDATE courses SET name = ?1 WHERE id = ?2",
+            params![trimmed, &course_id],
+        )
+        .map_err(|e| e.to_string())?;
+        conn.execute(
+            "UPDATE decks SET name = ?1 WHERE course_id = ?2",
+            params![trimmed, &course_id],
+        )
+        .map_err(|e| e.to_string())?;
+    } else {
+        conn.execute(
+            "UPDATE decks SET name = ?1 WHERE id = ?2",
+            params![trimmed, &deck_id],
+        )
+        .map_err(|e| e.to_string())?;
+    }
     emit_data_changed(&app);
     Ok(())
 }
@@ -633,30 +949,147 @@ pub fn update_deck_exam(
     crunch_mode: bool,
 ) -> Result<(), String> {
     let conn = db.0.lock().unwrap_or_else(|e| e.into_inner());
-    conn.execute(
-        "UPDATE decks SET exam_date = ?1, crunch_mode = ?2 WHERE id = ?3",
-        params![&exam_date, if crunch_mode { 1 } else { 0 }, &deck_id],
-    )
-    .map_err(|e| e.to_string())?;
+    let crunch_int = if crunch_mode { 1 } else { 0 };
+    let course_id: String = conn
+        .query_row(
+            "SELECT COALESCE(course_id, '') FROM decks WHERE id = ?1",
+            params![&deck_id],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(|e| e.to_string())?
+        .unwrap_or_default();
+    if !course_id.is_empty() {
+        conn.execute(
+            "UPDATE courses SET exam_date = ?1, crunch_mode = ?2 WHERE id = ?3",
+            params![&exam_date, crunch_int, &course_id],
+        )
+        .map_err(|e| e.to_string())?;
+        conn.execute(
+            "UPDATE decks SET exam_date = ?1, crunch_mode = ?2 WHERE course_id = ?3",
+            params![&exam_date, crunch_int, &course_id],
+        )
+        .map_err(|e| e.to_string())?;
+    } else {
+        conn.execute(
+            "UPDATE decks SET exam_date = ?1, crunch_mode = ?2 WHERE id = ?3",
+            params![&exam_date, crunch_int, &deck_id],
+        )
+        .map_err(|e| e.to_string())?;
+    }
     emit_data_changed(&app);
     Ok(())
 }
 
-#[tauri::command]
-pub fn delete_deck(app: AppHandle, db: State<'_, DbState>, deck_id: String) -> Result<(), String> {
-    let doc_ids: Vec<String> = {
-        let conn = db.0.lock().unwrap_or_else(|e| e.into_inner());
-        let mut ids = Vec::new();
-        if let Ok(mut stmt) = conn.prepare("SELECT id FROM documents WHERE deck_id = ?1") {
-            if let Ok(rows) = stmt.query_map(params![&deck_id], |r| r.get::<_, String>(0)) {
-                for id in rows.flatten() {
-                    ids.push(id);
-                }
+pub fn delete_deck_inner(conn: &mut Connection, deck_id: &str) -> Result<Vec<String>, String> {
+    let info: Option<(String, String)> = conn
+        .query_row(
+            "SELECT COALESCE(deck_kind, 'review'), COALESCE(course_id, '') FROM decks WHERE id = ?1",
+            params![deck_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()
+        .map_err(|e| e.to_string())?;
+
+    let Some((deck_kind, course_id)) = info else {
+        return Ok(Vec::new());
+    };
+
+    let tx = conn
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(|e| e.to_string())?;
+
+    let mut doc_ids_to_cleanup = Vec::new();
+
+    if deck_kind == "learn" {
+        // Never delete documents when deleting a 'learn' deck: if any document/KP points to it, move to sibling 'review' deck.
+        if !course_id.is_empty() {
+            if let Some(sibling_review_id) = tx
+                .query_row(
+                    "SELECT id FROM decks WHERE course_id = ?1 AND COALESCE(deck_kind, 'review') = 'review' AND id != ?2 LIMIT 1",
+                    params![&course_id, deck_id],
+                    |r| r.get::<_, String>(0),
+                )
+                .optional()
+                .map_err(|e| e.to_string())?
+            {
+                tx.execute(
+                    "UPDATE documents SET deck_id = ?1 WHERE deck_id = ?2",
+                    params![&sibling_review_id, deck_id],
+                )
+                .map_err(|e| e.to_string())?;
+                tx.execute(
+                    "UPDATE knowledge_points SET deck_id = ?1 WHERE deck_id = ?2",
+                    params![&sibling_review_id, deck_id],
+                )
+                .map_err(|e| e.to_string())?;
             }
         }
-        conn.execute("DELETE FROM decks WHERE id = ?1", params![&deck_id])
+        tx.execute("DELETE FROM decks WHERE id = ?1", params![deck_id])
             .map_err(|e| e.to_string())?;
-        ids
+    } else {
+        let sibling_learn_id: Option<String> = if !course_id.is_empty() {
+            tx.query_row(
+                "SELECT id FROM decks WHERE course_id = ?1 AND deck_kind = 'learn' AND id != ?2 LIMIT 1",
+                params![&course_id, deck_id],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?
+        } else {
+            None
+        };
+
+        if let Some(learn_id) = sibling_learn_id {
+            tx.execute(
+                "UPDATE documents SET deck_id = ?1 WHERE deck_id = ?2",
+                params![&learn_id, deck_id],
+            )
+            .map_err(|e| e.to_string())?;
+            tx.execute(
+                "UPDATE knowledge_points SET deck_id = ?1 WHERE deck_id = ?2",
+                params![&learn_id, deck_id],
+            )
+            .map_err(|e| e.to_string())?;
+            tx.execute("DELETE FROM decks WHERE id = ?1", params![deck_id])
+                .map_err(|e| e.to_string())?;
+        } else {
+            if let Ok(mut stmt) = tx.prepare(
+                "SELECT id FROM documents WHERE deck_id = ?1 OR (?2 != '' AND course_id = ?2)",
+            ) {
+                if let Ok(rows) =
+                    stmt.query_map(params![deck_id, &course_id], |r| r.get::<_, String>(0))
+                {
+                    for id in rows.flatten() {
+                        doc_ids_to_cleanup.push(id);
+                    }
+                }
+            }
+            if !course_id.is_empty() {
+                tx.execute(
+                    "DELETE FROM documents WHERE course_id = ?1 OR deck_id = ?2",
+                    params![&course_id, deck_id],
+                )
+                .map_err(|e| e.to_string())?;
+            }
+            tx.execute("DELETE FROM decks WHERE id = ?1", params![deck_id])
+                .map_err(|e| e.to_string())?;
+            if !course_id.is_empty() {
+                tx.execute("DELETE FROM courses WHERE id = ?1", params![&course_id])
+                    .map_err(|e| e.to_string())?;
+            }
+        }
+    }
+
+    tx.commit().map_err(|e| e.to_string())?;
+    Ok(doc_ids_to_cleanup)
+}
+
+#[tauri::command]
+pub fn delete_deck(app: AppHandle, db: State<'_, DbState>, deck_id: String) -> Result<(), String> {
+    let doc_ids = {
+        let mut conn = db.0.lock().unwrap_or_else(|e| e.into_inner());
+        delete_deck_inner(&mut conn, &deck_id)?
     };
 
     if let Ok(app_dir) = app.path().app_data_dir() {
@@ -672,46 +1105,47 @@ pub fn delete_deck(app: AppHandle, db: State<'_, DbState>, deck_id: String) -> R
     Ok(())
 }
 
-#[tauri::command]
-pub fn list_cards(
-    db: State<'_, DbState>,
-    deck_id: Option<String>,
-    only_due: Option<bool>,
-    only_flagged: Option<bool>,
-    card_filter: Option<String>,
+pub fn list_cards_inner(
+    conn: &Connection,
+    deck_id: Option<&str>,
+    only_due: bool,
+    only_flagged: bool,
+    card_filter: Option<&str>,
 ) -> Result<Vec<CardRecord>, String> {
-    let conn = db.0.lock().unwrap_or_else(|e| e.into_inner());
     let now = Utc::now().to_rfc3339();
     let mut sql = format!("SELECT {CARD_SELECT_COLS} FROM cards WHERE 1=1");
     let mut bind_values: Vec<String> = Vec::new();
 
-    if let Some(d_id) = deck_id {
-        if !d_id.is_empty() && d_id != "all" {
-            bind_values.push(d_id);
-            sql.push_str(&format!(" AND deck_id = ?{}", bind_values.len()));
-        }
+    let scoped_deck = deck_id.map(str::trim).filter(|s| !s.is_empty() && *s != "all");
+    if let Some(d_id) = scoped_deck {
+        bind_values.push(d_id.to_string());
+        sql.push_str(&format!(" AND deck_id = ?{}", bind_values.len()));
+    } else {
+        sql.push_str(
+            " AND deck_id IN (SELECT id FROM decks WHERE COALESCE(deck_kind, 'review') = 'review')",
+        );
     }
 
-    if only_flagged.unwrap_or(false) {
+    if only_flagged {
         sql.push_str(" AND flagged_for_review = 1");
     }
 
-    if only_due.unwrap_or(false) {
+    if only_due {
         bind_values.push(now.clone());
         let p_now = bind_values.len();
         sql.push_str(&format!(
-            " AND suspended = 0 AND due_at <= ?{p_now} AND (buried_until IS NULL OR buried_until <= ?{p_now})"
+            " AND suspended = 0 AND curriculum_locked = 0 AND curriculum_retired = 0 AND due_at <= ?{p_now} AND (buried_until IS NULL OR buried_until <= ?{p_now})"
         ));
     }
 
     if let Some(filter) = card_filter {
         if filter == "mcq" || filter == "cloze" {
-            bind_values.push(filter);
+            bind_values.push(filter.to_string());
             sql.push_str(&format!(" AND card_type = ?{}", bind_values.len()));
         }
     }
 
-    if only_due.unwrap_or(false) {
+    if only_due {
         // Prioritize lapses & higher difficulty first, then earliest due
         sql.push_str(" ORDER BY lapses DESC, difficulty DESC, due_at ASC");
     } else {
@@ -730,6 +1164,24 @@ pub fn list_cards(
         cards.push(item.map_err(|e| e.to_string())?);
     }
     Ok(cards)
+}
+
+#[tauri::command]
+pub fn list_cards(
+    db: State<'_, DbState>,
+    deck_id: Option<String>,
+    only_due: Option<bool>,
+    only_flagged: Option<bool>,
+    card_filter: Option<String>,
+) -> Result<Vec<CardRecord>, String> {
+    let conn = db.0.lock().unwrap_or_else(|e| e.into_inner());
+    list_cards_inner(
+        &conn,
+        deck_id.as_deref(),
+        only_due.unwrap_or(false),
+        only_flagged.unwrap_or(false),
+        card_filter.as_deref(),
+    )
 }
 
 #[tauri::command]
@@ -888,6 +1340,13 @@ pub fn import_cards_batch(
         let page_num = item.page_number.unwrap_or(1);
         let source_title = item.source_title.unwrap_or_else(|| "Imported".to_string());
         let importance = item.importance.unwrap_or(1).clamp(1, 3);
+        let cognitive_tier = item
+            .cognitive_tier
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| "C3".to_string());
+        let curriculum_locked = if item.curriculum_locked.unwrap_or(false) { 1 } else { 0 };
+        let curriculum_retired = if item.curriculum_retired.unwrap_or(false) { 1 } else { 0 };
+        let step_order = item.step_order.unwrap_or(0);
 
         // AnkiForge-style FSRS-preserving upsert: if a card already exists for the same
         // (deck_id, knowledge_point_id, card_type), update its content while keeping FSRS history!
@@ -943,8 +1402,9 @@ pub fn import_cards_batch(
                     id, knowledge_point_id, deck_id, document_id, card_type, page_number, source_title,
                     question, cloze_answer, options_json, correct_option_index,
                     explanation, speech_question, speech_answer,
-                    fsrs_state, due_at, created_at, importance
-                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, 0, ?15, ?15, ?16)",
+                    fsrs_state, due_at, created_at, importance,
+                    lesson_id, cognitive_tier, curriculum_locked, curriculum_retired, step_order
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, 0, ?15, ?15, ?16, ?17, ?18, ?19, ?20, ?21)",
                 params![
                     &id,
                     &kp_id,
@@ -961,7 +1421,12 @@ pub fn import_cards_batch(
                     &speech_q,
                     &speech_a,
                     &now,
-                    importance
+                    importance,
+                    &item.lesson_id,
+                    &cognitive_tier,
+                    curriculum_locked,
+                    curriculum_retired,
+                    step_order
                 ],
             )
             .map_err(|e| e.to_string())?;
@@ -1115,8 +1580,12 @@ pub fn get_study_analytics(
              FROM review_logs r JOIN cards c ON c.id = r.card_id
              WHERE c.deck_id = ?1 GROUP BY d"
         } else {
-            "SELECT date(reviewed_at, 'localtime') AS d, COUNT(*)
-             FROM review_logs GROUP BY d"
+            "SELECT date(r.reviewed_at, 'localtime') AS d, COUNT(*)
+             FROM review_logs r
+             JOIN cards c ON c.id = r.card_id
+             JOIN decks d ON d.id = c.deck_id
+             WHERE COALESCE(d.deck_kind, 'review') = 'review'
+             GROUP BY d"
         };
         if let Ok(mut stmt) = conn.prepare(sql) {
             let mapper = |r: &rusqlite::Row<'_>| -> rusqlite::Result<(String, i64)> {
@@ -1152,10 +1621,13 @@ pub fn get_study_analytics(
     {
         let sql = if scoped.is_some() {
             "SELECT date(due_at, 'localtime') AS d, COUNT(*)
-             FROM cards WHERE suspended = 0 AND deck_id = ?1 GROUP BY d"
+             FROM cards WHERE suspended = 0 AND curriculum_locked = 0 AND curriculum_retired = 0 AND deck_id = ?1 GROUP BY d"
         } else {
             "SELECT date(due_at, 'localtime') AS d, COUNT(*)
-             FROM cards WHERE suspended = 0 GROUP BY d"
+             FROM cards
+             WHERE suspended = 0 AND curriculum_locked = 0 AND curriculum_retired = 0
+               AND deck_id IN (SELECT id FROM decks WHERE COALESCE(deck_kind, 'review') = 'review')
+             GROUP BY d"
         };
         if let Ok(mut stmt) = conn.prepare(sql) {
             let mapper = |r: &rusqlite::Row<'_>| -> rusqlite::Result<(String, i64)> {
@@ -1464,16 +1936,17 @@ pub fn undo_last_review(
     Ok(restored)
 }
 
-#[tauri::command]
-pub fn get_today_stats(db: State<'_, DbState>) -> Result<TodayStats, String> {
-    let conn = db.0.lock().unwrap_or_else(|e| e.into_inner());
+pub fn get_today_stats_inner(conn: &Connection) -> Result<TodayStats, String> {
     let now_iso = Utc::now().to_rfc3339();
     let today_local = Local::now().date_naive();
     let (today_start, _) = local_day_bounds_utc(today_local);
 
     let reviewed_today: i64 = conn
         .query_row(
-            "SELECT COUNT(*) FROM review_logs WHERE reviewed_at >= ?1",
+            "SELECT COUNT(*) FROM review_logs r
+             JOIN cards c ON c.id = r.card_id
+             JOIN decks d ON d.id = c.deck_id
+             WHERE COALESCE(d.deck_kind, 'review') = 'review' AND r.reviewed_at >= ?1",
             params![&today_start],
             |r| r.get(0),
         )
@@ -1482,7 +1955,9 @@ pub fn get_today_stats(db: State<'_, DbState>) -> Result<TodayStats, String> {
     let due_count: i64 = conn
         .query_row(
             "SELECT COUNT(*) FROM cards
-             WHERE suspended = 0 AND due_at <= ?1 AND (buried_until IS NULL OR buried_until <= ?1)",
+             WHERE suspended = 0 AND curriculum_locked = 0 AND curriculum_retired = 0
+               AND deck_id IN (SELECT id FROM decks WHERE COALESCE(deck_kind, 'review') = 'review')
+               AND due_at <= ?1 AND (buried_until IS NULL OR buried_until <= ?1)",
             params![&now_iso],
             |r| r.get(0),
         )
@@ -1490,19 +1965,29 @@ pub fn get_today_stats(db: State<'_, DbState>) -> Result<TodayStats, String> {
 
     let flagged_count: i64 = conn
         .query_row(
-            "SELECT COUNT(*) FROM cards WHERE flagged_for_review = 1",
+            "SELECT COUNT(*) FROM cards
+             WHERE flagged_for_review = 1
+               AND deck_id IN (SELECT id FROM decks WHERE COALESCE(deck_kind, 'review') = 'review')",
             [],
             |r| r.get(0),
         )
         .map_err(|e| e.to_string())?;
 
     let total_cards: i64 = conn
-        .query_row("SELECT COUNT(*) FROM cards WHERE suspended = 0", [], |r| r.get(0))
+        .query_row(
+            "SELECT COUNT(*) FROM cards
+             WHERE suspended = 0
+               AND deck_id IN (SELECT id FROM decks WHERE COALESCE(deck_kind, 'review') = 'review')",
+            [],
+            |r| r.get(0),
+        )
         .map_err(|e| e.to_string())?;
 
     let new_cards: i64 = conn
         .query_row(
-            "SELECT COUNT(*) FROM cards WHERE suspended = 0 AND fsrs_state = 0",
+            "SELECT COUNT(*) FROM cards
+             WHERE suspended = 0 AND curriculum_locked = 0 AND curriculum_retired = 0 AND fsrs_state = 0
+               AND deck_id IN (SELECT id FROM decks WHERE COALESCE(deck_kind, 'review') = 'review')",
             [],
             |r| r.get(0),
         )
@@ -1510,7 +1995,9 @@ pub fn get_today_stats(db: State<'_, DbState>) -> Result<TodayStats, String> {
 
     let mastered_cards: i64 = conn
         .query_row(
-            "SELECT COUNT(*) FROM cards WHERE suspended = 0 AND fsrs_state = 2 AND stability >= 7.0",
+            "SELECT COUNT(*) FROM cards
+             WHERE suspended = 0 AND curriculum_locked = 0 AND curriculum_retired = 0 AND fsrs_state = 2 AND stability >= 7.0
+               AND deck_id IN (SELECT id FROM decks WHERE COALESCE(deck_kind, 'review') = 'review')",
             [],
             |r| r.get(0),
         )
@@ -1530,17 +2017,20 @@ pub fn get_today_stats(db: State<'_, DbState>) -> Result<TodayStats, String> {
 }
 
 #[tauri::command]
-pub fn get_study_progress(
-    db: State<'_, DbState>,
-    deck_id: Option<String>,
-) -> Result<StudyProgressSummary, String> {
+pub fn get_today_stats(db: State<'_, DbState>) -> Result<TodayStats, String> {
     let conn = db.0.lock().unwrap_or_else(|e| e.into_inner());
+    get_today_stats_inner(&conn)
+}
+
+pub fn get_study_progress_inner(
+    conn: &Connection,
+    deck_id: Option<&str>,
+) -> Result<StudyProgressSummary, String> {
     let now_iso = Utc::now().to_rfc3339();
     let today_local = Local::now().date_naive();
     let (today_start, _) = local_day_bounds_utc(today_local);
 
     let scoped_deck = deck_id
-        .as_deref()
         .map(|s| s.trim())
         .filter(|s| !s.is_empty() && *s != "all");
 
@@ -1555,14 +2045,14 @@ pub fn get_study_progress(
                 .map_err(|e| e.to_string())?;
             let new_c: i64 = conn
                 .query_row(
-                    "SELECT COUNT(*) FROM cards WHERE suspended = 0 AND fsrs_state = 0 AND deck_id = ?1",
+                    "SELECT COUNT(*) FROM cards WHERE suspended = 0 AND curriculum_locked = 0 AND curriculum_retired = 0 AND fsrs_state = 0 AND deck_id = ?1",
                     params![d_id],
                     |r| r.get(0),
                 )
                 .map_err(|e| e.to_string())?;
             let mastered: i64 = conn
                 .query_row(
-                    "SELECT COUNT(*) FROM cards WHERE suspended = 0 AND fsrs_state = 2 AND stability >= 7.0 AND deck_id = ?1",
+                    "SELECT COUNT(*) FROM cards WHERE suspended = 0 AND curriculum_locked = 0 AND curriculum_retired = 0 AND fsrs_state = 2 AND stability >= 7.0 AND deck_id = ?1",
                     params![d_id],
                     |r| r.get(0),
                 )
@@ -1570,7 +2060,8 @@ pub fn get_study_progress(
             let due: i64 = conn
                 .query_row(
                     "SELECT COUNT(*) FROM cards
-                     WHERE suspended = 0 AND deck_id = ?1 AND due_at <= ?2
+                     WHERE suspended = 0 AND curriculum_locked = 0 AND curriculum_retired = 0
+                       AND deck_id = ?1 AND due_at <= ?2
                        AND (buried_until IS NULL OR buried_until <= ?2)",
                     params![d_id, &now_iso],
                     |r| r.get(0),
@@ -1586,18 +2077,28 @@ pub fn get_study_progress(
             (total, new_c, mastered, due, flagged)
         } else {
             let total: i64 = conn
-                .query_row("SELECT COUNT(*) FROM cards WHERE suspended = 0", [], |r| r.get(0))
+                .query_row(
+                    "SELECT COUNT(*) FROM cards
+                     WHERE suspended = 0
+                       AND deck_id IN (SELECT id FROM decks WHERE COALESCE(deck_kind, 'review') = 'review')",
+                    [],
+                    |r| r.get(0),
+                )
                 .map_err(|e| e.to_string())?;
             let new_c: i64 = conn
                 .query_row(
-                    "SELECT COUNT(*) FROM cards WHERE suspended = 0 AND fsrs_state = 0",
+                    "SELECT COUNT(*) FROM cards
+                     WHERE suspended = 0 AND curriculum_locked = 0 AND curriculum_retired = 0 AND fsrs_state = 0
+                       AND deck_id IN (SELECT id FROM decks WHERE COALESCE(deck_kind, 'review') = 'review')",
                     [],
                     |r| r.get(0),
                 )
                 .map_err(|e| e.to_string())?;
             let mastered: i64 = conn
                 .query_row(
-                    "SELECT COUNT(*) FROM cards WHERE suspended = 0 AND fsrs_state = 2 AND stability >= 7.0",
+                    "SELECT COUNT(*) FROM cards
+                     WHERE suspended = 0 AND curriculum_locked = 0 AND curriculum_retired = 0 AND fsrs_state = 2 AND stability >= 7.0
+                       AND deck_id IN (SELECT id FROM decks WHERE COALESCE(deck_kind, 'review') = 'review')",
                     [],
                     |r| r.get(0),
                 )
@@ -1605,7 +2106,9 @@ pub fn get_study_progress(
             let due: i64 = conn
                 .query_row(
                     "SELECT COUNT(*) FROM cards
-                     WHERE suspended = 0 AND due_at <= ?1
+                     WHERE suspended = 0 AND curriculum_locked = 0 AND curriculum_retired = 0
+                       AND deck_id IN (SELECT id FROM decks WHERE COALESCE(deck_kind, 'review') = 'review')
+                       AND due_at <= ?1
                        AND (buried_until IS NULL OR buried_until <= ?1)",
                     params![&now_iso],
                     |r| r.get(0),
@@ -1613,7 +2116,9 @@ pub fn get_study_progress(
                 .map_err(|e| e.to_string())?;
             let flagged: i64 = conn
                 .query_row(
-                    "SELECT COUNT(*) FROM cards WHERE flagged_for_review = 1",
+                    "SELECT COUNT(*) FROM cards
+                     WHERE flagged_for_review = 1
+                       AND deck_id IN (SELECT id FROM decks WHERE COALESCE(deck_kind, 'review') = 'review')",
                     [],
                     |r| r.get(0),
                 )
@@ -1656,17 +2161,30 @@ pub fn get_study_progress(
         } else {
             let today: i64 = conn
                 .query_row(
-                    "SELECT COUNT(*) FROM review_logs WHERE reviewed_at >= ?1",
+                    "SELECT COUNT(*) FROM review_logs r
+                     JOIN cards c ON c.id = r.card_id
+                     JOIN decks d ON d.id = c.deck_id
+                     WHERE COALESCE(d.deck_kind, 'review') = 'review' AND r.reviewed_at >= ?1",
                     params![&today_start],
                     |r| r.get(0),
                 )
                 .unwrap_or(0);
             let total_r: i64 = conn
-                .query_row("SELECT COUNT(*) FROM review_logs", [], |r| r.get(0))
+                .query_row(
+                    "SELECT COUNT(*) FROM review_logs r
+                     JOIN cards c ON c.id = r.card_id
+                     JOIN decks d ON d.id = c.deck_id
+                     WHERE COALESCE(d.deck_kind, 'review') = 'review'",
+                    [],
+                    |r| r.get(0),
+                )
                 .unwrap_or(0);
             let passed: i64 = conn
                 .query_row(
-                    "SELECT COUNT(*) FROM review_logs WHERE rating >= 3",
+                    "SELECT COUNT(*) FROM review_logs r
+                     JOIN cards c ON c.id = r.card_id
+                     JOIN decks d ON d.id = c.deck_id
+                     WHERE COALESCE(d.deck_kind, 'review') = 'review' AND r.rating >= 3",
                     [],
                     |r| r.get(0),
                 )
@@ -1715,8 +2233,11 @@ pub fn get_study_progress(
             );
         } else {
             collect_rows(
-                "SELECT date(reviewed_at, 'localtime') AS d, COUNT(*)
-                 FROM review_logs
+                "SELECT date(r.reviewed_at, 'localtime') AS d, COUNT(*)
+                 FROM review_logs r
+                 JOIN cards c ON c.id = r.card_id
+                 JOIN decks d ON d.id = c.deck_id
+                 WHERE COALESCE(d.deck_kind, 'review') = 'review'
                  GROUP BY d",
                 None,
             );
@@ -1735,10 +2256,10 @@ pub fn get_study_progress(
 
     // Compute streak and reconcile automatic streak freezes (global only; deck-scoped is read-only)
     let (streak_days, streak_freezes) = if scoped_deck.is_some() {
-        let (freezes, _, _, frozen_days) = load_streak_state(&conn)?;
+        let (freezes, _, _, frozen_days) = load_streak_state(conn)?;
         (compute_streak_days(&counts_by_day, &frozen_days, today_local), freezes)
     } else {
-        reconcile_streak_and_freezes(&conn, &counts_by_day, today_local)?
+        reconcile_streak_and_freezes(conn, &counts_by_day, today_local)?
     };
 
     Ok(StudyProgressSummary {
@@ -1755,6 +2276,15 @@ pub fn get_study_progress(
         streak_freezes,
         daily_history,
     })
+}
+
+#[tauri::command]
+pub fn get_study_progress(
+    db: State<'_, DbState>,
+    deck_id: Option<String>,
+) -> Result<StudyProgressSummary, String> {
+    let conn = db.0.lock().unwrap_or_else(|e| e.into_inner());
+    get_study_progress_inner(&conn, deck_id.as_deref())
 }
 
 const MAX_STREAK_FREEZES: i64 = 2;
@@ -1918,6 +2448,67 @@ pub fn reconcile_streak_and_freezes(
     Ok((streak_days, freezes))
 }
 
+pub fn reset_deck_curriculum_state(
+    conn: &Connection,
+    scoped_deck: Option<&str>,
+) -> Result<(), String> {
+    if let Some(d_id) = scoped_deck {
+        let is_curr: String = conn
+            .query_row(
+                "SELECT COALESCE(learning_mode, 'review') FROM decks WHERE id = ?1",
+                params![d_id],
+                |r| r.get(0),
+            )
+            .unwrap_or_else(|_| "review".to_string());
+        if is_curr == "curriculum" {
+            conn.execute(
+                "UPDATE curriculum_steps SET completed = 0, completed_at = NULL WHERE deck_id = ?1",
+                params![d_id],
+            )
+            .map_err(|e| e.to_string())?;
+            conn.execute(
+                "UPDATE curriculum_lessons
+                 SET status = CASE WHEN prerequisite_lesson_id IS NULL THEN 'available' ELSE 'locked' END,
+                     completed_at = NULL
+                 WHERE deck_id = ?1",
+                params![d_id],
+            )
+            .map_err(|e| e.to_string())?;
+            conn.execute(
+                "UPDATE cards
+                 SET curriculum_locked = 1, curriculum_retired = 0
+                 WHERE deck_id = ?1 AND lesson_id IS NOT NULL",
+                params![d_id],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+    } else {
+        conn.execute(
+            "UPDATE curriculum_steps SET completed = 0, completed_at = NULL
+             WHERE deck_id IN (SELECT id FROM decks WHERE learning_mode = 'curriculum')",
+            [],
+        )
+        .map_err(|e| e.to_string())?;
+        conn.execute(
+            "UPDATE curriculum_lessons
+             SET status = CASE WHEN prerequisite_lesson_id IS NULL THEN 'available' ELSE 'locked' END,
+                 completed_at = NULL
+             WHERE deck_id IN (SELECT id FROM decks WHERE learning_mode = 'curriculum')",
+            [],
+        )
+        .map_err(|e| e.to_string())?;
+        conn.execute(
+            "UPDATE cards
+             SET curriculum_locked = 1, curriculum_retired = 0
+             WHERE lesson_id IS NOT NULL
+               AND deck_id IN (SELECT id FROM decks WHERE learning_mode = 'curriculum')",
+            [],
+        )
+        .map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
 /// Resets FSRS learning progress (and clears review_logs) for a specific deck or all decks.
 #[tauri::command]
 pub fn reset_study_progress(
@@ -1966,6 +2557,8 @@ pub fn reset_study_progress(
         .map_err(|e| e.to_string())?
     };
 
+    reset_deck_curriculum_state(&tx, scoped_deck)?;
+
     tx.commit().map_err(|e| e.to_string())?;
     emit_data_changed(&app);
     Ok(affected)
@@ -1986,7 +2579,7 @@ pub fn list_review_logs_for_optimizer_inner(
                 "SELECT rl.card_id, rl.rating, rl.reviewed_at
                  FROM review_logs rl
                  INNER JOIN cards c ON c.id = rl.card_id
-                 WHERE c.deck_id = ?1
+                 WHERE c.deck_id = ?1 AND c.curriculum_retired = 0
                  ORDER BY rl.card_id ASC, rl.reviewed_at ASC",
             )
             .map_err(|e| e.to_string())?;
@@ -2005,9 +2598,12 @@ pub fn list_review_logs_for_optimizer_inner(
     } else {
         let mut stmt = conn
             .prepare(
-                "SELECT card_id, rating, reviewed_at
-                 FROM review_logs
-                 ORDER BY card_id ASC, reviewed_at ASC",
+                "SELECT rl.card_id, rl.rating, rl.reviewed_at
+                 FROM review_logs rl
+                 INNER JOIN cards c ON c.id = rl.card_id
+                 INNER JOIN decks d ON d.id = c.deck_id
+                 WHERE c.curriculum_retired = 0 AND COALESCE(d.deck_kind, 'review') = 'review'
+                 ORDER BY rl.card_id ASC, rl.reviewed_at ASC",
             )
             .map_err(|e| e.to_string())?;
         let rows = stmt

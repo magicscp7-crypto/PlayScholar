@@ -36,6 +36,7 @@ export interface AiSettings {
 export interface DocumentRecord {
   id: string;
   deckId: string;
+  courseId: string;
   filename: string;
   fileType: string;
   totalPages: number;
@@ -149,9 +150,15 @@ export async function createDocumentWithPages(params: {
   return invoke<DocumentRecord>("create_document_with_pages", params);
 }
 
-export async function listDocuments(): Promise<DocumentRecord[]> {
+export async function listDocuments(
+  deckId?: string,
+  courseId?: string,
+): Promise<DocumentRecord[]> {
   if (!isTauriRuntime()) return [];
-  return invoke<DocumentRecord[]>("list_documents");
+  return invoke<DocumentRecord[]>("list_documents", {
+    courseId: courseId ?? null,
+    deckId: deckId ?? null,
+  });
 }
 
 export async function deleteDocument(

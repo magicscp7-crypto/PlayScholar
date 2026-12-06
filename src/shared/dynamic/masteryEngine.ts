@@ -515,31 +515,31 @@ export function getMasteryLevelMeta(
   switch (level) {
     case "mastered":
       return {
-        label: i18n.t("dynamicQuizPage.mastery.mastered", lngOpt),
+        label: i18n.t("dynamicQuizPage.masteryLevels.mastered", lngOpt),
         colorClass: "text-[var(--ps-positive)]",
         badgeStyle: "border-[var(--ps-positive)]/35 bg-[var(--ps-positive-soft)] text-[var(--ps-positive)]",
       };
     case "verified":
       return {
-        label: i18n.t("dynamicQuizPage.mastery.verified", lngOpt),
+        label: i18n.t("dynamicQuizPage.masteryLevels.verified", lngOpt),
         colorClass: "text-[var(--ps-info)]",
         badgeStyle: "border-[var(--ps-info)]/35 bg-[var(--ps-info-soft)] text-[var(--ps-info)]",
       };
     case "developing":
       return {
-        label: i18n.t("dynamicQuizPage.mastery.developing", lngOpt),
+        label: i18n.t("dynamicQuizPage.masteryLevels.developing", lngOpt),
         colorClass: "text-[var(--ps-accent)]",
         badgeStyle: "border-[var(--ps-accent)]/35 bg-[var(--ps-accent-soft)] text-[var(--ps-accent)]",
       };
     case "fragile":
       return {
-        label: i18n.t("dynamicQuizPage.mastery.fragile", lngOpt),
+        label: i18n.t("dynamicQuizPage.masteryLevels.fragile", lngOpt),
         colorClass: "text-[var(--ps-warning)]",
         badgeStyle: "border-[var(--ps-warning)]/35 bg-[var(--ps-warning-soft)] text-[var(--ps-warning)]",
       };
     default:
       return {
-        label: i18n.t("dynamicQuizPage.mastery.unseen", lngOpt),
+        label: i18n.t("dynamicQuizPage.masteryLevels.unseen", lngOpt),
         colorClass: "text-[var(--ps-text-muted)]",
         badgeStyle: "border-[var(--ps-hairline)] bg-[var(--ps-raised)] text-[var(--ps-text-muted)]",
       };

@@ -1,4 +1,12 @@
-import type { UpsertCardInput } from "../types";
+import type {
+  CognitiveTier,
+  CurriculumLessonKind,
+  ImportCurriculumLessonInput,
+  ImportCurriculumModuleInput,
+  ImportCurriculumTreeInput,
+  SaveStepInput,
+  UpsertCardInput,
+} from "../types";
 
 export type ImportFormat = "auto" | "csv_tsv" | "markdown";
 
@@ -185,18 +193,20 @@ function parseCsvOrTsv(raw: string, deckId: string, sourceTitle: string): Upsert
 function extractProvenanceTag(
   text: string,
   fallbackPage: number,
-): { text: string; pageNumber: number; docHint: string | null } {
+  allowEmptyClean = false,
+): { text: string; pageNumber: number; docHint: string | null; matched: boolean } {
   const m = text.match(
     /(?:\[|（|\()\s*(?:(?!P\.?\s*\d|Slide\s*\d|第\s*\d)([^[\]（）()]{1,60}?)\s*(?:[|｜:/·-]|\s+)\s*)?(?:P\.?|Slide|第)\s*(\d+)(?:\s*[-–—~]\s*(?:P\.?|Slide|第)?\s*\d+)?(?:\s*\/\s*(?:P\.?|Slide|第)\s*\d+(?:\s*[-–—~]\s*\d+)?)?\s*页?\s*(?:\]|）|\))/i,
   );
-  if (!m) return { text, pageNumber: fallbackPage, docHint: null };
+  if (!m) return { text, pageNumber: fallbackPage, docHint: null, matched: false };
   const rawHint = (m[1] ?? "").trim();
   const parsed = Number.parseInt(m[2], 10);
   const cleaned = text.replace(m[0], "").replace(/\s+/g, " ").trim();
   return {
-    text: cleaned || text,
+    text: allowEmptyClean ? cleaned : (cleaned || text),
     pageNumber: Number.isNaN(parsed) || parsed <= 0 ? fallbackPage : parsed,
     docHint: rawHint.length > 0 ? rawHint : null,
+    matched: true,
   };
 }
 
@@ -439,4 +449,876 @@ export function parseImportedDeck(
           sourceTitle: resolved.sourceTitle,
         };
       });
+}
+
+const CURRICULUM_TAG_RE = /\[(?:Teach|Check|Boss)\]|【微课】/i;
+const TEACH_START_RE = /^(?:#{1,6}\s+|[-*]\s+)?(?:\[Teach\]|【微课】)(?:\s|$|:|：)/i;
+const CHECK_OR_BOSS_START_RE = /^(?:#{1,6}\s+|[-*]\s+)?\[(?:Check|Boss)\](?:\s|$)/i;
+const TIER_TAG_RE = /\[(C[1-5])\]/i;
+const SYNTHESIS_PREFIX_RE = /^(?:\[串联\]|\[Synthesis\]|Module Synthesis)\s*[:：\-—]?\s*/i;
+
+/**
+ * Returns true if the raw text contains explicit curriculum markup (`[Teach]`, `【微课】`,
+ * `[Check]`, `[Boss]`) or both `# ` module and `## ` lesson headings alongside cards.
+ */
+export function hasCurriculumMarkup(raw: string): boolean {
+  const normalized = normalizeExportedMarkdown(raw);
+  if (CURRICULUM_TAG_RE.test(normalized)) {
+    return true;
+  }
+  const hasModuleHeading = /^#\s+\S/m.test(normalized);
+  const hasLessonHeading = /^##\s+\S/m.test(normalized);
+  if (hasModuleHeading && hasLessonHeading) {
+    const hasCards =
+      /^[-*]\s+\[[ xX]\]\s+/m.test(normalized) ||
+      /\{\{c\d+::/.test(normalized) ||
+      /^(?:Q|问)[:：]/m.test(normalized) ||
+      (/^[A-D][.、)]\s+/m.test(normalized) && /^(?:Answer|答案)[:：]/im.test(normalized));
+    if (hasCards) return true;
+  }
+  return false;
+}
+
+function extractCognitiveTier(text: string): { text: string; tier: CognitiveTier | null } {
+  const match = text.match(TIER_TAG_RE);
+  if (!match) return { text, tier: null };
+  const tier = match[1].toUpperCase() as CognitiveTier;
+  const cleaned = text.replace(match[0], "").replace(/\s{2,}/g, " ").trim();
+  return { text: cleaned, tier };
+}
+
+function parseLessonHeading(rawHeading: string): {
+  title: string;
+  lessonKind: CurriculumLessonKind;
+} {
+  const trimmed = rawHeading.trim();
+  if (SYNTHESIS_PREFIX_RE.test(trimmed)) {
+    const stripped = trimmed.replace(SYNTHESIS_PREFIX_RE, "").trim();
+    return {
+      title: stripped || trimmed,
+      lessonKind: "module_synthesis",
+    };
+  }
+  return {
+    title: trimmed,
+    lessonKind: "standard",
+  };
+}
+
+function synthesizeTeachSpeech(parts: {
+  hook: string;
+  analogy: string;
+  bodyMarkdown: string;
+  keyTakeaway: string;
+}): string {
+  const clean = (s: string) =>
+    s
+      .replace(/```[\s\S]*?```/g, " ")
+      .replace(/`([^`]+)`/g, "$1")
+      .replace(/\*\*([^*]+)\*\*/g, "$1")
+      .replace(/\*([^*]+)\*/g, "$1")
+      .replace(/^#{1,6}\s+/gm, "")
+      .replace(/\s+/g, " ")
+      .trim();
+
+  const segments = [parts.hook, parts.analogy, parts.bodyMarkdown, parts.keyTakeaway]
+    .map(clean)
+    .filter(Boolean);
+
+  const joined = segments.join(" ");
+  if (joined.length <= 420) return joined;
+  return `${joined.slice(0, 417).trimEnd()}...`;
+}
+
+function parsePipeMicroOptions(inlineValue: string): {
+  options: string[];
+  answerIdx: number | null;
+} {
+  const rawParts = inlineValue
+    .split("|")
+    .map((p) => p.trim())
+    .filter(Boolean);
+  const options: string[] = [];
+  let answerIdx: number | null = null;
+
+  rawParts.forEach((part, idx) => {
+    let text = part;
+    let isCorrect = false;
+
+    if (/^(?:[-*]\s*)?\[[xX]\]\s*/.test(text)) {
+      isCorrect = true;
+      text = text.replace(/^(?:[-*]\s*)?\[[xX]\]\s*/, "");
+    } else if (/^(?:[-*]\s*)?\[\s\]\s*/.test(text)) {
+      text = text.replace(/^(?:[-*]\s*)?\[\s\]\s*/, "");
+    } else if (/^\*\s*\S/.test(text)) {
+      isCorrect = true;
+      text = text.replace(/^\*\s*/, "");
+    }
+
+    if (/(?:\(correct\)|\[✓\]|[✓✔])\s*$/i.test(text)) {
+      isCorrect = true;
+      text = text.replace(/(?:\(correct\)|\[✓\]|[✓✔])\s*$/i, "").trim();
+    }
+
+    if (isCorrect && answerIdx === null) {
+      answerIdx = idx;
+    }
+    options.push(text.trim());
+  });
+
+  return { options, answerIdx };
+}
+
+type TeachFieldKey =
+  | "title"
+  | "hook"
+  | "analogy"
+  | "microPrompt"
+  | "options"
+  | "microBridge"
+  | "bodyMarkdown"
+  | "workedExample"
+  | "keyTakeaway"
+  | "speechScript";
+
+const TEACH_FIELD_PATTERNS: Array<{ key: TeachFieldKey; regex: RegExp }> = [
+  { key: "title", regex: /^(?:标题|Title)\s*[:：]\s*(.*)$/i },
+  { key: "hook", regex: /^(?:痛点|Hook)\s*[:：]\s*(.*)$/i },
+  { key: "analogy", regex: /^(?:类比|Analogy)\s*[:：]\s*(.*)$/i },
+  { key: "microPrompt", regex: /^(?:微猜想|Prompt)\s*[:：]\s*(.*)$/i },
+  { key: "options", regex: /^(?:选项|Options)\s*[:：]\s*(.*)$/i },
+  { key: "microBridge", regex: /^(?:过渡|Bridge)\s*[:：]\s*(.*)$/i },
+  { key: "bodyMarkdown", regex: /^(?:正文|Body)\s*[:：]\s*(.*)$/i },
+  { key: "workedExample", regex: /^(?:例题|Example)\s*[:：]\s*(.*)$/i },
+  { key: "keyTakeaway", regex: /^(?:要点|Takeaway)\s*[:：]\s*(.*)$/i },
+  { key: "speechScript", regex: /^(?:口播|Speech)\s*[:：]\s*(.*)$/i },
+];
+
+function matchTeachField(line: string): { key: TeachFieldKey; value: string } | null {
+  const normalizedLine = line.replace(/^\s*(?:[-*]\s+)?\*\*([^*\n:：]+[:：])\*\*\s*/, "$1 ");
+  for (const { key, regex } of TEACH_FIELD_PATTERNS) {
+    const m = normalizedLine.trim().match(regex);
+    if (m) {
+      return { key, value: (m[1] ?? "").trim() };
+    }
+  }
+  return null;
+}
+
+function parseTeachBlock(
+  rawLines: string[],
+  sectionDoc: LinkedDocumentRef | null,
+  linkedDocs: LinkedDocumentRef[],
+  fallbackSourceTitle: string,
+): SaveStepInput {
+  const firstLine = rawLines[0] ?? "";
+  let headerRest = firstLine
+    .replace(/^(?:#{1,6}\s+|[-*]\s+)?(?:\[Teach\]|【微课】)\s*[:：]?\s*/i, "")
+    .trim();
+
+  const tierRes = extractCognitiveTier(headerRest);
+  const cognitiveTier: CognitiveTier = tierRes.tier ?? "C1";
+  headerRest = tierRes.text;
+
+  const provRes = extractProvenanceTag(headerRest, 0, true);
+  const pageNumber = provRes.pageNumber > 0 ? provRes.pageNumber : null;
+  const headerClean = provRes.text;
+
+  const resolved = resolveCardDocument(
+    provRes.docHint,
+    sectionDoc,
+    linkedDocs,
+    fallbackSourceTitle,
+  );
+
+  const fields: Record<Exclude<TeachFieldKey, "options">, string[]> = {
+    title: [],
+    hook: [],
+    analogy: [],
+    microPrompt: [],
+    microBridge: [],
+    bodyMarkdown: [],
+    workedExample: [],
+    keyTakeaway: [],
+    speechScript: [],
+  };
+  const microOptions: string[] = [];
+  let microAnswerIdx: number | null = null;
+  const unlabeledLines: string[] = [];
+
+  if (headerClean) {
+    const headerField = matchTeachField(headerClean);
+    if (headerField) {
+      if (headerField.key === "options") {
+        if (headerField.value.includes("|")) {
+          const parsed = parsePipeMicroOptions(headerField.value);
+          microOptions.push(...parsed.options);
+          microAnswerIdx = parsed.answerIdx;
+        }
+      } else if (headerField.value) {
+        fields[headerField.key].push(headerField.value);
+      }
+    } else {
+      fields.title.push(headerClean);
+    }
+  }
+
+  let activeField: TeachFieldKey | null = null;
+  let sawBlankSinceField = false;
+
+  for (let i = 1; i < rawLines.length; i++) {
+    const rawLine = rawLines[i];
+    const trimmed = rawLine.trim();
+
+    if (!trimmed) {
+      sawBlankSinceField = true;
+      if (activeField === "bodyMarkdown" || activeField === "workedExample") {
+        fields[activeField].push("");
+      } else if (activeField === null && unlabeledLines.length > 0) {
+        unlabeledLines.push("");
+      }
+      continue;
+    }
+
+    const fieldMatch = matchTeachField(trimmed);
+    if (fieldMatch) {
+      activeField = fieldMatch.key;
+      sawBlankSinceField = false;
+      if (fieldMatch.key === "options") {
+        if (fieldMatch.value) {
+          if (fieldMatch.value.includes("|")) {
+            const parsed = parsePipeMicroOptions(fieldMatch.value);
+            microOptions.push(...parsed.options);
+            if (parsed.answerIdx !== null) microAnswerIdx = parsed.answerIdx;
+          } else {
+            microOptions.push(fieldMatch.value);
+          }
+        }
+      } else if (fieldMatch.value) {
+        fields[fieldMatch.key].push(fieldMatch.value);
+      }
+      continue;
+    }
+
+    if (activeField === "options") {
+      const cbMatch = trimmed.match(/^(?:[-*]\s+)?\[([ xX])\]\s+(.+)$/);
+      if (cbMatch) {
+        if (cbMatch[1].toLowerCase() === "x" && microAnswerIdx === null) {
+          microAnswerIdx = microOptions.length;
+        }
+        microOptions.push(cbMatch[2].trim());
+        continue;
+      }
+      const letterMatch = trimmed.match(/^[A-D][.、)]\s+(.+)$/);
+      if (letterMatch) {
+        microOptions.push(letterMatch[1].trim());
+        continue;
+      }
+      const ansMatch = trimmed.match(/^(?:Answer|答案)\s*[:：]\s*([A-D])/i);
+      if (ansMatch) {
+        microAnswerIdx = ansMatch[1].toUpperCase().charCodeAt(0) - 65;
+        continue;
+      }
+      if (trimmed.includes("|") && !sawBlankSinceField) {
+        const parsed = parsePipeMicroOptions(trimmed);
+        microOptions.push(...parsed.options);
+        if (parsed.answerIdx !== null) microAnswerIdx = parsed.answerIdx;
+        continue;
+      }
+      // Line does not look like an option -> fall through as unlabeled paragraph
+      activeField = null;
+    }
+
+    if (activeField === "bodyMarkdown" || activeField === "workedExample") {
+      fields[activeField].push(rawLine.trimEnd());
+    } else if (activeField && !sawBlankSinceField) {
+      fields[activeField].push(trimmed);
+    } else {
+      activeField = null;
+      unlabeledLines.push(rawLine.trimEnd());
+    }
+  }
+
+  const joinClean = (arr: string[]) => arr.join("\n").trim();
+  const title = joinClean(fields.title);
+  const hook = joinClean(fields.hook);
+  const analogy = joinClean(fields.analogy);
+  const microPrompt = joinClean(fields.microPrompt);
+  const microBridge = joinClean(fields.microBridge);
+  const explicitBody = joinClean(fields.bodyMarkdown);
+  const unlabeledBody = joinClean(unlabeledLines);
+  const bodyMarkdown = [explicitBody, unlabeledBody].filter(Boolean).join("\n\n");
+  const workedExample = joinClean(fields.workedExample);
+  const keyTakeaway = joinClean(fields.keyTakeaway);
+  const explicitSpeech = joinClean(fields.speechScript);
+  const speechScript =
+    explicitSpeech ||
+    synthesizeTeachSpeech({ hook, analogy, bodyMarkdown, keyTakeaway });
+
+  return {
+    stepType: "teach",
+    cognitiveTier,
+    groundingMode: resolved.documentId || pageNumber ? "courseware_grounded" : "topic",
+    title,
+    hook,
+    analogy,
+    microPrompt,
+    microOptions: microOptions.length > 0 ? microOptions : null,
+    microAnswerIdx: microOptions.length > 0 ? microAnswerIdx : null,
+    microBridge,
+    bodyMarkdown,
+    workedExample,
+    keyTakeaway,
+    speechScript,
+    documentId: resolved.documentId,
+    pageNumber,
+  };
+}
+
+function stripQuestionTags(rawLines: string[]): {
+  lines: string[];
+  stepType: "check_card" | "boss_card";
+  cognitiveTier: CognitiveTier;
+  importance: number | undefined;
+} {
+  let stepType: "check_card" | "boss_card" = "check_card";
+  let explicitTier: CognitiveTier | null = null;
+  let importance: number | undefined;
+  const cleanedLines: string[] = [];
+
+  for (const line of rawLines) {
+    let current = line.trim();
+    if (/\[Boss\]/i.test(current)) {
+      stepType = "boss_card";
+      current = current.replace(/\[Boss\]/gi, "");
+    }
+    if (/\[Check\]/i.test(current)) {
+      current = current.replace(/\[Check\]/gi, "");
+    }
+    const tierRes = extractCognitiveTier(current);
+    if (tierRes.tier && !explicitTier) {
+      explicitTier = tierRes.tier;
+    }
+    current = tierRes.text;
+
+    if (/\[★★★\]/.test(current)) {
+      importance = 3;
+      current = current.replace(/\[★★★\]/g, "");
+    } else if (/\[★★\]/.test(current)) {
+      importance = 2;
+      current = current.replace(/\[★★\]/g, "");
+    }
+    const normalized = current.replace(/\s{2,}/g, " ").trim();
+    if (normalized) cleanedLines.push(normalized);
+  }
+
+  const cognitiveTier: CognitiveTier =
+    explicitTier ?? (stepType === "boss_card" ? "C4" : "C2");
+
+  return { lines: cleanedLines, stepType, cognitiveTier, importance };
+}
+
+function parseCurriculumQuestionBlock(
+  rawLines: string[],
+  deckId: string,
+  blockIdx: number,
+  sectionDoc: LinkedDocumentRef | null,
+  linkedDocs: LinkedDocumentRef[],
+  fallbackSourceTitle: string,
+): SaveStepInput | null {
+  const { lines, stepType, cognitiveTier, importance } = stripQuestionTags(rawLines);
+  if (lines.length === 0) return null;
+
+  const buildStep = (card: UpsertCardInput, hasExplicitPage: boolean): SaveStepInput => ({
+    stepType,
+    cognitiveTier,
+    groundingMode: card.documentId || hasExplicitPage ? "courseware_grounded" : "topic",
+    documentId: card.documentId ?? null,
+    pageNumber: hasExplicitPage ? (card.pageNumber ?? null) : null,
+    card: {
+      ...card,
+      ...(importance !== undefined ? { importance } : {}),
+      cognitiveTier,
+      curriculumLocked: true,
+    },
+  });
+
+  // 1. Checkbox MCQ (- [x] / - [ ])
+  const checkboxLines = lines.filter((l) => /^[-*]\s+\[[ xX]\]\s+/.test(l));
+  if (checkboxLines.length >= 2) {
+    const qLine = lines
+      .filter((l) => !/^[-*]\s+\[[ xX]\]\s+/.test(l) && !/^(解析|Exp|Explanation)[:：]/i.test(l))
+      .map((l) => l.replace(/^#{1,3}\s+/, "").replace(/^(Q|问)[:：]\s*/i, ""))
+      .join("\n")
+      .trim();
+    const expLine = lines
+      .find((l) => /^(解析|Exp|Explanation)[:：]/i.test(l))
+      ?.replace(/^(解析|Exp|Explanation)[:：]\s*/i, "");
+
+    const options = checkboxLines.slice(0, 4).map((l) => l.replace(/^[-*]\s+\[[ xX]\]\s+/, ""));
+    while (options.length < 4) options.push("-");
+    const correctIdx = Math.max(
+      0,
+      checkboxLines.slice(0, 4).findIndex((l) => /^[-*]\s+\[[xX]\]\s+/.test(l)),
+    );
+
+    if (!qLine) return null;
+    const { text: cleanQ, pageNumber, docHint, matched } = extractProvenanceTag(qLine, blockIdx + 1);
+    const resolved = resolveCardDocument(docHint, sectionDoc, linkedDocs, fallbackSourceTitle);
+    return buildStep(
+      {
+        deckId,
+        documentId: resolved.documentId,
+        cardType: "mcq",
+        sourceTitle: resolved.sourceTitle,
+        pageNumber,
+        question: cleanQ,
+        options,
+        correctOptionIndex: correctIdx,
+        explanation: expLine ?? "",
+        speechQuestion: cleanQ,
+        speechAnswer: options[correctIdx] ?? "",
+      },
+      matched,
+    );
+  }
+
+  // 2. Lettered MCQ (A. / B. / C. / D. + Answer:)
+  const letterOptionRe = /^([A-D])[.、)]\s+(.+)$/;
+  const letterLines = lines.filter((l) => letterOptionRe.test(l));
+  if (letterLines.length >= 2) {
+    const qLine = lines
+      .filter(
+        (l) =>
+          !letterOptionRe.test(l) &&
+          !/^(Answer|答案)[:：]/i.test(l) &&
+          !/^(解析|Exp|Explanation)[:：]/i.test(l),
+      )
+      .map((l) => l.replace(/^#{1,3}\s+/, "").replace(/^(Q|问)[:：]\s*/i, ""))
+      .join("\n")
+      .trim();
+    const answerLine = lines
+      .find((l) => /^(Answer|答案)[:：]/i.test(l))
+      ?.replace(/^(Answer|答案)[:：]\s*/i, "")
+      .trim();
+    const expLine = lines
+      .find((l) => /^(解析|Exp|Explanation)[:：]/i.test(l))
+      ?.replace(/^(解析|Exp|Explanation)[:：]\s*/i, "");
+
+    const options = letterLines
+      .slice(0, 4)
+      .map((l) => l.match(letterOptionRe)?.[2]?.trim() ?? "");
+    while (options.length < 4) options.push("-");
+
+    let correctIdx = 0;
+    if (answerLine) {
+      const letterMatch = answerLine.match(/^(?:\*\*)?([A-D])\b/i);
+      if (letterMatch) {
+        correctIdx = Math.min(options.length - 1, letterMatch[1].toUpperCase().charCodeAt(0) - 65);
+      } else {
+        const num = Number.parseInt(answerLine, 10);
+        if (!Number.isNaN(num) && num >= 1 && num <= 4) {
+          correctIdx = num - 1;
+        }
+      }
+    }
+
+    if (!qLine) return null;
+    const { text: cleanQ, pageNumber, docHint, matched } = extractProvenanceTag(qLine, blockIdx + 1);
+    const resolved = resolveCardDocument(docHint, sectionDoc, linkedDocs, fallbackSourceTitle);
+    return buildStep(
+      {
+        deckId,
+        documentId: resolved.documentId,
+        cardType: "mcq",
+        sourceTitle: resolved.sourceTitle,
+        pageNumber,
+        question: cleanQ,
+        options,
+        correctOptionIndex: correctIdx,
+        explanation: expLine ?? "",
+        speechQuestion: cleanQ,
+        speechAnswer: options[correctIdx] ?? "",
+      },
+      matched,
+    );
+  }
+
+  // 3. Cloze ({{c1::...}})
+  const joined = lines.join("\n");
+  if (/\{\{c\d+::/.test(joined)) {
+    const expLineIdx = lines.findIndex((l) => /^(解析|中文答案|Exp|Explanation)[:：]/i.test(l));
+    const expLine =
+      expLineIdx !== -1
+        ? lines
+            .slice(expLineIdx)
+            .map((l, idx) =>
+              idx === 0 ? l.replace(/^(解析|中文答案|Exp|Explanation)[:：]\s*/i, "") : l,
+            )
+            .join("\n")
+            .trim()
+        : "";
+    const preExpLines = expLineIdx !== -1 ? lines.slice(0, expLineIdx) : lines;
+    const bodyLines = preExpLines.filter((l) => !/^(Answer|答案)[:：]/i.test(l));
+    const rawQ = bodyLines
+      .map((l, idx) =>
+        idx === 0 ? l.replace(/^#{1,3}\s+/, "").replace(/^(Q|问)[:：]\s*/i, "") : l,
+      )
+      .join("\n")
+      .trim();
+    if (!rawQ) return null;
+
+    const { text: cleanQ, pageNumber, docHint, matched } = extractProvenanceTag(rawQ, blockIdx + 1);
+    const resolved = resolveCardDocument(docHint, sectionDoc, linkedDocs, fallbackSourceTitle);
+    const matches = [...cleanQ.matchAll(/\{\{c\d+::(.*?)\}\}/g)].map((m) =>
+      m[1].split("::")[0],
+    );
+    const answerFallback = preExpLines
+      .find((l) => /^(Answer|答案)[:：]/i.test(l))
+      ?.replace(/^(Answer|答案)[:：]\s*/i, "")
+      .trim();
+    const clozeAnswer = matches.join(" / ") || answerFallback || "";
+    return buildStep(
+      {
+        deckId,
+        documentId: resolved.documentId,
+        cardType: "cloze",
+        sourceTitle: resolved.sourceTitle,
+        pageNumber,
+        question: cleanQ,
+        clozeAnswer,
+        explanation: expLine || clozeAnswer,
+        speechQuestion: cleanQ.replace(/\{\{c\d+::.*?\}\}/g, "____"),
+        speechAnswer: matches.length > 0 ? matches.join("，") : clozeAnswer,
+      },
+      matched,
+    );
+  }
+
+  // 4. Q / A block
+  const qIdx = lines.findIndex((l) => /^(#{1,3}\s+|Q[:：]|问[:：])/i.test(l));
+  const aIdx = lines.findIndex((l) => /^(A[:：]|答[:：]|Answer[:：]|答案[:：])/i.test(l));
+  if (qIdx !== -1 && aIdx !== -1 && aIdx > qIdx) {
+    const expIdx = lines.findIndex(
+      (l, idx) => idx > aIdx && /^(解析|Exp|Explanation)[:：]/i.test(l),
+    );
+    const qLine = lines
+      .slice(qIdx, aIdx)
+      .map((l, idx) =>
+        idx === 0 ? l.replace(/^#{1,3}\s+/, "").replace(/^(Q|问)[:：]\s*/i, "") : l,
+      )
+      .join("\n")
+      .trim();
+    const aEnd = expIdx !== -1 ? expIdx : lines.length;
+    const aLine = lines
+      .slice(aIdx, aEnd)
+      .map((l, idx) =>
+        idx === 0 ? l.replace(/^(A[:：]|答[:：]|Answer[:：]|答案[:：])\s*/i, "") : l,
+      )
+      .join("\n")
+      .trim();
+    const expLine =
+      expIdx !== -1
+        ? lines
+            .slice(expIdx)
+            .map((l, idx) =>
+              idx === 0 ? l.replace(/^(解析|Exp|Explanation)[:：]\s*/i, "") : l,
+            )
+            .join("\n")
+            .trim()
+        : "";
+
+    if (qLine && aLine) {
+      const { text: cleanQ, pageNumber, docHint, matched } = extractProvenanceTag(qLine, blockIdx + 1);
+      const resolved = resolveCardDocument(docHint, sectionDoc, linkedDocs, fallbackSourceTitle);
+      return buildStep(
+        {
+          deckId,
+          documentId: resolved.documentId,
+          cardType: "cloze",
+          sourceTitle: resolved.sourceTitle,
+          pageNumber,
+          question: `${cleanQ} {{c1::${aLine}}}`,
+          clozeAnswer: aLine,
+          explanation: expLine || aLine,
+          speechQuestion: cleanQ,
+          speechAnswer: aLine,
+        },
+        matched,
+      );
+    }
+  }
+
+  return null;
+}
+
+function splitLessonBlocks(lines: string[]): string[][] {
+  const blocks: string[][] = [];
+  let current: string[] = [];
+  let inTeach = false;
+  let inFence = false;
+
+  const flush = () => {
+    if (current.some((l) => l.trim().length > 0)) {
+      blocks.push(current);
+    }
+    current = [];
+    inTeach = false;
+  };
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const trimmed = line.trim();
+
+    if (/^```/.test(trimmed)) {
+      inFence = !inFence;
+      current.push(line);
+      continue;
+    }
+
+    if (!inFence) {
+      if (/^-{3,}$/.test(trimmed)) {
+        flush();
+        continue;
+      }
+
+      if (TEACH_START_RE.test(trimmed)) {
+        flush();
+        inTeach = true;
+        current.push(line);
+        continue;
+      }
+
+      if (CHECK_OR_BOSS_START_RE.test(trimmed)) {
+        flush();
+        inTeach = false;
+        current.push(line);
+        continue;
+      }
+
+      if (!inTeach && trimmed === "" && current.length > 0) {
+        const nextLine = lines.slice(i + 1).find((l) => l.trim().length > 0)?.trim() ?? "";
+        const nextStartsNewCard =
+          /^(?:Q|问)[:：]/i.test(nextLine) ||
+          /^###\s+/.test(nextLine) ||
+          /^\[[^\]\n]{1,60}(?:P\.?|Slide|第)\s*\d+/i.test(nextLine);
+        const currentText = current.join("\n");
+        const currentLooksComplete =
+          /^(?:Answer|答案|A|答|解析|Exp|Explanation)[:：]/im.test(currentText) ||
+          /\{\{c\d+::/.test(currentText) ||
+          /^[-*]\s+\[[ xX]\]\s+/m.test(currentText) ||
+          /^[A-D][.、)]\s+/m.test(currentText);
+        if (nextStartsNewCard || currentLooksComplete) {
+          flush();
+          continue;
+        }
+      }
+    }
+
+    current.push(line);
+  }
+
+  flush();
+  return blocks;
+}
+
+/**
+ * Parses hierarchical curriculum Markdown (`# Module`, `## Lesson`, `[Teach]`/`【微课】`,
+ * `[Check]`, `[Boss]`, and standard card blocks) into an `ImportCurriculumTreeInput`.
+ */
+export function parseImportedCurriculum(
+  raw: string,
+  deckId: string,
+  sourceTitle = "Curriculum",
+  linkedDocs?: LinkedDocumentRef[] | string | null,
+): ImportCurriculumTreeInput {
+  const normalized = normalizeExportedMarkdown(raw).trim();
+  const metaJson = JSON.stringify({ source: "markdown" });
+  if (!normalized) {
+    return { metaJson, modules: [] };
+  }
+
+  const docs: LinkedDocumentRef[] = Array.isArray(linkedDocs)
+    ? linkedDocs
+    : linkedDocs
+      ? [{ id: linkedDocs, filename: sourceTitle }]
+      : [];
+
+  interface DraftLesson extends ImportCurriculumLessonInput {
+    rawLines: string[];
+  }
+  interface DraftModule {
+    title: string;
+    description: string;
+    lessons: DraftLesson[];
+  }
+
+  const draftModules: DraftModule[] = [];
+  let currentModule: DraftModule | null = null;
+  let currentLesson: DraftLesson | null = null;
+  let inFence = false;
+
+  const ensureModule = (): DraftModule => {
+    if (!currentModule) {
+      currentModule = {
+        title: sourceTitle || "Module 1",
+        description: "",
+        lessons: [],
+      };
+      draftModules.push(currentModule);
+    }
+    return currentModule;
+  };
+
+  const ensureLesson = (): DraftLesson => {
+    const mod = ensureModule();
+    if (!currentLesson) {
+      currentLesson = {
+        title: "Lesson 1",
+        subtitle: "",
+        lessonKind: "standard",
+        steps: [],
+        rawLines: [],
+      };
+      mod.lessons.push(currentLesson);
+    }
+    return currentLesson;
+  };
+
+  const allLines = normalized.split(/\r?\n/);
+  for (const line of allLines) {
+    const trimmed = line.trim();
+    if (/^```/.test(trimmed)) {
+      inFence = !inFence;
+      ensureLesson().rawLines.push(line);
+      continue;
+    }
+
+    if (!inFence) {
+      const h1Match = trimmed.match(/^#\s+(.+)$/);
+      if (h1Match) {
+        currentModule = {
+          title: h1Match[1].trim(),
+          description: "",
+          lessons: [],
+        };
+        draftModules.push(currentModule);
+        currentLesson = null;
+        continue;
+      }
+
+      const h2Match = trimmed.match(/^##\s+(.+)$/);
+      if (h2Match) {
+        const mod = ensureModule();
+        const { title, lessonKind } = parseLessonHeading(h2Match[1]);
+        currentLesson = {
+          title,
+          subtitle: "",
+          lessonKind,
+          steps: [],
+          rawLines: [],
+        };
+        mod.lessons.push(currentLesson);
+        continue;
+      }
+
+      if (!currentLesson) {
+        if (trimmed === "" || /^<!--[\s\S]*-->$/.test(trimmed) || /^-{3,}$/.test(trimmed)) {
+          continue;
+        }
+        if (currentModule) {
+          const descMatch = trimmed.match(/^>\s*(.+)$/);
+          if (descMatch && !/^Exported from PlayScholar/i.test(descMatch[1])) {
+            currentModule.description = currentModule.description
+              ? `${currentModule.description}\n${descMatch[1].trim()}`
+              : descMatch[1].trim();
+            continue;
+          }
+        }
+      }
+    }
+
+    ensureLesson().rawLines.push(line);
+  }
+
+  let currentSectionDoc: LinkedDocumentRef | null = null;
+
+  const modules: ImportCurriculumModuleInput[] = draftModules
+    .map((mod) => {
+      const lessons: ImportCurriculumLessonInput[] = mod.lessons
+        .map((lesson) => {
+          const lessonDocMatch = matchDocumentHint(lesson.title, docs);
+          if (lessonDocMatch) currentSectionDoc = lessonDocMatch;
+
+          let subtitle = lesson.subtitle ?? "";
+          const contentLines: string[] = [];
+
+          for (const line of lesson.rawLines) {
+            const trimmed = line.trim();
+            const commentSubMatch = trimmed.match(/^<!--\s*subtitle\s*[:：]\s*(.+?)\s*-->$/i);
+            if (commentSubMatch) {
+              subtitle = commentSubMatch[1].trim();
+              continue;
+            }
+            const sourceCommentMatch = trimmed.match(/^<!--\s*source\s*[:：]\s*(.+?)\s*-->$/i);
+            if (sourceCommentMatch) {
+              const matched = matchDocumentHint(sourceCommentMatch[1].trim(), docs);
+              if (matched) currentSectionDoc = matched;
+              continue;
+            }
+            if (/^<!--[\s\S]*-->$/.test(trimmed)) {
+              continue;
+            }
+            if (!subtitle && lesson.steps.length === 0 && contentLines.every((l) => l.trim() === "")) {
+              const quoteMatch = trimmed.match(/^>\s*(.+)$/);
+              if (quoteMatch) {
+                subtitle = quoteMatch[1].trim();
+                continue;
+              }
+            }
+            contentLines.push(line);
+          }
+
+          const blocks = splitLessonBlocks(contentLines);
+          const steps: SaveStepInput[] = [];
+          for (let bIdx = 0; bIdx < blocks.length; bIdx++) {
+            const blockLines = blocks[bIdx];
+            const firstNonEmpty = blockLines.find((l) => l.trim().length > 0)?.trim() ?? "";
+            if (!firstNonEmpty) continue;
+
+            if (TEACH_START_RE.test(firstNonEmpty)) {
+              steps.push(
+                parseTeachBlock(blockLines, currentSectionDoc, docs, sourceTitle),
+              );
+            } else {
+              const step = parseCurriculumQuestionBlock(
+                blockLines,
+                deckId,
+                bIdx,
+                currentSectionDoc,
+                docs,
+                sourceTitle,
+              );
+              if (step) steps.push(step);
+            }
+          }
+
+          return {
+            title: lesson.title,
+            ...(subtitle ? { subtitle } : {}),
+            lessonKind: lesson.lessonKind ?? "standard",
+            steps,
+          };
+        })
+        .filter((l) => l.steps.length > 0 || Boolean(l.title));
+
+      return {
+        title: mod.title,
+        ...(mod.description ? { description: mod.description } : {}),
+        lessons,
+      };
+    })
+    .filter((m) => m.lessons.length > 0);
+
+  return { metaJson, modules };
 }

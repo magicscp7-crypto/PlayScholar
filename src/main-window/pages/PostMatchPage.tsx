@@ -11,6 +11,7 @@ import {
   Play,
   RotateCcw,
   Save,
+  Search,
   Sparkles,
   X,
 } from "lucide-react";
@@ -20,6 +21,7 @@ import {
   type DiagnosisLabels,
   type MisconceptionDiagnosis,
 } from "../../shared/ai/misconceptionDiagnosis";
+import { PaginationBar, usePagination } from "../../shared/components/PaginationBar";
 import { RichText } from "../../shared/components/RichText";
 import { toggleCardFlag, upsertCard } from "../../shared/ipc/db";
 import { getPageImageDataUrl } from "../../shared/ipc/documents";
@@ -162,6 +164,7 @@ export function PostMatchPage({ flaggedCards, onRefresh }: PostMatchPageProps) {
   const [selectedId, setSelectedId] = useState<string | null>(flaggedCards[0]?.id ?? null);
   const [slideImg, setSlideImg] = useState<string | null>(null);
   const [sourceFilter, setSourceFilter] = useState<string>("all");
+  const [searchQuery, setSearchQuery] = useState("");
   const [clearingAll, setClearingAll] = useState(false);
   const [editingCardId, setEditingCardId] = useState<string | null>(null);
   const [editQuestion, setEditQuestion] = useState("");
@@ -192,13 +195,24 @@ export function PostMatchPage({ flaggedCards, onRefresh }: PostMatchPageProps) {
     [flaggedCards],
   );
 
-  const visibleCards = useMemo(
-    () =>
-      sourceFilter === "all"
-        ? flaggedCards
-        : flaggedCards.filter((c) => c.sourceTitle === sourceFilter),
-    [flaggedCards, sourceFilter],
-  );
+  const visibleCards = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return flaggedCards.filter((c) => {
+      if (sourceFilter !== "all" && c.sourceTitle !== sourceFilter) return false;
+      if (!q) return true;
+      return (
+        c.question.toLowerCase().includes(q) ||
+        c.explanation.toLowerCase().includes(q) ||
+        c.sourceTitle.toLowerCase().includes(q)
+      );
+    });
+  }, [flaggedCards, sourceFilter, searchQuery]);
+
+  const paginatedCards = usePagination(visibleCards, 10);
+  const { setPage: setCardsPage } = paginatedCards;
+  useEffect(() => {
+    setCardsPage(1);
+  }, [sourceFilter, searchQuery, setCardsPage]);
 
   const selectedCard =
     visibleCards.find((c) => c.id === selectedId) ?? visibleCards[0] ?? null;
@@ -541,6 +555,19 @@ export function PostMatchPage({ flaggedCards, onRefresh }: PostMatchPageProps) {
 
         {!drillActive && flaggedCards.length > 0 && (
           <div className="flex flex-wrap items-center gap-2">
+            <div className="relative">
+              <Search
+                className="pointer-events-none absolute top-2 left-2.5 h-3.5 w-3.5"
+                strokeWidth={1.5}
+                style={{ color: "var(--ps-text-muted)" }}
+              />
+              <input
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder={t("postMatchPage.searchPlaceholder")}
+                className="h-8 w-52 rounded-lg border border-[var(--ps-hairline-strong)] bg-[var(--ps-raised)] pr-2.5 pl-8 text-xs text-[var(--ps-text)] placeholder:text-[var(--ps-text-muted)] focus:border-[var(--ps-accent)] focus-visible:outline-none"
+              />
+            </div>
             {uniqueSources.length > 1 && (
               <select
                 value={sourceFilter}
@@ -1033,7 +1060,7 @@ export function PostMatchPage({ flaggedCards, onRefresh }: PostMatchPageProps) {
 
           {/* Right: Flagged Mistake Cards */}
           <div className="col-span-6 space-y-3">
-            {visibleCards.map((card) => {
+            {paginatedCards.pageItems.map((card) => {
               const active = card.id === selectedCard?.id;
               const isEditing = editingCardId === card.id;
               const diagnosis = diagnosisByCard[card.id];
@@ -1242,6 +1269,14 @@ export function PostMatchPage({ flaggedCards, onRefresh }: PostMatchPageProps) {
                 </div>
               );
             })}
+            <PaginationBar
+              totalItems={paginatedCards.totalItems}
+              page={paginatedCards.page}
+              pageSize={paginatedCards.pageSize}
+              pageSizeOptions={[10, 20, 40]}
+              onPageChange={paginatedCards.setPage}
+              onPageSizeChange={paginatedCards.setPageSize}
+            />
           </div>
         </div>
       )}

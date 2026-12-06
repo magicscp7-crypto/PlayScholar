@@ -41,6 +41,7 @@ interface OnboardingModalProps {
   onClose: () => void;
   onLaunchOverlay: () => void;
   onNavigate?: (tab: GuideTargetTab) => void;
+  onStartTour?: () => void;
 }
 
 interface GuideStep {
@@ -59,6 +60,7 @@ export function OnboardingModal({
   onClose,
   onLaunchOverlay,
   onNavigate,
+  onStartTour,
 }: OnboardingModalProps) {
   const { i18n, t } = useTranslation();
   const isEn = i18n.language.toLowerCase().startsWith("en");
@@ -327,6 +329,12 @@ export function OnboardingModal({
     onNavigate?.(tab);
   };
 
+  const startTourFromModal = () => {
+    markOnboardingDone();
+    onClose();
+    onStartTour?.();
+  };
+
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-4 backdrop-blur-sm">
       <div
@@ -491,6 +499,20 @@ export function OnboardingModal({
               </button>
             ) : (
               <>
+                {onStartTour && (
+                  <button
+                    type="button"
+                    onClick={startTourFromModal}
+                    className="ps-btn-secondary flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium"
+                    style={{
+                      borderColor: "color-mix(in srgb, var(--ps-accent) 45%, var(--ps-hairline-strong))",
+                      color: "var(--ps-accent)",
+                    }}
+                  >
+                    <Sparkles className="h-3.5 w-3.5" />
+                    <span>{t("tour.onboardingCta")}</span>
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => finish(false)}
