@@ -2505,12 +2505,40 @@ export function OverlayApp() {
             <span className="ps-hud-text min-w-0 truncate text-[12px] font-medium text-[#F3F5F8]">
               {activeDeckName}
             </span>
-            <span
-              className="shrink-0 text-[11px] tabular-nums text-zinc-300"
-              title={t("overlay.coverage", { done: stats.reviewedToday, due: dueCards.length })}
-            >
-              {stats.reviewedToday}/{dueCards.length}
-            </span>
+            {overlayStudyMode === "learn" || Boolean(currentCurrMeta) ? (() => {
+              const activeLearnDeck = currentCurrMeta
+                ? decks.find((d) => d.id === currentCurrMeta.step.deckId)
+                : decks.find(
+                    (d) =>
+                      (d.deckKind === "learn" || d.learningMode === "curriculum") &&
+                      (overlayDeckIds.length === 0 || overlayDeckIds.includes(d.id)),
+                  );
+              const totalLessons = activeLearnDeck?.lessonCount ?? 0;
+              const completedLessons = activeLearnDeck?.completedLessonCount ?? 0;
+              const currentLessonNum =
+                totalLessons > 0 ? Math.min(totalLessons, completedLessons + 1) : 0;
+              return (
+                <span
+                  className="shrink-0 text-[11px] tabular-nums text-zinc-300"
+                  title={t("overlay.learnLessonTooltip", {
+                    completed: completedLessons,
+                    total: totalLessons,
+                  })}
+                >
+                  {t("overlay.learnLessonCounter", {
+                    current: currentLessonNum,
+                    total: totalLessons,
+                  })}
+                </span>
+              );
+            })() : (
+              <span
+                className="shrink-0 text-[11px] tabular-nums text-zinc-300"
+                title={t("overlay.coverage", { done: stats.reviewedToday, due: dueCards.length })}
+              >
+                {stats.reviewedToday}/{dueCards.length}
+              </span>
+            )}
             {voiceLoopActive && voiceSettings.voiceStyle === "shadowing" && shadowPhaseLabel ? (
               <span className="inline-flex min-w-0 max-w-[220px] items-center gap-1 truncate rounded bg-sky-500/20 px-1.5 py-0.5 text-[11px] tabular-nums text-sky-200">
                 {voicePhase?.icon === "mic" ? (
@@ -3185,8 +3213,11 @@ export function OverlayApp() {
               <div className="flex flex-wrap items-center justify-between gap-1.5 text-[11px]">
                 <div className="flex items-center gap-1.5">
                   <span className="rounded border border-sky-400/35 bg-sky-500/15 px-1.5 py-0.5 font-medium text-sky-200">
-                    🌱 {t("overlay.teachBadge")} {currentCurrMeta.bundleMeta.bundleStepIndex + 1}/
-                    {currentCurrMeta.bundleMeta.bundleStepTotal}
+                    🌱 {t("overlay.teachBadge")}{" "}
+                    {t("overlay.learnStepProgress", {
+                      step: currentCurrMeta.bundleMeta.lessonStepNumber,
+                      total: currentCurrMeta.bundleMeta.lessonStepTotal,
+                    })}
                   </span>
                   <span className="rounded border border-white/12 bg-white/8 px-1.5 py-0.5 font-mono text-[10px] text-zinc-300">
                     {step.cognitiveTier || "C1"}
@@ -3344,8 +3375,10 @@ export function OverlayApp() {
               <div className="mb-1 flex items-center justify-between gap-1 text-[11px]">
                 <span className="rounded border border-sky-400/35 bg-sky-500/15 px-1.5 py-0.5 font-medium text-sky-200">
                   🌱 {currentCurrMeta.bundleMeta.lessonTitle} ·{" "}
-                  {currentCurrMeta.bundleMeta.bundleStepIndex + 1}/
-                  {currentCurrMeta.bundleMeta.bundleStepTotal}
+                  {t("overlay.learnStepProgress", {
+                    step: currentCurrMeta.bundleMeta.lessonStepNumber,
+                    total: currentCurrMeta.bundleMeta.lessonStepTotal,
+                  })}
                 </span>
                 <span className="rounded border border-white/12 bg-white/8 px-1.5 py-0.5 font-mono text-[10px] text-zinc-300">
                   {currentCurrMeta.step.cognitiveTier || "C2"}

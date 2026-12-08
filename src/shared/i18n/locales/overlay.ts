@@ -114,6 +114,9 @@ const zh: Record<string, unknown> = {
     peekSource: "查看来源课件原图",
     slidePeekAlt: "来源课件原页预览",
     dynamicAiSource: "AI 实时变式",
+    learnLessonCounter: "{{current}}/{{total}} 节",
+    learnLessonTooltip: "已完成 {{completed}} 节 / 共 {{total}} 节微课",
+    learnStepProgress: "{{step}}/{{total}} 步",
   },
 };
 
@@ -234,6 +237,9 @@ const en: Record<string, unknown> = {
     peekSource: "Peek original slide",
     slidePeekAlt: "Slide Peek",
     dynamicAiSource: "Dynamic AI",
+    learnLessonCounter: "L{{current}}/{{total}}",
+    learnLessonTooltip: "Completed {{completed}} / {{total}} micro-lessons",
+    learnStepProgress: "{{step}}/{{total}}",
   },
 };
 

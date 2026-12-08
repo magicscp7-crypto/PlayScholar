@@ -1,6 +1,6 @@
 # PlayScholar
 
-**边玩边学 · 开源桌面悬浮刷题、系统化技能习得与 FSRS 记忆伴学工具（v1.0.3）**
+**边玩边学 · 开源桌面悬浮刷题、系统化技能习得与 FSRS 记忆伴学工具（v1.1.0）**
 
 **简体中文** | [English](./README_EN.md)
 
@@ -31,19 +31,35 @@ PlayScholar 将**系统化学习（大学课件冲刺、考证面试、外语积
 
 <table>
   <tr>
-    <th align="center">Editorial 学习总览 & FSRS 统计</th>
+    <th align="center">Editorial 学习总览 & 课程双牌组表</th>
+    <th align="center">「从零精学」双栏讲义工作台与初学统计</th>
+  </tr>
+  <tr>
+    <td align="center"><img src="./docs/assets/overview.png" alt="Editorial 学习总览与课程双牌组表" /></td>
+    <td align="center"><img src="./docs/assets/learn-workspace.png" alt="从零精学双栏讲义工作台与初学统计" /></td>
+  </tr>
+  <tr>
+    <th align="center">「覆盖核对表」复习牌组 vs 初学牌组独立热力表</th>
+    <th align="center">课件与卡组管理（分页检索 & 复习牌组标识）</th>
+  </tr>
+  <tr>
+    <td align="center"><img src="./docs/assets/audit-heatmap.png" alt="覆盖核对表复习牌组与初学牌组独立热力表" /></td>
+    <td align="center"><img src="./docs/assets/decks.png" alt="课件与卡组管理（分页检索与复习牌组标识）" /></td>
+  </tr>
+  <tr>
+    <th align="center">游戏式全站聚光灯互动导览</th>
+    <th align="center">游戏悬浮窗初学模式（Markdown/Mermaid 渲染 & 单键顺序展开）</th>
+  </tr>
+  <tr>
+    <td align="center"><img src="./docs/assets/tour-spotlight.png" alt="游戏式全站聚光灯互动导览" /></td>
+    <td align="center"><img src="./docs/assets/overlay-teach.png" alt="游戏悬浮窗初学模式与单键顺序展开" /></td>
+  </tr>
+  <tr>
     <th align="center">3×3 主题配色矩阵 & 零捆绑字体管理</th>
-  </tr>
-  <tr>
-    <td align="center"><img src="./docs/assets/overview.png" alt="Editorial 学习总览与 FSRS 统计" /></td>
-    <td align="center"><img src="./docs/assets/settings-theme.png" alt="3×3 主题配色矩阵与零捆绑字体管理" /></td>
-  </tr>
-  <tr>
-    <th align="center">课件与多技能卡组管理</th>
     <th align="center">动态考官 & 5 阶段掌握度矩阵</th>
   </tr>
   <tr>
-    <td align="center"><img src="./docs/assets/decks.png" alt="课件与卡组管理" /></td>
+    <td align="center"><img src="./docs/assets/settings-theme.png" alt="3×3 主题配色矩阵与零捆绑字体管理" /></td>
     <td align="center"><img src="./docs/assets/dynamic-mastery.png" alt="动态考官与掌握度矩阵" /></td>
   </tr>
   <tr>
@@ -65,14 +81,35 @@ PlayScholar 将**系统化学习（大学课件冲刺、考证面试、外语积
 
 ---
 
-## 核心特性（v1.0.3 完整功能集）
+## v1.1.0 更新日志（对比 v1.0.4）
 
-### 1. Editorial 界面、3×3 配色矩阵与零捆绑字体
-- **克制的编辑部视觉语言**：全新 Editorial 卡片层级、清晰的排版节奏与低干扰留白，主窗口与悬浮窗进度条同步遵循同一套设计 Token。
+- **课程 → 初学牌组 / 复习牌组双层隔离**：同一门课程共享课件 PDF 与考试日期，初学牌组与复习牌组保持 100% 卡片与学习统计隔离，支持各自独立删除与重置进度。
+- **全新「从零精学」工作台**：提供 3 步创建向导、双栏互动讲义（`Beat 1 直觉引入 → Beat 2 核心原理 → 课后检测`）、`[P.n]` 课件页预览、4 种课程生成路径（内置 API / 手动桥接 / MCP `save_curriculum_tree` / Mode B Markdown 导入）、初学专属统计面板与可折叠逐页覆盖热力图。
+- **「覆盖核对表」双热力对比**：独立追踪并同屏对比「复习牌组」与「初学牌组」的逐页考点覆盖率。
+- **悬浮窗 v1.1.0 体验升级**：零外部依赖且防 XSS 的 Markdown + Mermaid + KaTeX `<RichText>` 富文本渲染、`[Teach]` 单键顺序展开链（兼容「先隐藏中文」）、`answer_then_support` 双语揭晓顺序、顶部课节/步数进度条（如 `1/14 节` + `2/5 步`），以及悬浮窗配置中的智能初学/复习牌组切换。
+- **游戏式聚光灯互动导览与界面易用性增强**：内置 5 套全站聚光灯互动导览（Spotlight Tour）、非侵入式 `?` 浮动提示气泡（`HelpTip`）、全应用统一 `PaginationBar` 分页检索，以及自动化 i18n 守卫测试。
+- **语音设置持久化**：TTS 与语音朗读配置正式接入 SQLite 持久化存储，重启不丢失。
+
+---
+
+## 核心特性（v1.1.0 完整功能集）
+
+### 1. 课程双层隔离、「从零精学」与独立覆盖审计
+- **课程 → 初学牌组 / 复习牌组双层隔离（`Course → Learn Deck / Review Deck`）**：同一课程统一管理课件 PDF 与考试倒计时，同时将「从零精学」初学牌组与考前冲刺「复习牌组」的卡片池、FSRS 状态与统计数据 100% 隔离，支持互不干扰地独立重置进度或单独删除。
+- **「从零精学」双栏互动工作台（Learn From Scratch）**：
+  - **3 步创建向导 & 4 路导入**：支持通过**内置 API**、**手动桥接复制 Prompt**、**MCP（`save_curriculum_tree`）**或 **Mode B Markdown** 一键构建结构化课程树。
+  - **三段式精学节拍与 `[P.n]` 课件联动**：双栏工作台按 `Beat 1 直觉引入 → Beat 2 核心原理 → 课后检测（End-of-Lesson Check）` 渐进呈现讲义，点击 `[P.n]` 徽标即可即时弹出对应课件原页预览。
+  - **初学专属统计 & 逐页热力图**：实时统计课节完成进度、讲解卡/检测卡数量与预计剩余学习分钟数，并内嵌可折叠课件页覆盖热力图。
+- **「覆盖核对表」双轨独立热力图**：在「覆盖核对表」中分别计算并并排对比 **复习牌组（Review Deck）** 与 **初学牌组（Learn Deck）** 对每页 PPT/PDF 的覆盖情况，精准定位遗漏页并支持按需补卡。
+
+### 2. Editorial 界面、聚光灯互动导览与 3×3 配色矩阵
+- **游戏式全站聚光灯互动导览 & `HelpTip` 提示**：内置 **5 套交互式聚光灯导览**引导核心工作流，配合轻量非侵入式浮动 `?` 提示气泡（`HelpTip`）即时释疑；全站列表统一接入 `PaginationBar` 分页与检索，并配备自动化 i18n 测试守卫保障中英文文案完整一致。
+- **克制的编辑部视觉语言**：Editorial 卡片层级、清晰的排版节奏与低干扰留白，主窗口与悬浮窗进度条同步遵循同一套设计 Token。
 - **3×3 配色矩阵**：3 套基底画布（`暖纸/暖炭 Warm Paper/Charcoal`、`石板/石板夜 Slate`、`墨绿/墨青 Ink & Moss`）× 3 套强调色（`赭石琥珀 Ochre`、`钴蓝 Cobalt`、`苔绿 Moss`），支持 **浅色 / 深色 / 跟随系统**，并可开启**深浅模式分别指定配色方案**。
 - **零捆绑运行时字体系统**：默认使用原生系统字体栈，**安装包体积增量 0 MB**；支持随时导入本地 `.ttf/.otf/.woff2` 字体，或一键在线下载官方开源字体包（`IBM Plex Sans`、`JetBrains Mono`、`Inter`、`LXGW WenKai 霞鹜文楷`、`Source Han Sans CN 思源黑体`）。
 
-### 2. 反作弊安全悬浮窗与智能场景触发（Smart Scene Trigger）
+### 3. 反作弊安全悬浮窗（v1.1.0 富文本 & 顺序揭晓）与智能场景触发
+- **悬浮窗初学模式与 `<RichText>` 富文本引擎**：悬浮窗内置零外部依赖、XSS 安全的 **Markdown + Mermaid 流程图 + KaTeX 公式**渲染器；支持 `[Teach]` **单键顺序展开链**（严格尊重「先隐藏中文」设置）与 **`answer_then_support` 双语揭晓顺序**，顶部同步显示课节与步数进度条（例如 `1/14 节` + `2/5 步`），并在悬浮窗配置中支持智能选择初学或复习牌组。
 - **原生非激活外置 HUD**：采用 Windows 原生外部置顶透明窗（`WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW`），绝不抢占游戏窗口焦点。
 - **防误触交互与布局**：默认开启全穿透锁，按住 `Alt` 临时解锁交互；提供 **5 套悬浮布局**，内置**按需一键展开的快捷键速查面板**，保持日常视口极简干净。
 - **运行窗口进程拾取器**：自动列出当前活跃桌面应用并过滤系统外壳噪声窗口，一键绑定目标游戏 `.exe`。
@@ -80,7 +117,7 @@ PlayScholar 将**系统化学习（大学课件冲刺、考证面试、外语积
 - **视觉指纹采样与排位保护**：支持 8×8 感知哈希 `dHash` + 亮度/饱和度视觉指纹采样（切回游戏自动抓帧对比），以及 **高 APM 排位专注保护（High-APM Ranked Focus Guard）**，避免激战操作时突然弹窗。
 - **可选伴学反馈**：支持按需开启 **XInput 手柄微震动提示**（入场/连击/对错）及**游戏退出学习小结报告**。
 
-### 3. FSRS 记忆调度、复习容错与动态考官
+### 4. FSRS 记忆调度、复习容错与动态考官
 - **双轨调度与考前冲刺**：同一知识点支持「概念挖空（Cloze）」与「4 选 1 选择题（MCQ）」，由 `ts-fsrs` 独立调度并启用姊妹卡避让（Sibling Burying），支持考前倒计时冲刺模式。
 - **离线 21 参数 FSRS 权重优化器**：纯本地基于你的历史复习日志拟合优化 21 维 FSRS 参数，越用越贴合个人记忆曲线。
 - **5 秒复习撤销（`Ctrl+Alt+Z`）**：手滑按错或临时反悔可在 5 秒内一键回滚上一张卡片的评分与调度状态。
@@ -88,16 +125,16 @@ PlayScholar 将**系统化学习（大学课件冲刺、考证面试、外语积
 - **动态考官 5 阶段掌握度矩阵**：实时追踪知识点的 `未见过 → 薄弱 → 成长中 → 已验证 → 已掌握` 五级状态，多角度动态出题检验真实理解。
 - **赛后闭环复盘与 AI 错因微诊断**：对局中答错自动记为 `Again` 并归集至赛后错题专练；支持调用 AI 进行单题**错因微诊断（Misconception Micro-Diagnosis）**并将易错点一键追加至卡片解析。
 
-### 4. 免动手语音朗读与听力跟读模式
-- **多引擎原生语音**：内置 Rust 原生 **Edge-TTS**（免费免 Key、中英混读自然、预缓存零延迟），支持自定义 TTS 接口与 Windows SAPI 离线兜底。
+### 5. 免动手语音朗读（SQLite 持久化）与听力跟读模式
+- **多引擎原生语音 & SQLite 持久化**：内置 Rust 原生 **Edge-TTS**（免费免 Key、中英混读自然、预缓存零延迟），支持自定义 TTS 接口与 Windows SAPI 离线兜底；所有语音引擎、音色、语速与自动朗读偏好均通过 **SQLite 持久化保存**。
 - **刷题语音 vs 听力跟读双模式**：
   - **刷题语音模式**：自动 `读题 → 停顿思考 → 报答案与解析`。
   - **听力跟读模式（Shadowing Mode）**：支持常速/慢速多轮复读与节拍器提示，**严格仅支持手动切换下一题，绝不自动跳过**，专注听辨与开口跟读。
 - **WASAPI 游戏音频自动闪避（Auto-Ducking）**：通过 Windows WASAPI 只读音量监听，当游戏内出现高响度音效或语音时自动压低或避让学习语音，不干扰听声辨位。
 
-### 5. 零 Python 导入、云同步与开放生态
+### 6. 零 Python 导入、云同步与开放生态
 - **本地文档解析与两阶段覆盖审计**：本地直接解析 **PDF / PPTX / DOCX**，先通过两阶段审计生成「逐页覆盖热力表」定位 0 考点漏页并按需视觉重扫，再批量生成双轨卡片。
-- **内置 MCP Server（`playscholar-mcp`）**：随安装包直接打包 `playscholar-mcp` 二进制，可接入 **Claude Desktop / Cursor** 等 AI 客户端，由 Agent 直接规划学习大纲并写入本地卡组。
+- **内置 MCP Server（`playscholar-mcp`）**：随安装包直接打包 `playscholar-mcp` 二进制，可接入 **Claude Desktop / Cursor** 等 AI 客户端，由 Agent 直接规划学习大纲、调用 `save_curriculum_tree` 构建从零精学课程并写入本地卡组。
 - **WebDAV 云端同步**：支持加密 WebDAV 备份与拉取，上传前自动脱敏剥离敏感密钥，拉取前自动创建本地安全快照以防误覆盖。
 - **AnkiConnect 双向桥接与全格式互通**：支持本地 `127.0.0.1:8765` **AnkiConnect 双向同步**，并支持 **`.apkg` / Markdown / CSV / JSON** 导入导出。
 

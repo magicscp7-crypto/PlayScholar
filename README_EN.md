@@ -1,6 +1,6 @@
 # PlayScholar
 
-**Learn While Playing · Open-Source Floating Study Overlay, Skill-Learning & FSRS Companion (v1.0.3)**
+**Learn While Playing · Open-Source Floating Study Overlay, Skill-Learning & FSRS Companion (v1.1.0)**
 
 [简体中文](./README.md) | **English**
 
@@ -31,19 +31,35 @@ Built with **Tauri v2 + React + TypeScript + `ts-fsrs`**, it ships as a compact 
 
 <table>
   <tr>
-    <th align="center">Editorial Overview & FSRS Analytics</th>
+    <th align="center">Editorial Overview & Dual-Deck Course Table</th>
+    <th align="center">"Learn From Scratch" Dual-Pane Lecture Workbench & Stats</th>
+  </tr>
+  <tr>
+    <td align="center"><img src="./docs/assets/overview.png" alt="Editorial Overview and Dual-Deck Course Table" /></td>
+    <td align="center"><img src="./docs/assets/learn-workspace.png" alt="Learn From Scratch Dual-Pane Lecture Workbench and Stats" /></td>
+  </tr>
+  <tr>
+    <th align="center">Coverage Audit: Review Deck vs. Learn Deck Heatmaps</th>
+    <th align="center">Decks & Courseware Management (Pagination & Review Deck Badges)</th>
+  </tr>
+  <tr>
+    <td align="center"><img src="./docs/assets/audit-heatmap.png" alt="Coverage Audit Separate Review vs. Learn Heatmaps" /></td>
+    <td align="center"><img src="./docs/assets/decks.png" alt="Decks and Courseware Management with Pagination and Review Badges" /></td>
+  </tr>
+  <tr>
+    <th align="center">Game-Style Spotlight Interactive Tour</th>
+    <th align="center">Overlay Teach Mode (Markdown/Mermaid Rendering & Sequential Reveal)</th>
+  </tr>
+  <tr>
+    <td align="center"><img src="./docs/assets/tour-spotlight.png" alt="Game-Style Spotlight Interactive Tour" /></td>
+    <td align="center"><img src="./docs/assets/overlay-teach.png" alt="Overlay Teach Mode with Markdown/Mermaid Rendering and Sequential Reveal" /></td>
+  </tr>
+  <tr>
     <th align="center">3×3 Theme Matrix & Zero-Bundle Font Manager</th>
-  </tr>
-  <tr>
-    <td align="center"><img src="./docs/assets/overview.png" alt="Editorial Overview and FSRS Analytics" /></td>
-    <td align="center"><img src="./docs/assets/settings-theme.png" alt="3x3 Theme Matrix and Zero-Bundle Font Manager" /></td>
-  </tr>
-  <tr>
-    <th align="center">Decks & Courseware Management</th>
     <th align="center">Dynamic Examiner & 5-Stage Mastery Matrix</th>
   </tr>
   <tr>
-    <td align="center"><img src="./docs/assets/decks.png" alt="Decks and Courseware Management" /></td>
+    <td align="center"><img src="./docs/assets/settings-theme.png" alt="3x3 Theme Matrix and Zero-Bundle Font Manager" /></td>
     <td align="center"><img src="./docs/assets/dynamic-mastery.png" alt="Dynamic Examiner and Mastery Matrix" /></td>
   </tr>
   <tr>
@@ -65,14 +81,35 @@ Built with **Tauri v2 + React + TypeScript + `ts-fsrs`**, it ships as a compact 
 
 ---
 
-## Core Features (v1.0.3)
+## What's New in v1.1.0 (vs. v1.0.4)
 
-### 1. Editorial UI, 3×3 Palette Matrix & Zero-Bundle Fonts
+- **Course → Learn Deck / Review Deck Dual-Layer Isolation**: Share course PDFs and exam dates under a single course while keeping Learn Deck and Review Deck cards, FSRS schedules, and statistics 100% isolated, with independent deletion and progress reset.
+- **Learn From Scratch Workspace**: New 3-step creation wizard, dual-pane interactive lecture sheet (`Beat 1 Intuition → Beat 2 Core Principle → End-of-Lesson Check`), `[P.n]` slide peek previews, 4 authoring/import paths (Built-in API, Manual Bridge, MCP `save_curriculum_tree`, Mode B Markdown), dedicated progress/minute stats, and a collapsible slide coverage heatmap.
+- **Separate Review vs. Learn Coverage Heatmaps**: Track and compare per-page slide coverage independently for Review Decks and Learn Decks side by side in the Coverage Audit view.
+- **Overlay v1.1.0 Upgrades**: Zero-dependency, XSS-safe Markdown + Mermaid + KaTeX `<RichText>` renderer, single-key sequential `[Teach]` reveal chain respecting "Hide Chinese First", `answer_then_support` bilingual reveal order, lesson/step progress top bar (`1/14 节` + `2/5 步`), and smart Learn/Review deck selection in Overlay Config.
+- **Game-Style Spotlight Tours & UX Polish**: 5 built-in interactive spotlight tours, non-intrusive floating `?` `HelpTip` popovers, unified `PaginationBar` across views, and an automated i18n completeness test guard.
+- **SQLite-Persisted Voice Settings**: All TTS engine, voice, speed, and auto-read preferences now persist reliably in SQLite.
+
+---
+
+## Core Features (v1.1.0)
+
+### 1. Dual-Layer Course Isolation, Learn From Scratch & Coverage Audit
+- **Course → Learn Deck / Review Deck Dual-Layer Isolation**: Unify courseware PDFs and exam countdowns at the course level while keeping **Learn Decks** and **Review Decks** 100% isolated across cards, FSRS history, and stats—allowing independent progress resets or deck deletion without side effects.
+- **Learn From Scratch Workbench**:
+  - **3-Step Wizard & 4 Input Paths**: Build structured lesson curricula via **Built-in API**, **Manual Bridge**, **MCP (`save_curriculum_tree`)**, or **Mode B Markdown import**.
+  - **Dual-Pane Interactive Lecture Sheet & `[P.n]` Slide Peek**: Walk through `Beat 1 Intuition → Beat 2 Core Principle → End-of-Lesson Check` cleanly, and click any `[P.n]` reference to peek at the exact source slide.
+  - **Dedicated Learn Stats & Slide Heatmap**: Monitor lesson completion, lecture vs. check card counts, estimated remaining study minutes, and an inline collapsible slide coverage heatmap.
+- **Separate Review vs. Learn Coverage Heatmaps**: Inspect per-page slide coverage independently for Review Decks and Learn Decks side by side in the Coverage Audit view to catch missed slides immediately.
+
+### 2. Editorial UI, Spotlight Tours, 3×3 Palette Matrix & Zero-Bundle Fonts
+- **Game-Style Spotlight Interactive Tours & `HelpTip` Popovers**: Includes **5 built-in interactive tours** plus non-intrusive floating `?` `HelpTip` popovers across complex panels, unified `PaginationBar` filtering/paging throughout the app, and an automated i18n test guard.
 - **Editorial Design System**: Clean typographic hierarchy, calm contrast, and synchronized tokens across the main workspace and floating HUD progress bar.
 - **3×3 Palette Matrix**: Combine **3 Canvas Bases** (`Warm Paper / Charcoal`, `Slate Light / Night`, `Ink & Moss`) × **3 Accents** (`Ochre`, `Cobalt`, `Moss`) across **Light / Dark / Follow System** modes, with optional **split light/dark palette pairing**.
 - **Zero-Bundle Runtime Font Manager**: Uses your native system font stack by default (**0 MB added to the installer**). Import local `.ttf/.otf/.woff2` fonts or download verified open-source font packs on demand in one click (`IBM Plex Sans`, `JetBrains Mono`, `Inter`, `LXGW WenKai`, `Source Han Sans CN`).
 
-### 2. Anti-Cheat Safe Overlay & Smart Scene Trigger
+### 3. Anti-Cheat Safe Overlay (v1.1.0 Rich Rendering) & Smart Scene Trigger
+- **Overlay v1.1.0 RichText & Teach Mode**: Renders zero-dependency, XSS-safe **Markdown + Mermaid + KaTeX** via `<RichText>`; supports a single-key sequential `[Teach]` reveal chain respecting "Hide Chinese First", `answer_then_support` bilingual reveal order, a lesson/step top progress bar (`1/14 节` + `2/5 步`), and smart Learn/Review deck selection in Overlay Config.
 - **External Non-Activating HUD**: Built on standard Windows topmost transparent windows (`WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW`) so it never steals game focus.
 - **Click-Through Safety & 5 Layouts**: Full click-through lock by default with hold-`Alt` temporary unlock, 5 HUD layouts, and a **1-click on-demand hotkey sheet** that stays hidden until needed.
 - **Running Window Process Picker**: Lists active desktop applications while filtering Windows shell noise so binding a game `.exe` takes seconds.
@@ -80,7 +117,7 @@ Built with **Tauri v2 + React + TypeScript + `ts-fsrs`**, it ships as a compact 
 - **Visual `dHash` Sampling & Ranked Guard**: Computes 8×8 perceptual `dHash` + luma/saturation fingerprints (including switch-to-game auto-capture) alongside **High-APM Ranked Focus Guard** to suppress prompts during intense mechanical play.
 - **Opt-In Tactile & Session Feedback**: Optional **XInput controller micro-rumble** cues and an automatic **game-exit study summary report**.
 
-### 3. FSRS Scheduling, Review Safety & Dynamic Examiner
+### 4. FSRS Scheduling, Review Safety & Dynamic Examiner
 - **Dual-Track Cards & Crunch Mode**: Generates paired **Cloze** and **4-Option MCQ** cards per concept, independently scheduled via `ts-fsrs` with sibling burying and exam-countdown crunch mode.
 - **Offline 21-Parameter FSRS Optimizer**: Trains all 21 FSRS weights locally against your personal review log history without uploading data.
 - **5s Review Undo (`Ctrl+Alt+Z`)**: Instant 5-second rollback for mispressed ratings or accidental advances, restoring exact FSRS state.
@@ -88,16 +125,16 @@ Built with **Tauri v2 + React + TypeScript + `ts-fsrs`**, it ships as a compact 
 - **Dynamic Examiner 5-Stage Mastery Matrix**: Tracks concept progression (`Unseen → Fragile → Developing → Verified → Mastered`) via fresh multi-angle questions rather than static wording recall.
 - **Post-Match Wrong-Answer Drill & AI Misconception Micro-Diagnosis**: Automatically queues missed in-game cards (`Again`) into a closed-loop post-match review drill, with optional one-click **AI misconception micro-diagnosis** appendable directly to card explanations.
 
-### 4. Hands-Free Voice & Shadowing Mode
-- **Native Multi-Engine TTS**: Rust-native **Edge-TTS** (free, no key required, bilingual-ready, pre-cached) plus custom TTS endpoints and Windows SAPI offline fallback.
+### 5. Hands-Free Voice (SQLite-Persisted) & Shadowing Mode
+- **Native Multi-Engine TTS & SQLite Persistence**: Rust-native **Edge-TTS** (free, no key required, bilingual-ready, pre-cached) plus custom TTS endpoints and Windows SAPI offline fallback, with all voice settings **persisted in SQLite**.
 - **Quiz Voice Mode vs. Listening & Shadowing Mode**:
   - **Quiz Voice Mode**: Automated `Read Prompt → Think Pause → Reveal Answer & Explanation`.
   - **Listening & Shadowing Mode**: Dedicated normal/slow repeat cycles and metronome cues with **manual advance only (never auto-skips)** for focused listening and speaking drills.
 - **Read-Only WASAPI Game Audio Auto-Ducking**: Monitors game audio peak levels via read-only Windows WASAPI to automatically duck or pause study speech when in-game sound or voice comms spike.
 
-### 5. Zero-Python Import, Cloud Sync & Ecosystem
+### 6. Zero-Python Import, Cloud Sync & Ecosystem
 - **Local Document Parsing & 2-Stage Audit**: Parses **PDF / PPTX / DOCX** locally without Python, runs a 2-stage coverage heatmap audit to flag zero-concept slides for targeted vision rescan, and batches dual-track card generation.
-- **Bundled MCP Server (`playscholar-mcp`)**: Ships ready for **Claude Desktop / Cursor** integration so AI agents can structure study plans and author cards directly into your local database.
+- **Bundled MCP Server (`playscholar-mcp`)**: Ships ready for **Claude Desktop / Cursor** integration so AI agents can structure study plans, call `save_curriculum_tree` for Learn From Scratch curricula, and author cards directly into your local database.
 - **WebDAV Cloud Sync**: Bidirectional WebDAV sync with automatic secret scrubbing before upload and pre-pull local safety snapshots before restoring.
 - **AnkiConnect Bridge & Open Formats**: Bidirectional **AnkiConnect (`127.0.0.1:8765`)** integration plus import/export for **`.apkg`**, **Markdown**, **CSV**, and **JSON**.
 

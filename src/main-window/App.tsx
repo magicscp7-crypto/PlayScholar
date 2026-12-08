@@ -1557,6 +1557,9 @@ function AppWorkspace({ activeTab, setActiveTab }: AppWorkspaceProps) {
                       const examDays = computeExamDaysRemaining(course.examDate);
                       const hasLearnLessons = Boolean(course.learnDeckId) && course.lessonCount > 0;
                       const hasLearnDeckOnly = Boolean(course.learnDeckId) && course.lessonCount === 0;
+                      const learnDeck = course.learnDeckId
+                        ? decks.find((d) => d.id === course.learnDeckId)
+                        : undefined;
                       return (
                         <div
                           key={course.id}
@@ -1631,10 +1634,16 @@ function AppWorkspace({ activeTab, setActiveTab }: AppWorkspaceProps) {
                               }
                             >
                               {hasLearnLessons
-                                ? t("mainApp.learnStatusLessons", {
-                                    done: course.completedLessonCount,
-                                    total: course.lessonCount,
-                                  })
+                                ? learnDeck && learnDeck.cardCount > 0
+                                  ? t("mainApp.courseLearnWithChecks", {
+                                      completed: course.completedLessonCount,
+                                      total: course.lessonCount,
+                                      checks: learnDeck.cardCount,
+                                    })
+                                  : t("mainApp.learnStatusLessons", {
+                                      done: course.completedLessonCount,
+                                      total: course.lessonCount,
+                                    })
                                 : hasLearnDeckOnly
                                   ? t("mainApp.learnStatusEmpty")
                                   : t("mainApp.learnStatusNone")}

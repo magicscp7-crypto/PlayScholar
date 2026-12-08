@@ -287,4 +287,48 @@ describe("buildSmartOverlayQueue", () => {
     expect(res.backlogPaused).toBe(false);
     expect(res.items).toEqual([{ kind: "review_card", card: expect.objectContaining({ id: "r1" }) }]);
   });
+
+  it("advances lessonStepNumber and lessonStepTotal continuously across multiple bundles of the same lesson", () => {
+    const b1 = makeBundle(
+      "lesson-5",
+      [
+        makeStep("s1", "lesson-5", 0, "teach"),
+        makeStep("s2", "lesson-5", 1, "check_card"),
+      ],
+      { lessonStepTotal: 5, lessonStepCompleted: 0 },
+    );
+    const b2 = makeBundle(
+      "lesson-5",
+      [
+        makeStep("s3", "lesson-5", 2, "teach"),
+        makeStep("s4", "lesson-5", 3, "check_card"),
+        makeStep("s5", "lesson-5", 4, "boss_card"),
+      ],
+      { lessonStepTotal: 5, lessonStepCompleted: 0 },
+    );
+
+    const res = buildSmartOverlayQueue({
+      dueCards: [],
+      bundles: [b1, b2],
+      mode: "learn",
+      includeLearnInMixed: true,
+      reviewPerBundle: 2,
+      backlogThreshold: 10,
+    });
+
+    const stepItems = res.items.filter(
+      (item): item is Extract<typeof item, { kind: "curriculum_step" }> =>
+        item.kind === "curriculum_step",
+    );
+    expect(
+      stepItems.map((i) => `${i.bundleMeta.lessonStepNumber}/${i.bundleMeta.lessonStepTotal}`),
+    ).toEqual(["1/5", "2/5", "3/5", "4/5", "5/5"]);
+    expect(stepItems.map((i) => i.bundleMeta.isLastStepInLesson)).toEqual([
+      false,
+      false,
+      false,
+      false,
+      true,
+    ]);
+  });
 });

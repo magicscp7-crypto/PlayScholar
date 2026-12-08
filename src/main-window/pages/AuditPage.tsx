@@ -42,7 +42,16 @@ import {
   type KnowledgePointRecord,
   type StudyDepthMode,
 } from "../../shared/ipc/documents";
-import type { CardRecord, DeckRecord } from "../../shared/types";
+import type {
+  CardRecord,
+  CurriculumOverview,
+  CurriculumStepRecord,
+  DeckRecord,
+} from "../../shared/types";
+import {
+  computeLearnDocCoverage,
+  type LearnPageCoverageItem,
+} from "../../shared/curriculum/learnCoverage";
 import {
   runExamEvidenceRanking,
   runIndependentReverseAudit,
@@ -51,6 +60,8 @@ import {
 } from "../pipeline/aiPipeline";
 import {
   ensureCourseLearnDeck,
+  getCurriculumOverview,
+  getLessonSteps,
   saveCurriculumOutline,
   saveLessonGeneratedContent,
 } from "../../shared/ipc/curriculum";
@@ -103,6 +114,10 @@ export function AuditPage({
   const [pages, setPages] = useState<DocumentPageRecord[]>([]);
   const [points, setPoints] = useState<KnowledgePointRecord[]>([]);
   const [deckCards, setDeckCards] = useState<CardRecord[]>([]);
+  const [learnOverview, setLearnOverview] = useState<CurriculumOverview | null>(null);
+  const [learnStepsByLesson, setLearnStepsByLesson] = useState<
+    Record<string, CurriculumStepRecord[]>
+  >({});
   const [selectedPageNum, setSelectedPageNum] = useState<number>(1);
   const [selectedPageImg, setSelectedPageImg] = useState<string | null>(null);
 
@@ -147,6 +162,16 @@ export function AuditPage({
   const selectedReviewDeck = useMemo(
     () => reviewDecks.find((d) => d.id === targetDeckId) ?? reviewDecks[0] ?? null,
     [reviewDecks, targetDeckId],
+  );
+
+  const siblingLearnDeck = useMemo(
+    () =>
+      selectedReviewDeck?.courseId
+        ? decks.find(
+            (d) => d.courseId === selectedReviewDeck.courseId && d.deckKind === "learn",
+          ) ?? null
+        : null,
+    [decks, selectedReviewDeck],
   );
 
   const deckDocuments = useMemo(
@@ -205,6 +230,46 @@ export function AuditPage({
       if (unlisten) unlisten();
     };
   }, [refreshDeckCards]);
+
+  const learnLoadSeqRef = useRef(0);
+
+  const refreshLearnCoverage = useCallback(async () => {
+    const seq = ++learnLoadSeqRef.current;
+    if (!siblingLearnDeck?.id) {
+      setLearnOverview(null);
+      setLearnStepsByLesson({});
+      return;
+    }
+    try {
+      const overview = await getCurriculumOverview(siblingLearnDeck.id);
+      if (seq !== learnLoadSeqRef.current) return;
+      const allLessons = overview.modules.flatMap((m) => m.lessons);
+      const stepEntries = await Promise.all(
+        allLessons.map(async (lesson) => [lesson.id, await getLessonSteps(lesson.id)] as const),
+      );
+      if (seq !== learnLoadSeqRef.current) return;
+      setLearnOverview(overview);
+      setLearnStepsByLesson(Object.fromEntries(stepEntries));
+    } catch {
+      if (seq !== learnLoadSeqRef.current) return;
+      setLearnOverview(null);
+      setLearnStepsByLesson({});
+    }
+  }, [siblingLearnDeck?.id]);
+
+  useEffect(() => {
+    void refreshLearnCoverage();
+    let unlisten: (() => void) | undefined;
+    void subscribeDataChanged(() => {
+      void refreshLearnCoverage();
+    }).then((fn) => {
+      unlisten = fn;
+    });
+    return () => {
+      learnLoadSeqRef.current += 1;
+      if (unlisten) unlisten();
+    };
+  }, [refreshLearnCoverage]);
 
   useEffect(() => {
     if (activeDocId) {
@@ -353,6 +418,57 @@ export function AuditPage({
     () =>
       pages.filter((p) => p.audited && p.pageRole === "content" && p.kpCount === 0).length,
     [pages],
+  );
+
+  const learnCoverageByPage = useMemo(
+    () =>
+      activeDoc
+        ? computeLearnDocCoverage({
+            docId: activeDoc.id,
+            totalPages: activeDoc.totalPages || pages.length,
+            overview: learnOverview,
+            stepsByLessonId: learnStepsByLesson,
+          })
+        : new Map<number, LearnPageCoverageItem>(),
+    [activeDoc, pages.length, learnOverview, learnStepsByLesson],
+  );
+
+  const learnMetrics = useMemo(() => {
+    const totalPages = pages.length;
+    const coveredPages = pages.filter(
+      (p) => (learnCoverageByPage.get(p.pageNumber)?.totalCount ?? 0) > 0,
+    ).length;
+    const uniqueTeachIds = new Set<string>();
+    const uniqueCheckIds = new Set<string>();
+    const uniqueLessonIds = new Set<string>();
+    for (const item of learnCoverageByPage.values()) {
+      for (const s of item.teachSteps) uniqueTeachIds.add(s.id);
+      for (const s of item.checkSteps) uniqueCheckIds.add(s.id);
+      for (const l of item.lessons) uniqueLessonIds.add(l.id);
+    }
+    const teachCount = uniqueTeachIds.size;
+    const checkCount = uniqueCheckIds.size;
+    const uncoveredContentPages = pages.filter(
+      (p) =>
+        p.audited &&
+        p.pageRole === "content" &&
+        (learnCoverageByPage.get(p.pageNumber)?.totalCount ?? 0) === 0,
+    ).length;
+    return {
+      totalPages,
+      coveredPages,
+      coveragePct: totalPages > 0 ? Math.round((coveredPages / totalPages) * 100) : 0,
+      teachCount,
+      checkCount,
+      totalSteps: teachCount + checkCount,
+      lessonCount: uniqueLessonIds.size,
+      uncoveredContentPages,
+    };
+  }, [pages, learnCoverageByPage]);
+
+  const selectedPageLearnCoverage = useMemo(
+    () => learnCoverageByPage.get(selectedPageNum) ?? null,
+    [learnCoverageByPage, selectedPageNum],
   );
 
   const handleUploadFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -779,6 +895,7 @@ export function AuditPage({
       }
 
       await onRefreshDecks();
+      await refreshLearnCoverage();
       onOpenLearn?.(learnDeck.id);
     } catch (err) {
       setErrorMessage(err instanceof Error ? err.message : String(err));
@@ -1138,71 +1255,146 @@ export function AuditPage({
           </div>
 
           {/* 3-Metric Coverage Quality Audit Dashboard */}
-          <section className="grid grid-cols-3 gap-3">
-            <div className="rounded-xl border border-zinc-800/80 bg-zinc-900/40 p-3.5">
-              <div className="text-[11px] text-zinc-400">
-                {auditMetrics.auditedPages === 0 && auditMetrics.cardCoveredPages > 0
-                  ? t("auditPage.metricCardCoveredPages")
-                  : t("auditPage.metricPageAuditCoverage")}
+          {studyMode === "learn" ? (
+            <section className="grid grid-cols-3 gap-3">
+              <div className="rounded-xl border border-zinc-800/80 bg-zinc-900/40 p-3.5">
+                <div className="text-[11px] text-zinc-400">
+                  {t("auditPage.metricLearnCoveredPages")}
+                </div>
+                <div className="mt-1 flex items-baseline gap-2">
+                  <span className="text-lg font-semibold text-white tabular-nums">
+                    {learnMetrics.coveredPages}/{learnMetrics.totalPages}
+                  </span>
+                  <span className="text-xs text-[var(--ps-accent)] tabular-nums">
+                    {learnMetrics.coveragePct}%
+                  </span>
+                </div>
               </div>
-              <div className="mt-1 flex items-baseline gap-2">
-                <span className="text-lg font-semibold text-white tabular-nums">
+              <div className="rounded-xl border border-zinc-800/80 bg-zinc-900/40 p-3.5">
+                <div className="text-[11px] text-zinc-400">
+                  {t("auditPage.metricLearnSteps")}
+                </div>
+                <div className="mt-1 flex items-baseline gap-2">
+                  <span className="text-lg font-semibold text-white tabular-nums">
+                    {learnMetrics.totalSteps}
+                  </span>
+                  <span className="text-xs text-[var(--ps-positive)] tabular-nums">
+                    {t("auditPage.metricLearnStepsDetail", {
+                      teach: learnMetrics.teachCount,
+                      check: learnMetrics.checkCount,
+                    })}
+                  </span>
+                </div>
+              </div>
+              <div className="rounded-xl border border-zinc-800/80 bg-zinc-900/40 p-3.5">
+                <div className="flex items-center gap-1 text-[11px] text-zinc-400">
+                  <GraduationCap className="h-3.5 w-3.5 text-[var(--ps-accent)]" />
+                  <span>{t("auditPage.metricLearnLessons")}</span>
+                </div>
+                <div className="mt-1 flex items-baseline gap-2">
+                  <span className="text-lg font-semibold text-white tabular-nums">
+                    {t("auditPage.metricLearnLessonsUnit", { count: learnMetrics.lessonCount })}
+                  </span>
+                  <span
+                    className={`text-xs tabular-nums ${
+                      !siblingLearnDeck
+                        ? "text-[var(--ps-text-muted)]"
+                        : learnMetrics.uncoveredContentPages > 0
+                          ? "text-[var(--ps-warning)]"
+                          : "text-[var(--ps-positive)]"
+                    }`}
+                  >
+                    {!siblingLearnDeck
+                      ? t("auditPage.noLearnDeckYet")
+                      : learnMetrics.uncoveredContentPages > 0
+                        ? t("auditPage.metricLearnUncoveredCount", {
+                            count: learnMetrics.uncoveredContentPages,
+                          })
+                        : t("auditPage.metricLearnAllCovered")}
+                  </span>
+                </div>
+              </div>
+            </section>
+          ) : (
+            <section className="grid grid-cols-3 gap-3">
+              <div className="rounded-xl border border-zinc-800/80 bg-zinc-900/40 p-3.5">
+                <div className="text-[11px] text-zinc-400">
                   {auditMetrics.auditedPages === 0 && auditMetrics.cardCoveredPages > 0
-                    ? `${auditMetrics.cardCoveredPages}/${auditMetrics.totalPages}`
-                    : `${auditMetrics.auditedPages}/${auditMetrics.totalPages}`}
-                </span>
-                <span className="text-xs text-[var(--ps-accent)] tabular-nums">
-                  {auditMetrics.auditedPages === 0 && auditMetrics.cardCoveredPages > 0
-                    ? `${auditMetrics.effectivePagePct}%`
-                    : `${auditMetrics.pagePct}%`}
-                </span>
+                    ? t("auditPage.metricCardCoveredPages")
+                    : t("auditPage.metricPageAuditCoverage")}
+                </div>
+                <div className="mt-1 flex items-baseline gap-2">
+                  <span className="text-lg font-semibold text-white tabular-nums">
+                    {auditMetrics.auditedPages === 0 && auditMetrics.cardCoveredPages > 0
+                      ? `${auditMetrics.cardCoveredPages}/${auditMetrics.totalPages}`
+                      : `${auditMetrics.auditedPages}/${auditMetrics.totalPages}`}
+                  </span>
+                  <span className="text-xs text-[var(--ps-accent)] tabular-nums">
+                    {auditMetrics.auditedPages === 0 && auditMetrics.cardCoveredPages > 0
+                      ? `${auditMetrics.effectivePagePct}%`
+                      : `${auditMetrics.pagePct}%`}
+                  </span>
+                </div>
               </div>
-            </div>
-            <div className="rounded-xl border border-zinc-800/80 bg-zinc-900/40 p-3.5">
-              <div className="text-[11px] text-zinc-400">
-                {activePointsCount === 0 && totalMatchedCards > 0
-                  ? t("auditPage.metricLinkedCards")
-                  : t("auditPage.metricKpCoverage")}
-              </div>
-              <div className="mt-1 flex items-baseline gap-2">
-                <span className="text-lg font-semibold text-white tabular-nums">
+              <div className="rounded-xl border border-zinc-800/80 bg-zinc-900/40 p-3.5">
+                <div className="text-[11px] text-zinc-400">
                   {activePointsCount === 0 && totalMatchedCards > 0
-                    ? t("auditPage.metricLinkedCardsUnit", { count: totalMatchedCards })
-                    : `${auditMetrics.coveredKps}/${activePointsCount}`}
-                </span>
-                <span
-                  className={`text-xs tabular-nums ${
-                    auditMetrics.kpCoveragePct === 100 || (activePointsCount === 0 && totalMatchedCards > 0)
-                      ? "text-[var(--ps-positive)]"
-                      : "text-[var(--ps-warning)]"
-                  }`}
-                >
-                  {activePointsCount === 0 && totalMatchedCards > 0
-                    ? t("auditPage.metricLinkedPagesCount", { count: auditMetrics.cardCoveredPages })
-                    : `${auditMetrics.kpCoveragePct}%`}
-                </span>
+                    ? t("auditPage.metricLinkedCards")
+                    : t("auditPage.metricKpCoverage")}
+                </div>
+                <div className="mt-1 flex items-baseline gap-2">
+                  <span className="text-lg font-semibold text-white tabular-nums">
+                    {activePointsCount === 0 && totalMatchedCards > 0
+                      ? t("auditPage.metricLinkedCardsUnit", { count: totalMatchedCards })
+                      : `${auditMetrics.coveredKps}/${activePointsCount}`}
+                  </span>
+                  <span
+                    className={`text-xs tabular-nums ${
+                      auditMetrics.kpCoveragePct === 100 || (activePointsCount === 0 && totalMatchedCards > 0)
+                        ? "text-[var(--ps-positive)]"
+                        : "text-[var(--ps-warning)]"
+                    }`}
+                  >
+                    {activePointsCount === 0 && totalMatchedCards > 0
+                      ? t("auditPage.metricLinkedPagesCount", { count: auditMetrics.cardCoveredPages })
+                      : `${auditMetrics.kpCoveragePct}%`}
+                  </span>
+                </div>
               </div>
-            </div>
-            <div className="rounded-xl border border-zinc-800/80 bg-zinc-900/40 p-3.5">
-              <div className="flex items-center gap-1 text-[11px] text-zinc-400">
-                <ShieldCheck className="h-3.5 w-3.5 text-[var(--ps-positive)]" />
-                <span>{t("auditPage.metricGroundingPass")}</span>
+              <div className="rounded-xl border border-zinc-800/80 bg-zinc-900/40 p-3.5">
+                <div className="flex items-center gap-1 text-[11px] text-zinc-400">
+                  <ShieldCheck className="h-3.5 w-3.5 text-[var(--ps-positive)]" />
+                  <span>{t("auditPage.metricGroundingPass")}</span>
+                </div>
+                <div className="mt-1 flex items-baseline gap-2">
+                  <span className="text-lg font-semibold text-white tabular-nums">
+                    {auditMetrics.verifiedKps}/{activePointsCount}
+                  </span>
+                  <span className="text-xs text-[var(--ps-positive)] tabular-nums">
+                    {auditMetrics.groundingPct}%
+                  </span>
+                </div>
               </div>
-              <div className="mt-1 flex items-baseline gap-2">
-                <span className="text-lg font-semibold text-white tabular-nums">
-                  {auditMetrics.verifiedKps}/{activePointsCount}
-                </span>
-                <span className="text-xs text-[var(--ps-positive)] tabular-nums">
-                  {auditMetrics.groundingPct}%
-                </span>
-              </div>
-            </div>
-          </section>
+            </section>
+          )}
 
           {/* Page Coverage Heatmap Grid */}
           <section data-tour="audit-heatmap" className="space-y-2.5 rounded-xl border border-zinc-800/80 bg-zinc-900/40 p-4">
             <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-              <span className="font-medium text-zinc-200">{t("auditPage.heatmapTitle")}</span>
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="font-medium text-zinc-200">
+                  {studyMode === "learn"
+                    ? t("auditPage.heatmapTitleLearn")
+                    : t("auditPage.heatmapTitleExam")}
+                </span>
+                <span className="rounded-full border border-zinc-700/80 bg-zinc-800/80 px-2.5 py-0.5 text-[11px] text-zinc-300 tabular-nums">
+                  {t("auditPage.coverageComparisonPill", {
+                    examCovered: auditMetrics.cardCoveredPages,
+                    learnCovered: learnMetrics.coveredPages,
+                    total: pages.length,
+                  })}
+                </span>
+              </div>
               <div className="flex items-center gap-3 text-[11px] text-zinc-400">
                 <span className="flex items-center gap-1">
                   <span className="h-2.5 w-2.5 rounded-sm bg-emerald-500/60" />
@@ -1210,7 +1402,11 @@ export function AuditPage({
                 </span>
                 <span className="flex items-center gap-1 tabular-nums">
                   <span className="h-2.5 w-2.5 rounded-sm bg-rose-500/70" />
-                  {t("auditPage.legendAlert", { count: redAlertCount })}
+                  {studyMode === "learn"
+                    ? t("auditPage.legendUncoveredLearn", {
+                        count: learnMetrics.uncoveredContentPages,
+                      })
+                    : t("auditPage.legendAlert", { count: redAlertCount })}
                 </span>
                 <span className="flex items-center gap-1">
                   <span className="h-2.5 w-2.5 rounded-sm bg-zinc-700" />
@@ -1226,24 +1422,69 @@ export function AuditPage({
             <div className="grid grid-cols-10 gap-1.5 sm:grid-cols-12">
               {pages.map((p) => {
                 const isSelected = p.pageNumber === selectedPageNum;
-                const pageCardCount = matchedCardsByPage.get(p.pageNumber)?.length ?? 0;
                 const roleLabelMap: Record<string, string> = {
                   cover: t("auditPage.roleCover"),
                   toc: t("auditPage.roleToc"),
                   blank: t("auditPage.roleBlank"),
                 };
+
                 let style = "border-zinc-800 bg-zinc-950 text-zinc-400";
-                if (p.audited) {
-                  if (p.pageRole !== "content") {
+                let subLabel = "—";
+
+                if (studyMode === "learn") {
+                  const cov = learnCoverageByPage.get(p.pageNumber);
+                  const teachCount = cov?.teachSteps.length ?? 0;
+                  const checkCount = cov?.checkSteps.length ?? 0;
+                  const totalCov = cov?.totalCount ?? 0;
+
+                  if (totalCov > 0) {
+                    style = "border-emerald-500/40 bg-emerald-500/15 text-emerald-200";
+                    if (teachCount > 0 && checkCount > 0) {
+                      subLabel = t("auditPage.cellLearnSummary", {
+                        teach: teachCount,
+                        check: checkCount,
+                      });
+                    } else if (teachCount > 0) {
+                      subLabel = t("auditPage.cellLearnTeachOnly", { teach: teachCount });
+                    } else {
+                      subLabel = t("auditPage.cellLearnCheckOnly", { check: checkCount });
+                    }
+                  } else if (p.audited && p.pageRole !== "content") {
                     style = "border-zinc-700 bg-zinc-800/80 text-zinc-400";
-                  } else if (p.kpCount === 0 && pageCardCount === 0) {
+                    subLabel = roleLabelMap[p.pageRole] ?? t("auditPage.roleContent");
+                  } else if (p.audited && p.pageRole === "content") {
                     style = "border-rose-500/60 bg-rose-500/20 text-rose-200 font-semibold";
-                  } else {
+                    subLabel = t("auditPage.cellLearnUncovered");
+                  } else if (p.needsVision) {
+                    subLabel = t("auditPage.roleVision");
+                  }
+                } else {
+                  const pageCardCount = matchedCardsByPage.get(p.pageNumber)?.length ?? 0;
+                  if (p.audited) {
+                    if (p.pageRole !== "content") {
+                      style = "border-zinc-700 bg-zinc-800/80 text-zinc-400";
+                    } else if (p.kpCount === 0 && pageCardCount === 0) {
+                      style = "border-rose-500/60 bg-rose-500/20 text-rose-200 font-semibold";
+                    } else {
+                      style = "border-emerald-500/40 bg-emerald-500/15 text-emerald-200";
+                    }
+                  } else if (pageCardCount > 0) {
                     style = "border-emerald-500/40 bg-emerald-500/15 text-emerald-200";
                   }
-                } else if (pageCardCount > 0) {
-                  style = "border-emerald-500/40 bg-emerald-500/15 text-emerald-200";
+
+                  subLabel = !p.audited
+                    ? pageCardCount > 0
+                      ? t("auditPage.cellCards", { count: pageCardCount })
+                      : p.needsVision
+                        ? t("auditPage.roleVision")
+                        : "—"
+                    : p.pageRole !== "content"
+                      ? (roleLabelMap[p.pageRole] ?? t("auditPage.roleContent"))
+                      : pageCardCount > 0
+                        ? t("auditPage.cellKpsAndCards", { kps: p.kpCount, cards: pageCardCount })
+                        : t("auditPage.cellKps", { kps: p.kpCount });
                 }
+
                 return (
                   <button
                     key={p.id}
@@ -1254,17 +1495,7 @@ export function AuditPage({
                   >
                     <span>P.{p.pageNumber}</span>
                     <span className="text-[9px] text-[var(--ps-text-secondary)]">
-                      {!p.audited
-                        ? pageCardCount > 0
-                          ? t("auditPage.cellCards", { count: pageCardCount })
-                          : p.needsVision
-                            ? t("auditPage.roleVision")
-                            : "—"
-                        : p.pageRole !== "content"
-                          ? (roleLabelMap[p.pageRole] ?? t("auditPage.roleContent"))
-                          : pageCardCount > 0
-                            ? t("auditPage.cellKpsAndCards", { kps: p.kpCount, cards: pageCardCount })
-                            : t("auditPage.cellKps", { kps: p.kpCount })}
+                      {subLabel}
                     </span>
                   </button>
                 );
@@ -1272,7 +1503,7 @@ export function AuditPage({
             </div>
           </section>
 
-          {/* Split Inspector: Left = Real Slide Image, Right = Extracted KPs */}
+          {/* Split Inspector: Left = Real Slide Image, Right = Extracted KPs or Learn Coverage */}
           {selectedPage && (
             <div className="grid grid-cols-12 gap-5">
               <div className="col-span-6 space-y-2.5 rounded-xl border border-zinc-800/80 bg-zinc-900/40 p-4">
@@ -1303,7 +1534,141 @@ export function AuditPage({
                 )}
               </div>
 
-              <div className="col-span-6 space-y-2.5 rounded-xl border border-zinc-800/80 bg-zinc-900/40 p-4">
+              {studyMode === "learn" ? (
+                <div className="col-span-6 space-y-3 rounded-xl border border-zinc-800/80 bg-zinc-900/40 p-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <span className="font-medium text-zinc-200 tabular-nums">
+                      {t("auditPage.learnInspectorTitle", { page: selectedPage.pageNumber })}
+                    </span>
+                    <div className="flex items-center gap-2">
+                      <span className="text-[11px] text-zinc-500">
+                        {t("auditPage.pageRoleLabel", { role: selectedPage.pageRole })}
+                      </span>
+                      {siblingLearnDeck && onOpenLearn && (
+                        <button
+                          type="button"
+                          onClick={() => onOpenLearn(siblingLearnDeck.id)}
+                          className="ps-btn-secondary flex items-center gap-1 rounded-md px-2.5 py-1 text-[11px]"
+                        >
+                          <GraduationCap className="h-3.5 w-3.5 text-[var(--ps-accent)]" />
+                          <span>{t("auditPage.openLearnDeckBtn")}</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {!selectedPageLearnCoverage || selectedPageLearnCoverage.totalCount === 0 ? (
+                    <div className="space-y-2 rounded-lg border border-dashed border-zinc-800 p-6 text-center text-xs text-zinc-400">
+                      <p className="font-medium text-zinc-300">{t("auditPage.learnPageEmpty")}</p>
+                      <p className="text-[11px] text-zinc-500">{t("auditPage.learnPageEmptyHint")}</p>
+                    </div>
+                  ) : (
+                    <div className="max-h-[28rem] space-y-3 overflow-y-auto pr-1">
+                      <div className="space-y-1.5">
+                        <div className="text-[11px] font-medium text-zinc-400 tabular-nums">
+                          {t("auditPage.learnLessonsCoveringTitle", {
+                            count: selectedPageLearnCoverage.lessons.length,
+                          })}
+                        </div>
+                        <div className="flex flex-wrap gap-1.5">
+                          {selectedPageLearnCoverage.lessons.map((lesson) => (
+                            <span
+                              key={lesson.id}
+                              className="inline-flex items-center gap-1.5 rounded-md border border-[var(--ps-accent)]/30 bg-[var(--ps-accent-soft)] px-2.5 py-1 text-[11px] text-[var(--ps-text)]"
+                            >
+                              <GraduationCap className="h-3 w-3 shrink-0 text-[var(--ps-accent)]" />
+                              <span>{lesson.title}</span>
+                            </span>
+                          ))}
+                        </div>
+                      </div>
+
+                      {selectedPageLearnCoverage.teachSteps.length > 0 && (
+                        <div className="space-y-1.5 border-t border-zinc-800 pt-2.5">
+                          <div className="text-[11px] font-medium text-zinc-300 tabular-nums">
+                            {t("auditPage.learnTeachStepsTitle", {
+                              count: selectedPageLearnCoverage.teachSteps.length,
+                            })}
+                          </div>
+                          <div className="space-y-1.5">
+                            {selectedPageLearnCoverage.teachSteps.map((step) => (
+                              <div
+                                key={step.id}
+                                className="rounded-lg border border-[var(--ps-hairline-strong)] bg-[var(--ps-card)] p-2.5 text-xs"
+                              >
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <span className="rounded border border-emerald-500/40 bg-emerald-500/15 px-1.5 py-0.5 font-mono text-[10px] font-medium text-emerald-200">
+                                    {step.stepType === "rescue_teach"
+                                      ? t("auditPage.learnBadgeRescue")
+                                      : t("auditPage.learnBadgeTeach")}
+                                  </span>
+                                  {step.cognitiveTier && (
+                                    <span className="rounded border border-[var(--ps-hairline)] bg-[var(--ps-raised)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--ps-text-secondary)]">
+                                      {step.cognitiveTier}
+                                    </span>
+                                  )}
+                                  <span className="font-medium text-[var(--ps-text)]">
+                                    {step.title}
+                                  </span>
+                                </div>
+                                {(step.keyTakeaway || step.bodyMarkdown) && (
+                                  <div className="mt-1.5 line-clamp-2 text-[11px] text-zinc-300">
+                                    <RichText
+                                      text={step.keyTakeaway || step.bodyMarkdown}
+                                      revealCloze
+                                    />
+                                  </div>
+                                )}
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+
+                      {selectedPageLearnCoverage.checkSteps.length > 0 && (
+                        <div className="space-y-1.5 border-t border-zinc-800 pt-2.5">
+                          <div className="text-[11px] font-medium text-zinc-300 tabular-nums">
+                            {t("auditPage.learnCheckStepsTitle", {
+                              count: selectedPageLearnCoverage.checkSteps.length,
+                            })}
+                          </div>
+                          <div className="space-y-1.5">
+                            {selectedPageLearnCoverage.checkSteps.map((step) => (
+                              <div
+                                key={step.id}
+                                className="rounded-lg border border-zinc-800 bg-zinc-950/60 px-2.5 py-2 text-[11px]"
+                              >
+                                <div className="mb-1 flex items-center gap-1.5 text-[10px]">
+                                  <span className="rounded border border-[var(--ps-accent)]/40 bg-[var(--ps-accent-soft)] px-1.5 py-0.5 font-mono font-medium text-[var(--ps-text)]">
+                                    {step.stepType === "boss_card"
+                                      ? t("auditPage.learnBadgeBoss")
+                                      : t("auditPage.learnBadgeCheck")}
+                                  </span>
+                                  {step.cognitiveTier && (
+                                    <span className="rounded border border-[var(--ps-hairline)] bg-[var(--ps-raised)] px-1.5 py-0.5 font-mono text-[var(--ps-text-secondary)]">
+                                      {step.cognitiveTier}
+                                    </span>
+                                  )}
+                                  {step.title && (
+                                    <span className="truncate text-zinc-400">{step.title}</span>
+                                  )}
+                                </div>
+                                <div className="line-clamp-3 text-zinc-200">
+                                  <RichText
+                                    text={step.card?.question || step.microPrompt || step.title}
+                                    revealCloze={false}
+                                  />
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              ) : (
+                <div className="col-span-6 space-y-2.5 rounded-xl border border-zinc-800/80 bg-zinc-900/40 p-4">
                 <div className="flex items-center justify-between text-xs">
                   <span className="font-medium text-zinc-200 tabular-nums">
                     {t("auditPage.extractedKpsTitle", { count: selectedPagePoints.length })}
@@ -1459,7 +1824,8 @@ export function AuditPage({
                     </div>
                   </div>
                 )}
-              </div>
+                </div>
+              )}
             </div>
           )}
         </>

@@ -9,11 +9,14 @@ import {
   ChevronDown,
   ChevronRight,
   ChevronUp,
+  Clock,
   Compass,
+  ExternalLink,
   FileText,
   FileUp,
   GraduationCap,
   HelpCircle,
+  LayoutGrid,
   Lightbulb,
   Loader2,
   Lock,
@@ -31,6 +34,10 @@ import {
 import { loadVoiceSettings, speakText, stopAllSpeech } from "../../shared/audio/ttsEngine";
 import { HelpTip } from "../../shared/components/HelpTip";
 import { RichText } from "../../shared/components/RichText";
+import {
+  computeLearnDocCoverage,
+  type LearnPageCoverageItem,
+} from "../../shared/curriculum/learnCoverage";
 import { scheduleCardReview } from "../../shared/fsrs/scheduler";
 import {
   completeCurriculumLesson,
@@ -195,6 +202,14 @@ export function LearnPage({
     pageNumber: number;
   } | null>(null);
   const [slidePreviewUrl, setSlidePreviewUrl] = useState<string | null>(null);
+
+  // Collapsible Learn Deck Slide Coverage Strip state
+  const [coverageOpen, setCoverageOpen] = useState(false);
+  const [coverageDocId, setCoverageDocId] = useState("");
+  const [allLessonStepsById, setAllLessonStepsById] = useState<
+    Record<string, CurriculumStepRecord[]>
+  >({});
+  const [coverageLoading, setCoverageLoading] = useState(false);
 
   // End-of-lesson check state
   const [checkIdx, setCheckIdx] = useState(0);
@@ -1118,6 +1133,135 @@ export function LearnPage({
     () => (overview ? overview.modules.flatMap((m) => m.lessons) : []),
     [overview],
   );
+  const availableDocs = useMemo(() => {
+    if (!activeCourse) return [];
+    const lessonDocIds = new Set(
+      allLessonsFlat
+        .map((l) => l.documentId)
+        .filter((id): id is string => Boolean(id)),
+    );
+    return allDocuments.filter(
+      (doc) =>
+        doc.courseId === activeCourse.id ||
+        (activeCourse.reviewDeckId && doc.deckId === activeCourse.reviewDeckId) ||
+        (activeCourse.learnDeckId && doc.deckId === activeCourse.learnDeckId) ||
+        lessonDocIds.has(doc.id),
+    );
+  }, [activeCourse, allDocuments, allLessonsFlat]);
+
+  useEffect(() => {
+    setAllLessonStepsById({});
+  }, [activeLearnDeckId]);
+
+  useEffect(() => {
+    if (availableDocs.length === 0) {
+      if (coverageDocId !== "") setCoverageDocId("");
+      return;
+    }
+    if (!coverageDocId || !availableDocs.some((d) => d.id === coverageDocId)) {
+      setCoverageDocId(availableDocs[0].id);
+    }
+  }, [availableDocs, coverageDocId]);
+
+  useEffect(() => {
+    if (!coverageOpen || !overview || overview.totalLessons === 0) return;
+    if (allLessonsFlat.length === 0) {
+      setAllLessonStepsById({});
+      return;
+    }
+    let cancelled = false;
+    setCoverageLoading(true);
+    void Promise.all(
+      allLessonsFlat.map(async (les) => [les.id, await getLessonSteps(les.id)] as const),
+    )
+      .then((entries) => {
+        if (cancelled) return;
+        const nextMap: Record<string, CurriculumStepRecord[]> = {};
+        for (const [id, steps] of entries) {
+          nextMap[id] = steps;
+        }
+        setAllLessonStepsById(nextMap);
+      })
+      .catch(() => {
+        // preserve previous map on transient error
+      })
+      .finally(() => {
+        if (!cancelled) setCoverageLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [coverageOpen, overview, allLessonsFlat]);
+
+  const activeCoverageDoc = useMemo(
+    () => availableDocs.find((d) => d.id === coverageDocId) ?? availableDocs[0] ?? null,
+    [availableDocs, coverageDocId],
+  );
+
+  const effectiveStepsByLessonId = useMemo(() => {
+    if (!activeLesson || lessonSteps.length === 0) return allLessonStepsById;
+    return { ...allLessonStepsById, [activeLesson.id]: lessonSteps };
+  }, [allLessonStepsById, activeLesson, lessonSteps]);
+
+  const learnCoverageByPage = useMemo(() => {
+    if (!coverageOpen || !activeCoverageDoc || !overview) {
+      return new Map<number, LearnPageCoverageItem>();
+    }
+    return computeLearnDocCoverage({
+      docId: activeCoverageDoc.id,
+      totalPages: activeCoverageDoc.totalPages,
+      overview,
+      stepsByLessonId: effectiveStepsByLessonId,
+    });
+  }, [coverageOpen, activeCoverageDoc, overview, effectiveStepsByLessonId]);
+
+  const coverageStats = useMemo(() => {
+    const total = activeCoverageDoc?.totalPages ?? 0;
+    const covered = learnCoverageByPage.size;
+    const pct = total > 0 ? Math.round((covered / total) * 100) : 0;
+    return { covered, total, pct };
+  }, [activeCoverageDoc, learnCoverageByPage]);
+
+  const courseStats = useMemo(() => {
+    if (!overview) return null;
+    const allLessons = overview.modules.flatMap((m) => m.lessons);
+    const completedLessons = overview.completedLessons;
+    const totalLessons = overview.totalLessons;
+    const lessonPct =
+      totalLessons > 0 ? Math.round((completedLessons / totalLessons) * 100) : 0;
+    const totalCheckCards = allLessons.reduce((acc, l) => acc + (l.cardCount ?? 0), 0);
+    const totalTeachSteps = allLessons.reduce(
+      (acc, l) => acc + Math.max(0, (l.stepCount ?? 0) - (l.cardCount ?? 0)),
+      0,
+    );
+    const remainingMinutes = allLessons
+      .filter((l) => l.status !== "completed")
+      .reduce((acc, l) => acc + (l.estimatedMinutes ?? 5), 0);
+    return {
+      completedLessons,
+      totalLessons,
+      lessonPct,
+      totalCheckCards,
+      totalTeachSteps,
+      remainingMinutes,
+    };
+  }, [overview]);
+
+  const handleSelectCoveragePage = useCallback(
+    async (docId: string, pageNumber: number, cov?: LearnPageCoverageItem) => {
+      if (cov && cov.lessons.length > 0) {
+        const targetLesson = cov.lessons[0];
+        if (targetLesson.status === "locked") {
+          await unlockCurriculumLesson(targetLesson.id, false);
+          await openLessonSheet({ ...targetLesson, status: "available" });
+        } else if (activeLesson?.id !== targetLesson.id) {
+          await openLessonSheet(targetLesson);
+        }
+      }
+      setActiveSlidePage({ docId, pageNumber });
+    },
+    [activeLesson?.id, openLessonSheet],
+  );
   const hasOutlineOnlyLessons = allLessonsFlat.some((l) => l.generationStatus === "outline_only");
   const nextUnlockedLesson =
     completionResult?.unlockedLessonId
@@ -1268,6 +1412,23 @@ export function LearnPage({
             >
               <Play className="h-3.5 w-3.5 text-[var(--ps-accent)]" />
               <span>{t("learn.openInOverlay")}</span>
+            </button>
+          )}
+
+          {hasCourses && activeCourse && overview && availableDocs.length > 0 && (
+            <button
+              type="button"
+              onClick={() => {
+                if (!coverageOpen && wizardOpen) setWizardOpen(false);
+                setCoverageOpen((v) => !v);
+              }}
+              aria-expanded={coverageOpen}
+              className={`ps-btn-secondary flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-3 text-xs font-medium ${
+                coverageOpen ? "ring-1 ring-[var(--ps-accent)]" : ""
+              }`}
+            >
+              <LayoutGrid className="h-3.5 w-3.5 text-[var(--ps-accent)]" />
+              <span>{t("learn.coverage.toggleBtn")}</span>
             </button>
           )}
 
@@ -1791,8 +1952,254 @@ export function LearnPage({
           {t("mainApp.loadingPage")}
         </div>
       ) : overview && overview.totalLessons > 0 ? (
-        /* Dual-Pane Workspace: Left Course Outline + Right Interactive Lecture Sheet */
-        <div className="flex flex-col gap-5 lg:flex-row lg:items-start">
+        <div className="space-y-4">
+          {hasCourses && activeCourse && overview && !wizardOpen && courseStats && (
+            <div className="flex flex-wrap items-center gap-2">
+              <div
+                className="inline-flex items-center gap-2 rounded-full border px-2.5 py-1 text-[11px] tabular-nums"
+                style={{
+                  borderColor: "var(--ps-hairline)",
+                  backgroundColor: "var(--ps-card)",
+                  color: "var(--ps-text-secondary)",
+                }}
+              >
+                <span>
+                  {t("learn.stats.lessons", {
+                    completed: courseStats.completedLessons,
+                    total: courseStats.totalLessons,
+                    pct: courseStats.lessonPct,
+                  })}
+                </span>
+                <span className="h-1.5 w-14 overflow-hidden rounded-full bg-[var(--ps-raised)]">
+                  <span
+                    className="block h-full rounded-full bg-[var(--ps-accent)] transition-all"
+                    style={{ width: `${courseStats.lessonPct}%` }}
+                  />
+                </span>
+              </div>
+
+              <div
+                className="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] tabular-nums"
+                style={{
+                  borderColor: "var(--ps-hairline)",
+                  backgroundColor: "var(--ps-card)",
+                  color: "var(--ps-text-secondary)",
+                }}
+              >
+                <BookOpen className="h-3 w-3 text-[var(--ps-accent)]" />
+                <span>
+                  {t("learn.stats.content", {
+                    teach: courseStats.totalTeachSteps,
+                    checks: courseStats.totalCheckCards,
+                  })}
+                </span>
+              </div>
+
+              {courseStats.remainingMinutes > 0 ? (
+                <div
+                  className="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] tabular-nums"
+                  style={{
+                    borderColor: "var(--ps-hairline)",
+                    backgroundColor: "var(--ps-card)",
+                    color: "var(--ps-text-secondary)",
+                  }}
+                >
+                  <Clock className="h-3 w-3 text-[var(--ps-text-muted)]" />
+                  <span>
+                    {t("learn.stats.remainingMin", {
+                      minutes: courseStats.remainingMinutes,
+                    })}
+                  </span>
+                </div>
+              ) : courseStats.totalLessons > 0 ? (
+                <div
+                  className="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-medium tabular-nums"
+                  style={{
+                    borderColor: "color-mix(in srgb, var(--ps-positive) 40%, transparent)",
+                    backgroundColor: "var(--ps-positive-soft)",
+                    color: "var(--ps-positive)",
+                  }}
+                >
+                  <span>{t("learn.stats.allDone")}</span>
+                </div>
+              ) : null}
+
+              {availableDocs.length > 0 &&
+                coverageStats.total > 0 &&
+                coverageOpen &&
+                !coverageLoading && (
+                  <div
+                    className="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] tabular-nums"
+                    style={{
+                      borderColor: "var(--ps-hairline)",
+                      backgroundColor: "var(--ps-card)",
+                      color: "var(--ps-text-secondary)",
+                    }}
+                  >
+                    <LayoutGrid className="h-3 w-3 text-[var(--ps-positive)]" />
+                    <span>
+                      {t("learn.coverage.ratio", {
+                        covered: coverageStats.covered,
+                        total: coverageStats.total,
+                        pct: coverageStats.pct,
+                      })}
+                    </span>
+                  </div>
+                )}
+            </div>
+          )}
+
+          {coverageOpen && activeCourse && availableDocs.length > 0 && (
+            <section className="ps-surface-card space-y-3 p-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--ps-text)]">
+                    <LayoutGrid className="h-4 w-4 text-[var(--ps-accent)]" />
+                    <span>{t("learn.coverage.title")}</span>
+                  </div>
+                  {activeCoverageDoc && (
+                    <span
+                      className="inline-flex items-center rounded-full border px-2 py-0.5 text-[11px] font-medium tabular-nums"
+                      style={{
+                        borderColor: "color-mix(in srgb, var(--ps-positive) 40%, transparent)",
+                        backgroundColor: "var(--ps-positive-soft)",
+                        color: "var(--ps-positive)",
+                      }}
+                    >
+                      {t("learn.coverage.ratio", {
+                        covered: coverageStats.covered,
+                        total: coverageStats.total,
+                        pct: coverageStats.pct,
+                      })}
+                    </span>
+                  )}
+                </div>
+
+                <div className="flex flex-wrap items-center gap-3">
+                  <div className="flex items-center gap-2.5 text-[11px] text-[var(--ps-text-secondary)]">
+                    <span className="flex items-center gap-1">
+                      <span className="h-2.5 w-2.5 rounded-sm bg-emerald-500/60" />
+                      {t("learn.coverage.legendCovered")}
+                    </span>
+                    <span className="flex items-center gap-1">
+                      <span className="h-2.5 w-2.5 rounded-sm border border-[var(--ps-hairline-strong)] bg-[var(--ps-raised)]" />
+                      {t("learn.coverage.legendUncovered")}
+                    </span>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => onNavigateTab("audit")}
+                    className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium text-[var(--ps-accent)] transition hover:bg-[var(--ps-accent-soft)]"
+                  >
+                    <span>{t("learn.coverage.openAuditBtn")}</span>
+                    <ExternalLink className="h-3 w-3" />
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setCoverageOpen(false)}
+                    className="rounded-md p-1 text-[var(--ps-text-muted)] transition hover:bg-[var(--ps-raised)] hover:text-[var(--ps-text)]"
+                    aria-label={t("learn.cancel")}
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {availableDocs.map((doc) => {
+                    const isSelected = activeCoverageDoc?.id === doc.id;
+                    return (
+                      <button
+                        key={doc.id}
+                        type="button"
+                        onClick={() => setCoverageDocId(doc.id)}
+                        title={doc.filename}
+                        className={`flex max-w-[240px] items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11px] transition ${
+                          isSelected
+                            ? "border-[var(--ps-accent)] bg-[var(--ps-accent-soft)] font-medium text-[var(--ps-text)]"
+                            : "border-[var(--ps-hairline)] bg-[var(--ps-raised)] text-[var(--ps-text-secondary)] hover:border-[var(--ps-hairline-strong)]"
+                        }`}
+                      >
+                        <FileText className="h-3 w-3 shrink-0 text-[var(--ps-info)]" />
+                        <span className="truncate">{doc.filename}</span>
+                        <span className="shrink-0 font-mono text-[10px] opacity-75">
+                          {doc.totalPages}p
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+                <span className="text-[11px] text-[var(--ps-text-muted)]">
+                  {t("learn.coverage.independentNote")}
+                </span>
+              </div>
+
+              {coverageLoading && Object.keys(allLessonStepsById).length === 0 ? (
+                <div className="flex items-center justify-center gap-2 py-6 text-xs text-[var(--ps-text-muted)]">
+                  <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--ps-accent)]" />
+                  <span>{t("learn.coverage.loading")}</span>
+                </div>
+              ) : !activeCoverageDoc || activeCoverageDoc.totalPages <= 0 ? (
+                <div className="py-4 text-center text-xs text-[var(--ps-text-muted)]">
+                  {t("learn.coverage.noDocs")}
+                </div>
+              ) : (
+                <div className="grid grid-cols-10 gap-1.5 sm:grid-cols-14">
+                  {Array.from(
+                    { length: activeCoverageDoc.totalPages },
+                    (_, idx) => idx + 1,
+                  ).map((pageNum) => {
+                    const cov = learnCoverageByPage.get(pageNum);
+                    const isCovered = Boolean(cov && cov.totalCount > 0);
+                    const isSelectedSlide =
+                      activeSlidePage?.docId === activeCoverageDoc.id &&
+                      activeSlidePage?.pageNumber === pageNum;
+                    const tooltip =
+                      isCovered && cov
+                        ? `P.${pageNum} · ${cov.lessons.map((l) => l.title).join(" / ")} (${t(
+                            "learn.coverage.cellCounts",
+                            {
+                              teach: cov.teachSteps.length,
+                              check: cov.checkSteps.length,
+                            },
+                          )})`
+                        : `P.${pageNum}`;
+                    return (
+                      <button
+                        key={pageNum}
+                        type="button"
+                        title={tooltip}
+                        onClick={() =>
+                          void handleSelectCoveragePage(activeCoverageDoc.id, pageNum, cov)
+                        }
+                        className={`flex flex-col items-center justify-center rounded-md border py-1 text-[11px] tabular-nums transition ${
+                          isCovered
+                            ? "border-emerald-500/45 bg-emerald-500/15 text-emerald-200 hover:bg-emerald-500/25"
+                            : "border-[var(--ps-hairline)] bg-[var(--ps-raised)] text-[var(--ps-text-muted)] hover:border-[var(--ps-hairline-strong)] hover:text-[var(--ps-text-secondary)]"
+                        } ${isSelectedSlide ? "ring-2 ring-[var(--ps-accent)]" : ""}`}
+                      >
+                        <span className="font-mono text-[10.5px]">P.{pageNum}</span>
+                        <span className="max-w-full truncate px-0.5 text-[9px] opacity-85">
+                          {isCovered && cov
+                            ? t("learn.coverage.cellCounts", {
+                                teach: cov.teachSteps.length,
+                                check: cov.checkSteps.length,
+                              })
+                            : "—"}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </section>
+          )}
+
+          {/* Dual-Pane Workspace: Left Course Outline + Right Interactive Lecture Sheet */}
+          <div className="flex flex-col gap-5 lg:flex-row lg:items-start">
           {/* Left Course TOC Rail */}
           <aside data-tour="learn-toc" className="ps-surface-card w-full shrink-0 space-y-3 p-4 lg:sticky lg:top-6 lg:w-[280px]">
             <div className="flex items-center justify-between gap-2">
@@ -1835,6 +2242,14 @@ export function LearnPage({
                 filteredModules.map((mod, mIdx) => {
                   const isCollapsed =
                     Boolean(collapsedModules[mod.id]) && !tocSearch.trim();
+                  const modTeach = mod.lessons.reduce(
+                    (s, l) => s + Math.max(0, (l.stepCount ?? 0) - (l.cardCount ?? 0)),
+                    0,
+                  );
+                  const modChecks = mod.lessons.reduce(
+                    (s, l) => s + (l.cardCount ?? 0),
+                    0,
+                  );
                   return (
                     <div
                       key={mod.id}
@@ -1849,16 +2264,25 @@ export function LearnPage({
                               [mod.id]: !prev[mod.id],
                             }))
                           }
-                          className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
+                          className="flex min-w-0 flex-1 items-start gap-1.5 text-left"
                         >
                           {isCollapsed ? (
-                            <ChevronRight className="h-3.5 w-3.5 shrink-0 text-[var(--ps-text-muted)]" />
+                            <ChevronRight className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--ps-text-muted)]" />
                           ) : (
-                            <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[var(--ps-text-muted)]" />
+                            <ChevronDown className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--ps-text-muted)]" />
                           )}
-                          <span className="truncate text-xs font-semibold text-[var(--ps-text)]">
-                            {mIdx + 1}. {mod.title}
-                          </span>
+                          <div className="min-w-0 flex-1">
+                            <div className="truncate text-xs font-semibold text-[var(--ps-text)]">
+                              {mIdx + 1}. {mod.title}
+                            </div>
+                            <div className="mt-0.5 truncate text-[10px] tabular-nums text-[var(--ps-text-muted)]">
+                              {t("learn.stats.moduleMini", {
+                                lessons: mod.lessons.length,
+                                teach: modTeach,
+                                checks: modChecks,
+                              })}
+                            </div>
+                          </div>
                         </button>
                         {confirmDeleteModId === mod.id ? (
                           <div className="flex shrink-0 items-center gap-1">
@@ -2603,6 +3027,7 @@ export function LearnPage({
                 {t("learn.tocTitle")}
               </div>
             )}
+          </div>
           </div>
         </div>
       ) : null}

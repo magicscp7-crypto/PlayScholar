@@ -12,6 +12,8 @@ export interface OverlayCurriculumBundleMeta {
   lessonKind: string;
   lessonStepTotal: number;
   lessonStepCompleted: number;
+  /** 1-based step position across the whole lesson (e.g. 1..5). */
+  lessonStepNumber: number;
   bundleId: string;
   bundleStepIndex: number;
   bundleStepTotal: number;
@@ -60,6 +62,7 @@ export function buildSmartOverlayQueue(
 
   const dueCount = dueCards.length;
   const lessonSeenCounts = new Map<string, number>();
+  const seenByLesson = new Map<string, number>();
 
   const pushBundle = (
     items: OverlayQueueItem[],
@@ -78,6 +81,14 @@ export function buildSmartOverlayQueue(
       seenInLesson += 1;
       lessonSeenCounts.set(bundle.lessonId, seenInLesson);
 
+      const stepOffset = seenByLesson.get(bundle.lessonId) ?? 0;
+      seenByLesson.set(bundle.lessonId, stepOffset + 1);
+      const total = Math.max(1, bundle.lessonStepTotal || bundle.steps.length);
+      const lessonStepNumber = Math.min(
+        total,
+        (bundle.lessonStepCompleted ?? 0) + stepOffset + 1,
+      );
+
       const effectiveTotal =
         bundle.lessonStepTotal > 0 ? bundle.lessonStepTotal : bundleStepTotal;
       const isLastStepInLesson =
@@ -92,8 +103,9 @@ export function buildSmartOverlayQueue(
           lessonTitle: bundle.lessonTitle,
           moduleTitle: bundle.moduleTitle,
           lessonKind: bundle.lessonKind,
-          lessonStepTotal: bundle.lessonStepTotal,
+          lessonStepTotal: total,
           lessonStepCompleted: bundle.lessonStepCompleted,
+          lessonStepNumber,
           bundleId,
           bundleStepIndex: stepIdx,
           bundleStepTotal,
