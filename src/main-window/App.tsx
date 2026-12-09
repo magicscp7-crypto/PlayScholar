@@ -83,7 +83,11 @@ import type { NavTab, TourId } from "./tour/tourTypes";
 import { UpdateModal } from "./components/UpdateModal";
 import {
   checkForAppUpdate,
+  getAppRuntimeInfo,
+  getFallbackAppVersion,
   getSkippedUpdateVersion,
+  shouldAutoCheckUpdates,
+  type AppRuntimeInfo,
   type AvailableUpdateInfo,
 } from "../shared/updater/appUpdater";
 import { OverlayConfigModal } from "./components/OverlayConfigModal";
@@ -138,6 +142,9 @@ const ProfilesPage = lazy(() =>
 const SettingsPage = lazy(() =>
   import("./pages/SettingsPage").then((m) => ({ default: m.SettingsPage })),
 );
+const SaoAppShell = lazy(() =>
+  import("../sao-theme/SaoAppShell").then((m) => ({ default: m.SaoAppShell })),
+);
 
 export function App() {
   const [activeTab, setActiveTab] = useState<NavTab>("dashboard");
@@ -169,6 +176,13 @@ function AppWorkspace({ activeTab, setActiveTab }: AppWorkspaceProps) {
   const [availableUpdate, setAvailableUpdate] = useState<AvailableUpdateInfo | null>(null);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [updateCheckNotice, setUpdateCheckNotice] = useState<string | null>(null);
+  const [runtimeInfo, setRuntimeInfo] = useState<AppRuntimeInfo>({
+    version: getFallbackAppVersion(),
+    isDev: Boolean(import.meta.env?.DEV),
+    isWorkspaceOrPortable: false,
+    canAutoUpdate: !import.meta.env?.DEV,
+    exeDir: "",
+  });
   const [courses, setCourses] = useState<CourseRecord[]>([]);
   const [decks, setDecks] = useState<DeckRecord[]>([]);
   const [profiles, setProfiles] = useState<GameProfileRecord[]>([]);
@@ -285,20 +299,32 @@ function AppWorkspace({ activeTab, setActiveTab }: AppWorkspaceProps) {
       ? activeTab
       : null;
 
-  // Silent startup update check (3s after launch so startup remains instant)
+  // Hydrate runtime version/environment and run silent startup update check ONLY for installed release builds
   useEffect(() => {
-    const timer = window.setTimeout(() => {
-      void checkForAppUpdate()
-        .then((info) => {
-          if (info && info.version !== getSkippedUpdateVersion()) {
-            setAvailableUpdate(info);
-          }
-        })
-        .catch(() => {
-          // Silent failure on startup (offline or local dev)
-        });
-    }, 3000);
-    return () => window.clearTimeout(timer);
+    let cancelled = false;
+    let timer: number | undefined;
+    void getAppRuntimeInfo().then((info) => {
+      if (cancelled) return;
+      setRuntimeInfo(info);
+      if (!shouldAutoCheckUpdates(info)) {
+        return;
+      }
+      timer = window.setTimeout(() => {
+        void checkForAppUpdate()
+          .then((updateInfo) => {
+            if (!cancelled && updateInfo && updateInfo.version !== getSkippedUpdateVersion()) {
+              setAvailableUpdate(updateInfo);
+            }
+          })
+          .catch(() => {
+            // Silent failure on startup (offline or local dev)
+          });
+      }, 3000);
+    });
+    return () => {
+      cancelled = true;
+      if (timer !== undefined) window.clearTimeout(timer);
+    };
   }, []);
 
   const handleManualCheckUpdate = useCallback(async () => {
@@ -306,7 +332,7 @@ function AppWorkspace({ activeTab, setActiveTab }: AppWorkspaceProps) {
     setCheckingUpdate(true);
     setUpdateCheckNotice(null);
     try {
-      const info = await checkForAppUpdate();
+      const info = await checkForAppUpdate({ allowInDevOrWorkspace: true });
       if (info) {
         setAvailableUpdate(info);
       } else {
@@ -847,6 +873,86 @@ function AppWorkspace({ activeTab, setActiveTab }: AppWorkspaceProps) {
     );
   };
 
+  const updateTheme = (next: ThemeSettings) => {
+    setThemeSettings(next);
+    void saveThemeSettings(next);
+  };
+
+  if (themeSettings.uiStyle === "sao") {
+    return (
+      <Suspense
+        fallback={
+          <div className="flex h-screen w-screen items-center justify-center bg-[#030711] text-xs text-[#67e8f9]">
+            Loading...
+          </div>
+        }
+      >
+        <SaoAppShell
+          activeTab={activeTab}
+          setActiveTab={setActiveTab}
+          themeSettings={themeSettings}
+          onUpdateTheme={updateTheme}
+          onToggleLanguage={toggleLanguage}
+          runtimeInfo={runtimeInfo}
+          availableUpdate={availableUpdate}
+          checkingUpdate={checkingUpdate}
+          updateCheckNotice={updateCheckNotice}
+          onCheckUpdates={() => void handleManualCheckUpdate()}
+          onCloseUpdateModal={() => setAvailableUpdate(null)}
+          courses={courses}
+          decks={decks}
+          allCards={allCards}
+          dueCards={reviewDueCards}
+          flaggedCards={reviewFlaggedCards}
+          profiles={profiles}
+          stats={stats}
+          progress={progress}
+          overlay={overlay}
+          selectedDeckId={selectedDeckId}
+          setSelectedDeckId={setSelectedDeckId}
+          overlayDeckIds={overlayDeckIds}
+          overlayOrderMode={overlayOrderMode}
+          overlayStudyMode={overlayStudyMode}
+          overlayTheme={overlayTheme}
+          overlaySessionGoal={overlaySessionGoal}
+          onChangeOverlayDeckIds={(ids) => {
+            setOverlayDeckIds(ids);
+            void saveOverlayDeckIds(ids);
+          }}
+          onChangeOverlayOrderMode={(mode) => {
+            setOverlayOrderMode(mode);
+            void saveOverlayOrderMode(mode);
+          }}
+          onChangeOverlayStudyMode={(mode) => {
+            setOverlayStudyMode(mode);
+            void saveOverlayStudyMode(mode);
+          }}
+          onChangeOverlayTheme={(theme) => {
+            setOverlayTheme(theme);
+            void saveOverlayThemeId(theme);
+          }}
+          onChangeOverlaySessionGoal={(goal) => {
+            setOverlaySessionGoal(goal);
+            void saveOverlaySessionGoal(goal);
+          }}
+          onToggleOverlay={() => void handleToggleOverlay()}
+          onToggleLock={() => void handleToggleLock()}
+          onResetOverlayPos={() =>
+            void resetOverlayPosition()
+              .then(setOverlay)
+              .catch((err) => console.error("[App] resetOverlayPosition failed:", err))
+          }
+          onOverlayChanged={setOverlay}
+          onStartCourseReview={handleStartCourseReview}
+          onOpenOverlayLearn={(id) => void handleOpenOverlayLearn(id)}
+          onQuickGrade={handleQuickFsrsGrade}
+          onDataChanged={() => void refreshData()}
+          onProfilesChanged={() => void refreshProfiles()}
+        />
+      </Suspense>
+    );
+  }
+
   return (
     <div className="flex h-screen" style={{ backgroundColor: "var(--ps-page)", color: "var(--ps-text)" }}>
       {/* Refined Sidebar — 224px editorial rail */}
@@ -858,7 +964,22 @@ function AppWorkspace({ activeTab, setActiveTab }: AppWorkspaceProps) {
           >
             <BookOpen className="h-3.5 w-3.5" strokeWidth={2.2} />
           </span>
-          <span className="text-[15px] font-semibold tracking-tight">{t("appName")}</span>
+          <div className="min-w-0 leading-tight">
+            <div className="truncate text-[15px] font-semibold tracking-tight">{t("appName")}</div>
+            <div
+              className="font-mono text-[10px] tabular-nums"
+              style={{ color: "var(--ps-text-muted)" }}
+              title={
+                runtimeInfo.isDev
+                  ? "DEV"
+                  : runtimeInfo.isWorkspaceOrPortable
+                    ? "Workspace / Local"
+                    : undefined
+              }
+            >
+              v{runtimeInfo.version}
+            </div>
+          </div>
         </div>
 
         <nav className="flex-1 overflow-y-auto px-3 py-3">
@@ -1981,6 +2102,11 @@ function AppWorkspace({ activeTab, setActiveTab }: AppWorkspaceProps) {
                   <SettingsPage
                     scrollToSection={settingsScrollTarget}
                     onScrolledToSection={() => setSettingsScrollTarget(null)}
+                    runtimeInfo={runtimeInfo}
+                    checkingUpdate={checkingUpdate}
+                    hasAvailableUpdate={Boolean(availableUpdate)}
+                    availableVersion={availableUpdate?.version ?? null}
+                    onCheckUpdates={() => void handleManualCheckUpdate()}
                   />
                 )}
               </Suspense>
@@ -2102,6 +2228,7 @@ function AppWorkspace({ activeTab, setActiveTab }: AppWorkspaceProps) {
       {availableUpdate && (
         <UpdateModal
           info={availableUpdate}
+          canAutoUpdate={runtimeInfo.canAutoUpdate}
           onClose={() => setAvailableUpdate(null)}
         />
       )}

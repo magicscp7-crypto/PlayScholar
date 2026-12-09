@@ -13,6 +13,7 @@ const GITHUB_RELEASES_URL =
 
 interface UpdateModalProps {
   info: AvailableUpdateInfo;
+  canAutoUpdate?: boolean;
   onClose: () => void;
 }
 
@@ -21,7 +22,7 @@ function formatBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-export function UpdateModal({ info, onClose }: UpdateModalProps) {
+export function UpdateModal({ info, canAutoUpdate = true, onClose }: UpdateModalProps) {
   const { i18n } = useTranslation();
   const isEn = i18n.language.toLowerCase().startsWith("en");
   const [installing, setInstalling] = useState(false);
@@ -169,6 +170,32 @@ export function UpdateModal({ info, onClose }: UpdateModalProps) {
           </div>
         )}
 
+        {!canAutoUpdate && (
+          <div
+            className="mt-3 rounded-xl border px-3 py-2 text-xs leading-relaxed"
+            style={{
+              backgroundColor: "var(--ps-warning-soft)",
+              borderColor: "color-mix(in srgb, var(--ps-warning) 40%, transparent)",
+              color: "var(--ps-warning)",
+            }}
+          >
+            <div>
+              {isEn
+                ? "You are running from a development or workspace directory. Automatic installation will not overwrite this local executable."
+                : "当前运行于开发/工程目录，一键安装会将新版写入系统安装目录而不会覆盖当前目录的 exe，请重新构建或手动下载安装包。"}
+            </div>
+            <a
+              href={GITHUB_RELEASES_URL}
+              target="_blank"
+              rel="noreferrer"
+              className="mt-1 inline-flex items-center gap-1 font-medium underline"
+            >
+              <span>{isEn ? "Open GitHub Releases" : "前往 GitHub Releases 查看"}</span>
+              <ExternalLink className="h-3 w-3" />
+            </a>
+          </div>
+        )}
+
         <div className="mt-5 flex flex-wrap items-center justify-between gap-2">
           <button
             type="button"
@@ -189,27 +216,39 @@ export function UpdateModal({ info, onClose }: UpdateModalProps) {
             >
               {isEn ? "Later" : "稍后提醒"}
             </button>
-            <button
-              type="button"
-              disabled={installing}
-              onClick={() => void handleInstall()}
-              className="ps-btn-primary flex items-center gap-1.5 rounded-lg px-4 py-1.5 text-xs font-medium disabled:opacity-60"
-            >
-              {installing ? (
-                <RefreshCw className="h-3.5 w-3.5 animate-spin" />
-              ) : (
-                <Download className="h-3.5 w-3.5" />
-              )}
-              <span>
-                {installing
-                  ? isEn
-                    ? "Updating..."
-                    : "更新中..."
-                  : isEn
-                    ? "Update & Restart"
-                    : "一键更新并重启"}
-              </span>
-            </button>
+            {canAutoUpdate ? (
+              <button
+                type="button"
+                disabled={installing}
+                onClick={() => void handleInstall()}
+                className="ps-btn-primary flex items-center gap-1.5 rounded-lg px-4 py-1.5 text-xs font-medium disabled:opacity-60"
+              >
+                {installing ? (
+                  <RefreshCw className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Download className="h-3.5 w-3.5" />
+                )}
+                <span>
+                  {installing
+                    ? isEn
+                      ? "Updating..."
+                      : "更新中..."
+                    : isEn
+                      ? "Update & Restart"
+                      : "一键更新并重启"}
+                </span>
+              </button>
+            ) : (
+              <a
+                href={GITHUB_RELEASES_URL}
+                target="_blank"
+                rel="noreferrer"
+                className="ps-btn-primary flex items-center gap-1.5 rounded-lg px-4 py-1.5 text-xs font-medium"
+              >
+                <ExternalLink className="h-3.5 w-3.5" />
+                <span>{isEn ? "GitHub Releases" : "前往 Releases"}</span>
+              </a>
+            )}
           </div>
         </div>
       </div>

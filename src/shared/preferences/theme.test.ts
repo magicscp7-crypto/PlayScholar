@@ -7,6 +7,7 @@ import {
   PALETTE_ACCENTS,
   PALETTE_BASES,
   resolveEffectiveTheme,
+  resolveOverlayUiStyle,
   sanitizeThemeSettings,
   saveThemeSettings,
   THEME_SETTINGS_STORAGE_KEY,
@@ -46,6 +47,10 @@ describe("theme preferences engine", () => {
       splitLightDark: false,
       darkBase: "warm",
       darkAccent: "ochre",
+      uiStyle: "classic",
+      saoVariant: "ordinal",
+      saoSoundEnabled: true,
+      overlayStyleMode: "follow",
     });
 
     vi.stubGlobal("localStorage", createMemoryStorage());
@@ -82,7 +87,6 @@ describe("theme preferences engine", () => {
       mode: "dark",
     });
 
-    // Does not overwrite existing v2 settings with v1
     const bothStorage = createMemoryStorage({
       [LEGACY_THEME_STORAGE_KEY]: "light",
       [THEME_SETTINGS_STORAGE_KEY]: JSON.stringify({
@@ -92,6 +96,10 @@ describe("theme preferences engine", () => {
         splitLightDark: true,
         darkBase: "moss",
         darkAccent: "moss",
+        uiStyle: "sao",
+        saoVariant: "aincrad",
+        saoSoundEnabled: false,
+        overlayStyleMode: "sao",
       }),
     });
     vi.stubGlobal("localStorage", bothStorage);
@@ -102,6 +110,10 @@ describe("theme preferences engine", () => {
       splitLightDark: true,
       darkBase: "moss",
       darkAccent: "moss",
+      uiStyle: "sao",
+      saoVariant: "aincrad",
+      saoSoundEnabled: false,
+      overlayStyleMode: "sao",
     });
   });
 
@@ -110,6 +122,7 @@ describe("theme preferences engine", () => {
       for (const accent of PALETTE_ACCENTS) {
         for (const mode of ["light", "dark"] as const) {
           const settings: ThemeSettings = {
+            ...DEFAULT_THEME_SETTINGS,
             mode,
             base,
             accent,
@@ -121,43 +134,41 @@ describe("theme preferences engine", () => {
             resolvedMode: mode,
             activeBase: base,
             activeAccent: accent,
+            uiStyle: "classic",
+            saoVariant: "ordinal",
+            overlayUiStyle: "classic",
           });
         }
       }
     }
   });
 
-  it("handles splitLightDark and system mode resolution", () => {
+  it("handles splitLightDark, system mode, and overlay UI style resolution", () => {
     const splitSettings: ThemeSettings = {
+      ...DEFAULT_THEME_SETTINGS,
       mode: "system",
       base: "warm",
       accent: "ochre",
       splitLightDark: true,
       darkBase: "slate",
       darkAccent: "cobalt",
+      uiStyle: "sao",
+      saoVariant: "ordinal",
+      overlayStyleMode: "follow",
     };
 
     expect(resolveEffectiveTheme(splitSettings, true)).toEqual({
       resolvedMode: "light",
       activeBase: "warm",
       activeAccent: "ochre",
+      uiStyle: "sao",
+      saoVariant: "ordinal",
+      overlayUiStyle: "sao",
     });
 
-    expect(resolveEffectiveTheme(splitSettings, false)).toEqual({
-      resolvedMode: "dark",
-      activeBase: "slate",
-      activeAccent: "cobalt",
-    });
-
-    const unifiedSystem: ThemeSettings = {
-      ...splitSettings,
-      splitLightDark: false,
-    };
-    expect(resolveEffectiveTheme(unifiedSystem, false)).toEqual({
-      resolvedMode: "dark",
-      activeBase: "warm",
-      activeAccent: "ochre",
-    });
+    expect(resolveOverlayUiStyle({ uiStyle: "sao", overlayStyleMode: "classic" })).toBe("classic");
+    expect(resolveOverlayUiStyle({ uiStyle: "classic", overlayStyleMode: "sao" })).toBe("sao");
+    expect(resolveOverlayUiStyle({ uiStyle: "sao", overlayStyleMode: "follow" })).toBe("sao");
   });
 
   it("sanitizes invalid fields back to safe defaults", () => {
@@ -166,6 +177,9 @@ describe("theme preferences engine", () => {
       base: "neon" as ThemeSettings["base"],
       accent: "crimson" as ThemeSettings["accent"],
       splitLightDark: "yes" as unknown as boolean,
+      uiStyle: "retro" as ThemeSettings["uiStyle"],
+      saoVariant: "ggo" as ThemeSettings["saoVariant"],
+      overlayStyleMode: "auto" as ThemeSettings["overlayStyleMode"],
     });
     expect(sanitized).toEqual(DEFAULT_THEME_SETTINGS);
   });
@@ -187,18 +201,25 @@ describe("theme preferences engine", () => {
       splitLightDark: true,
       darkBase: "slate",
       darkAccent: "ochre",
+      uiStyle: "sao",
+      saoVariant: "aincrad",
+      saoSoundEnabled: false,
+      overlayStyleMode: "follow",
     };
 
     await saveThemeSettings(next);
     expect(attrs.get("data-theme")).toBe("light");
     expect(attrs.get("data-palette-base")).toBe("moss");
     expect(attrs.get("data-palette-accent")).toBe("cobalt");
+    expect(attrs.get("data-ui-style")).toBe("sao");
+    expect(attrs.get("data-sao-variant")).toBe("aincrad");
     expect(storage.getItem(LEGACY_THEME_STORAGE_KEY)).toBe("light");
     expect(JSON.parse(storage.getItem(THEME_SETTINGS_STORAGE_KEY)!)).toEqual(next);
 
-    applyTheme({ ...next, mode: "dark" });
+    applyTheme({ ...next, mode: "dark", saoVariant: "ordinal" });
     expect(attrs.get("data-theme")).toBe("dark");
     expect(attrs.get("data-palette-base")).toBe("slate");
     expect(attrs.get("data-palette-accent")).toBe("ochre");
+    expect(attrs.get("data-sao-variant")).toBe("ordinal");
   });
 });

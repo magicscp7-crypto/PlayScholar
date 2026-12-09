@@ -151,6 +151,13 @@ import {
   type ConfirmStepAction,
 } from "./revealFlow";
 import {
+  loadThemeSettings,
+  resolveOverlayUiStyle,
+  subscribeThemeChanged,
+  type ThemeSettings,
+} from "../shared/preferences/theme";
+import { SaoOverlayHud } from "../sao-theme/overlay/SaoOverlayHud";
+import {
   cardRecordToFsrs,
   computeExamDaysRemaining,
   type CardFilter,
@@ -238,6 +245,14 @@ function saveVoiceLoopActive(enabled: boolean): void {
 
 export function OverlayApp() {
   const { t } = useTranslation();
+  const [themeSettings, setThemeSettings] = useState<ThemeSettings>(loadThemeSettings);
+  useEffect(() => {
+    let unsub: (() => void) | undefined;
+    void subscribeThemeChanged(setThemeSettings).then((fn) => {
+      unsub = fn;
+    });
+    return () => unsub?.();
+  }, []);
   const [decks, setDecks] = useState<DeckRecord[]>([]);
   const [profiles, setProfiles] = useState<GameProfileRecord[]>([]);
   const [dueCards, setDueCards] = useState<CardRecord[]>([]);
@@ -2420,6 +2435,53 @@ export function OverlayApp() {
     if (wheelBoundInRust || !currentCard || e.deltaY === 0) return;
     // Do not hijack wheel unless user explicitly bound wheel
   };
+
+  // SAO NerveGear HUD Mode (independent UI component, auto-synced with themeSettings)
+  if (resolveOverlayUiStyle(themeSettings) === "sao") {
+    return (
+      <SaoOverlayHud
+        cardRef={cardRef}
+        saoVariant={themeSettings.saoVariant}
+        overlayTheme={overlayTheme}
+        overlay={overlay}
+        activeDeckName={activeDeckName}
+        progressPct={progressPct}
+        reviewedToday={stats.reviewedToday}
+        dueCount={dueCards.length}
+        currentCard={currentCard}
+        optionOrder={optionOrder}
+        selectedOption={selectedOption}
+        revealed={revealed}
+        voiceLoopActive={voiceLoopActive}
+        effectivelyUnlocked={effectivelyUnlocked}
+        onStartDrag={handleStartDrag}
+        onGuardClickCapture={handleGuardClickCapture}
+        onToggleLock={() => void toggleLock()}
+        onToggleVoice={() => {
+          const next = !voiceLoopActive;
+          setVoiceLoopActive(next);
+          saveVoiceLoopActive(next);
+          if (!next) stopAllSpeech();
+        }}
+        onPanicHide={() => void triggerPanicMode().then(setOverlay)}
+        onReveal={() => {
+          revealedAtRef.current = Date.now();
+          setRevealed(true);
+        }}
+        onSelectOption={(dispIdx) => handleChooseOption(dispIdx)}
+        onGrade={(grade) => {
+          if (currentCard) {
+            void commitReview(currentCard, grade, grade === Rating.Again);
+          }
+        }}
+        onToggleFlag={() => {
+          if (currentCard) {
+            void toggleCardFlag(currentCard.id, !currentCard.flaggedForReview).then(refreshQueue);
+          }
+        }}
+      />
+    );
+  }
 
   // Archetype 1 Collapsed Capsule Mode (Turn-Based Games)
   if (isTurnBased && capsuleCollapsed && currentCard) {

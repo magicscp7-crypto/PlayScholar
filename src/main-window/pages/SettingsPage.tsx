@@ -1,26 +1,30 @@
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
+  ArrowUpCircle,
   Check,
-  CheckCircle2,
   Cloud,
   Cpu,
   Download,
+  ExternalLink,
   Gauge,
   Headphones,
   Link2,
   Palette,
   PlugZap,
   Plus,
+  RefreshCw,
   RotateCcw,
   Save,
+  Sparkles,
   Trash2,
   Type,
   Upload,
   Volume2,
-  XCircle,
 } from "lucide-react";
-import { HelpTip } from "../../shared/components/HelpTip";
+import { AiModelConfigWizard } from "../components/AiModelConfigWizard";
+import type { ProviderPresetMeta } from "../../shared/ai/aiConfigPresets";
+import { getFallbackAppVersion, type AppRuntimeInfo } from "../../shared/updater/appUpdater";
 import {
   CUSTOM_TTS_PRESETS,
   EDGE_VOICE_OPTIONS,
@@ -45,7 +49,6 @@ import {
   getAiSettings,
   saveAiSettings,
   type AiSettings,
-  type ReasoningEffort,
   type SavedAiProfile,
 } from "../../shared/ipc/documents";
 import {
@@ -165,74 +168,6 @@ function encodeFontChoiceValue(choice: FontChoice): string {
   return "";
 }
 
-interface ProviderPreset {
-  id: string;
-  textBaseUrl: string;
-  textModel: string;
-  visionSameAsText: boolean;
-  visionBaseUrl: string;
-  visionModel: string;
-}
-
-const PROVIDER_PRESETS: ProviderPreset[] = [
-  {
-    id: "deepseek",
-    textBaseUrl: "https://api.deepseek.com/v1",
-    textModel: "deepseek-chat",
-    visionSameAsText: false,
-    visionBaseUrl: "https://dashscope.aliyuncs.com/compatible-mode/v1",
-    visionModel: "qwen-vl-plus",
-  },
-  {
-    id: "qwen",
-    textBaseUrl: "https://dashscope.aliyuncs.com/compatible-mode/v1",
-    textModel: "qwen-plus",
-    visionSameAsText: false,
-    visionBaseUrl: "https://dashscope.aliyuncs.com/compatible-mode/v1",
-    visionModel: "qwen-vl-plus",
-  },
-  {
-    id: "gemini",
-    textBaseUrl: "https://generativelanguage.googleapis.com/v1beta/openai",
-    textModel: "gemini-2.5-flash",
-    visionSameAsText: true,
-    visionBaseUrl: "https://generativelanguage.googleapis.com/v1beta/openai",
-    visionModel: "gemini-2.5-flash",
-  },
-  {
-    id: "siliconflow",
-    textBaseUrl: "https://api.siliconflow.cn/v1",
-    textModel: "deepseek-ai/DeepSeek-V3",
-    visionSameAsText: false,
-    visionBaseUrl: "https://api.siliconflow.cn/v1",
-    visionModel: "Qwen/Qwen2.5-VL-72B-Instruct",
-  },
-  {
-    id: "openrouter",
-    textBaseUrl: "https://openrouter.ai/api/v1",
-    textModel: "google/gemini-2.5-flash",
-    visionSameAsText: true,
-    visionBaseUrl: "https://openrouter.ai/api/v1",
-    visionModel: "google/gemini-2.5-flash",
-  },
-  {
-    id: "ollama",
-    textBaseUrl: "http://127.0.0.1:11434/v1",
-    textModel: "qwen2.5:7b",
-    visionSameAsText: false,
-    visionBaseUrl: "http://127.0.0.1:11434/v1",
-    visionModel: "qwen2.5vl:7b",
-  },
-  {
-    id: "manual_bridge",
-    textBaseUrl: "manual://bridge",
-    textModel: "manual-bridge",
-    visionSameAsText: true,
-    visionBaseUrl: "manual://bridge",
-    visionModel: "manual-bridge",
-  },
-];
-
 const PALETTE_SWATCH_COLORS: Record<
   "light" | "dark",
   {
@@ -312,14 +247,26 @@ function resolveTabForSection(sectionId: string): SettingsTabId | null {
 interface SettingsPageProps {
   scrollToSection?: string | null;
   onScrolledToSection?: () => void;
+  runtimeInfo?: AppRuntimeInfo;
+  checkingUpdate?: boolean;
+  hasAvailableUpdate?: boolean;
+  availableVersion?: string | null;
+  onCheckUpdates?: () => void;
 }
 
 export function SettingsPage({
   scrollToSection,
   onScrolledToSection,
+  runtimeInfo,
+  checkingUpdate = false,
+  hasAvailableUpdate = false,
+  availableVersion = null,
+  onCheckUpdates,
 }: SettingsPageProps = {}) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const isEn = i18n.language.toLowerCase().startsWith("en");
   const [activeTab, setActiveTab] = useState<SettingsTabId>("appearance");
+  const [savedAiSnapshot, setSavedAiSnapshot] = useState<string>("");
 
   useEffect(() => {
     if (!scrollToSection) return;
@@ -419,7 +366,10 @@ export function SettingsPage({
   const [themeSettings, setThemeSettings] = useState<ThemeSettings>(() => loadThemeSettings());
 
   useEffect(() => {
-    void getAiSettings().then(setSettings);
+    void getAiSettings().then((loaded) => {
+      setSettings(loaded);
+      setSavedAiSnapshot(JSON.stringify(loaded));
+    });
     void getMcpBinaryPath().then(setMcpBinaryPath);
     const loadVoices = () => setSystemVoices(listSystemVoices());
     loadVoices();
@@ -852,16 +802,16 @@ export function SettingsPage({
     });
   };
 
-  const applyPreset = (preset: ProviderPreset) => {
+  const applyPreset = (preset: ProviderPresetMeta) => {
     setSettings((prev) => ({
       ...prev,
       providerPreset: preset.id,
       activeProfileId: "",
-      textBaseUrl: preset.textBaseUrl,
-      textModel: preset.textModel,
+      textBaseUrl: preset.id === "custom" ? prev.textBaseUrl : preset.textBaseUrl,
+      textModel: preset.id === "custom" ? prev.textModel : preset.textModel,
       visionSameAsText: preset.visionSameAsText,
-      visionBaseUrl: preset.visionBaseUrl,
-      visionModel: preset.visionModel,
+      visionBaseUrl: preset.id === "custom" ? prev.visionBaseUrl : preset.visionBaseUrl,
+      visionModel: preset.id === "custom" ? prev.visionModel : preset.visionModel,
     }));
   };
 
@@ -881,6 +831,7 @@ export function SettingsPage({
     };
     const saved = await saveAiSettings(next);
     setSettings(saved);
+    setSavedAiSnapshot(JSON.stringify(saved));
     setProfileNotice(t("settingsPage.profiles.switchedNotice", { name: profile.name }));
     window.setTimeout(() => setProfileNotice(null), 2200);
   };
@@ -912,6 +863,7 @@ export function SettingsPage({
     };
     const saved = await saveAiSettings(next);
     setSettings(saved);
+    setSavedAiSnapshot(JSON.stringify(saved));
     setNewProfileName("");
     setProfileNotice(t("settingsPage.profiles.savedProfileNotice", { name }));
     window.setTimeout(() => setProfileNotice(null), 2400);
@@ -926,18 +878,6 @@ export function SettingsPage({
     };
     const saved = await saveAiSettings(next);
     setSettings(saved);
-  };
-
-  const handleNewBlankCustom = () => {
-    setSettings((prev) => ({
-      ...prev,
-      providerPreset: "custom",
-      activeProfileId: "",
-      textBaseUrl: "",
-      textApiKey: "",
-      textModel: "",
-      textReasoningEffort: "default",
-    }));
   };
 
   const handleSave = async () => {
@@ -965,6 +905,7 @@ export function SettingsPage({
     }
     const saved = await saveAiSettings(nextSettings);
     setSettings(saved);
+    setSavedAiSnapshot(JSON.stringify(saved));
     saveVoiceSettings(voiceSettings);
     setSavedNotice(true);
     window.setTimeout(() => setSavedNotice(false), 2200);
@@ -1092,6 +1033,113 @@ export function SettingsPage({
           aria-labelledby="settings-tab-appearance"
           className="space-y-6"
         >
+          {/* UI Architecture Theme Engine: Classic Editorial vs Sword Art Online (SAO) Sci-Fi HUD */}
+          <section className="ps-surface-card space-y-4 p-5">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div className="space-y-0.5">
+                <div className="flex items-center gap-2 text-sm font-semibold text-[var(--ps-text)]">
+                  <Sparkles className="h-4 w-4 text-[var(--ps-accent)]" />
+                  <span>{isEn ? "Interface Architecture (Theme Engine)" : "界面架构风格（全新独立主题引擎）"}</span>
+                </div>
+                <p className="text-xs text-[var(--ps-text-secondary)]">
+                  {isEn
+                    ? "Switch seamlessly between Classic Editorial and the 3D Sci-Fi Holographic interface."
+                    : "在「经典书房」与立体 3D 悬浮玻璃风格的「科幻全息」界面之间自由切换。"}
+                </p>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+              <button
+                type="button"
+                onClick={() => void updateThemeSettings({ ...themeSettings, uiStyle: "classic" })}
+                className="flex flex-col items-start rounded-xl border p-4 text-left transition"
+                style={{
+                  borderColor: themeSettings.uiStyle === "classic" ? "var(--ps-accent)" : "var(--ps-hairline)",
+                  backgroundColor: themeSettings.uiStyle === "classic" ? "var(--ps-accent-soft)" : "var(--ps-raised)",
+                }}
+              >
+                <div className="flex w-full items-center justify-between">
+                  <span className="text-xs font-semibold text-[var(--ps-text)]">
+                    {isEn ? "Classic Editorial" : "经典书房 · Classic Editorial"}
+                  </span>
+                  {themeSettings.uiStyle === "classic" && (
+                    <span className="rounded px-1.5 py-0.5 text-[10px] font-semibold" style={{ backgroundColor: "var(--ps-accent)", color: "var(--ps-accent-ink)" }}>
+                      {isEn ? "Active" : "当前启用"}
+                    </span>
+                  )}
+                </div>
+                <p className="mt-1.5 text-[11px] leading-relaxed text-[var(--ps-text-secondary)]">
+                  {isEn
+                    ? "Warm minimalist study workspace with 3×3 base & accent palette matrix."
+                    : "沉静书房工作台布局，支持下方 3×3 基底与强调色矩阵自由搭配。"}
+                </p>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => void updateThemeSettings({ ...themeSettings, uiStyle: "sao" })}
+                className="flex flex-col items-start rounded-xl border p-4 text-left transition"
+                style={{
+                  borderColor: themeSettings.uiStyle === "sao" ? "#22d3ee" : "var(--ps-hairline)",
+                  background:
+                    themeSettings.uiStyle === "sao"
+                      ? "linear-gradient(135deg, rgba(6, 15, 30, 0.92), rgba(14, 116, 144, 0.25))"
+                      : "var(--ps-raised)",
+                }}
+              >
+                <div className="flex w-full items-center justify-between">
+                  <span className="text-xs font-semibold" style={{ color: themeSettings.uiStyle === "sao" ? "#e0f2fe" : "var(--ps-text)" }}>
+                    {isEn ? "Sci-Fi Holographic" : "科幻全息"}
+                  </span>
+                  <span
+                    className="rounded px-1.5 py-0.5 text-[10px] font-semibold"
+                    style={{
+                      backgroundColor: themeSettings.uiStyle === "sao" ? "#38bdf8" : "var(--ps-card)",
+                      color: themeSettings.uiStyle === "sao" ? "#04101f" : "var(--ps-accent)",
+                    }}
+                  >
+                    {themeSettings.uiStyle === "sao" ? (isEn ? "Active" : "当前启用") : "3D"}
+                  </span>
+                </div>
+                <p className="mt-1.5 text-[11px] leading-relaxed" style={{ color: themeSettings.uiStyle === "sao" ? "#bae6fd" : "var(--ps-text-secondary)" }}>
+                  {isEn
+                    ? "Floating 3D spatial optical glass panels, perspective depth stage, detached floating dock, and synchronized holographic overlay."
+                    : "立体 3D 悬浮光学玻璃面板、透视空间景深、分离式浮空导航舱与同步全息悬浮窗。"}
+                </p>
+              </button>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-4 border-t border-[var(--ps-hairline)] pt-3 text-xs">
+              <div className="flex items-center gap-2">
+                <span className="text-[11px] text-[var(--ps-text-secondary)]">
+                  {isEn ? "Overlay Skin:" : "悬浮窗皮肤模式："}
+                </span>
+                {(
+                  [
+                    ["follow", isEn ? "Follow Main UI" : "跟随主界面"],
+                    ["classic", isEn ? "Always Classic" : "始终经典"],
+                    ["sao", isEn ? "Always Holographic" : "始终科幻全息"],
+                  ] as const
+                ).map(([val, lbl]) => (
+                  <button
+                    key={val}
+                    type="button"
+                    onClick={() => void updateThemeSettings({ ...themeSettings, overlayStyleMode: val })}
+                    className="rounded-md border px-2 py-1 text-[11px] transition"
+                    style={{
+                      borderColor: themeSettings.overlayStyleMode === val ? "var(--ps-accent)" : "var(--ps-hairline)",
+                      backgroundColor: themeSettings.overlayStyleMode === val ? "var(--ps-accent-soft)" : "var(--ps-raised)",
+                      color: themeSettings.overlayStyleMode === val ? "var(--ps-accent)" : "var(--ps-text-secondary)",
+                    }}
+                  >
+                    {lbl}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </section>
+
           {/* Appearance: 3x3 Theme & Palette Matrix + Fonts */}
           <section
             id="appearance-fonts-settings"
@@ -1963,339 +2011,26 @@ export function SettingsPage({
           aria-labelledby="settings-tab-ai"
           className="space-y-6"
         >
-          <div data-tour="settings-ai-provider" className="space-y-6">
-          {/* Saved Custom AI Profiles + Non-Destructive Template Fill */}
-          <section
-            id="ai-profiles-settings"
-            className="ps-surface-card space-y-4 p-5"
-          >
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <div className="text-xs font-semibold" style={{ color: "var(--ps-text)" }}>
-              {t("settingsPage.profiles.title")}
-            </div>
-            <p className="mt-0.5 text-[11px]" style={{ color: "var(--ps-text-muted)" }}>
-              {t("settingsPage.profiles.desc")}
-            </p>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2">
-            <select
-              data-tour="settings-manual-bridge"
-              value=""
-              onChange={(e) => {
-                const preset = PROVIDER_PRESETS.find((p) => p.id === e.target.value);
-                if (preset) applyPreset(preset);
-              }}
-              className="h-7 rounded-md border px-2 text-[11px] focus-visible:outline-none"
-              style={{
-                borderColor: "var(--ps-hairline-strong)",
-                backgroundColor: "var(--ps-raised)",
-                color: "var(--ps-text-secondary)",
-              }}
-            >
-              <option value="">
-                {t("settingsPage.profiles.templatePlaceholder")}
-              </option>
-              {PROVIDER_PRESETS.map((preset) => (
-                <option key={preset.id} value={preset.id}>
-                  {t(`settingsPage.providerPresets.${preset.id}`)}
-                </option>
-              ))}
-            </select>
-
-            <HelpTip title={t("helpTip.manualBridgeTitle")} placement="bottom">
-              {t("helpTip.manualBridgeBody")}
-            </HelpTip>
-
-            <button
-              type="button"
-              onClick={handleNewBlankCustom}
-              className="ps-btn-secondary h-7 rounded-md px-2.5 text-[11px]"
-            >
-              {t("settingsPage.profiles.newCustom")}
-            </button>
-          </div>
-        </div>
-
-        {/* Saved Profiles List */}
-        {(settings.savedProfiles?.length ?? 0) > 0 && (
-          <div className="flex flex-wrap gap-2">
-            {settings.savedProfiles.map((prof) => {
-              const active = settings.activeProfileId === prof.id;
-              return (
-                <div
-                  key={prof.id}
-                  className="inline-flex items-center overflow-hidden rounded-md border text-xs transition"
-                  style={{
-                    borderColor: active ? "var(--ps-accent)" : "var(--ps-hairline-strong)",
-                    backgroundColor: active ? "var(--ps-accent-soft)" : "var(--ps-raised)",
-                  }}
-                >
-                  <button
-                    type="button"
-                    onClick={() => void handleSelectSavedProfile(prof)}
-                    className="flex items-center gap-1.5 px-2.5 py-1 text-left"
-                    style={{
-                      color: "var(--ps-text)",
-                      fontWeight: active ? 600 : 400,
-                    }}
-                  >
-                    <span>{prof.name}</span>
-                    <span
-                      className="font-mono text-[10px]"
-                      style={{ color: "var(--ps-text-muted)" }}
-                    >
-                      {prof.textModel}
-                    </span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => void handleDeleteSavedProfile(prof.id)}
-                    aria-label={t("settingsPage.profiles.deleteProfile")}
-                    className="px-1.5 py-1 hover:opacity-80"
-                    style={{ color: "var(--ps-text-muted)" }}
-                  >
-                    <Trash2 className="h-3 w-3" />
-                  </button>
-                </div>
-              );
-            })}
-          </div>
-        )}
-
-        {/* Save current editor as a new named profile */}
-        <div className="flex flex-wrap items-center gap-2 pt-1">
-          <input
-            type="text"
-            value={newProfileName}
-            onChange={(e) => setNewProfileName(e.target.value)}
-            placeholder={t("settingsPage.profiles.newNamePlaceholder")}
-            className="h-7 min-w-[220px] flex-1 rounded-md border px-2.5 text-xs focus-visible:outline-none"
-            style={{
-              borderColor: "var(--ps-hairline-strong)",
-              backgroundColor: "var(--ps-raised)",
-              color: "var(--ps-text)",
-            }}
+          <AiModelConfigWizard
+            settings={settings}
+            dynSettings={dynSettings}
+            dirty={savedAiSnapshot !== "" && JSON.stringify(settings) !== savedAiSnapshot}
+            newProfileName={newProfileName}
+            profileNotice={profileNotice}
+            testingText={testingText}
+            textResult={textResult}
+            testingVision={testingVision}
+            visionResult={visionResult}
+            onChangeSettings={setSettings}
+            onApplyPreset={applyPreset}
+            onSaveSettings={() => void handleSave()}
+            onSelectSavedProfile={(prof) => void handleSelectSavedProfile(prof)}
+            onSaveAsNewProfile={() => void handleSaveAsNewProfile()}
+            onDeleteSavedProfile={(id) => void handleDeleteSavedProfile(id)}
+            onChangeNewProfileName={setNewProfileName}
+            onTestText={() => void handleTestText()}
+            onTestVision={() => void handleTestVision()}
           />
-          <button
-            type="button"
-            onClick={() => void handleSaveAsNewProfile()}
-            className="ps-btn-secondary flex h-7 items-center gap-1 rounded-md px-2.5 text-[11px] font-medium"
-          >
-            <Plus className="h-3 w-3" />
-            <span>{t("settingsPage.profiles.saveAsNew")}</span>
-          </button>
-          {profileNotice && (
-            <span className="text-[11px]" style={{ color: "var(--ps-positive)" }}>
-              {profileNotice}
-            </span>
-          )}
-        </div>
-      </section>
-
-      {(settings.providerPreset === "manual_bridge" ||
-        settings.textBaseUrl.startsWith("manual://")) && (
-        <div
-          className="rounded-xl border px-4 py-3 text-xs"
-          style={{
-            borderColor: "var(--ps-accent)",
-            backgroundColor: "var(--ps-accent-soft)",
-            color: "var(--ps-text)",
-          }}
-        >
-          <div className="font-medium" style={{ color: "var(--ps-accent)" }}>
-            {t("settingsPage.manualBridge.title")}
-          </div>
-          <p className="mt-1 text-[11px]" style={{ color: "var(--ps-text-secondary)" }}>
-            {t("settingsPage.manualBridge.desc")}
-          </p>
-        </div>
-      )}
-
-          {/* Text & Vision Model Cards */}
-          <div id="ai-models-settings" className="grid grid-cols-1 gap-5 md:grid-cols-2">
-            {/* Text Model Card */}
-            <section className="ps-surface-card space-y-3.5 p-5">
-              <div className="flex items-center justify-between">
-                <h2 className="text-sm font-semibold text-[var(--ps-text)]">
-                  {t("settingsPage.models.textTitle")}
-                </h2>
-                <button
-                  type="button"
-                  disabled={testingText}
-                  onClick={() => void handleTestText()}
-                  className="ps-btn-secondary flex items-center gap-1 rounded-md px-2.5 py-1 text-[11px] disabled:opacity-50"
-                >
-                  <PlugZap className="h-3 w-3 text-[var(--ps-accent)]" />
-                  <span>{testingText ? t("settingsPage.models.testing") : t("settingsPage.models.test")}</span>
-                </button>
-              </div>
-
-              <div className="space-y-2.5">
-                <div>
-                  <label className="mb-1 block text-[11px] font-medium text-[var(--ps-text-secondary)]">
-                    {t("settingsPage.models.baseUrlLabel")}
-                  </label>
-                  <input
-                    value={settings.textBaseUrl}
-                    onChange={(e) => setSettings({ ...settings, textBaseUrl: e.target.value })}
-                    className="h-8 w-full rounded-lg border border-[var(--ps-hairline-strong)] bg-[var(--ps-raised)] px-2.5 font-mono text-xs text-[var(--ps-text)] focus-visible:outline-none"
-                  />
-                </div>
-                <div>
-                  <label className="mb-1 block text-[11px] font-medium text-[var(--ps-text-secondary)]">
-                    {t("settingsPage.models.apiKeyLabel")}
-                  </label>
-                  <input
-                    type="password"
-                    value={settings.textApiKey}
-                    onChange={(e) => setSettings({ ...settings, textApiKey: e.target.value })}
-                    placeholder="sk-..."
-                    className="h-8 w-full rounded-lg border border-[var(--ps-hairline-strong)] bg-[var(--ps-raised)] px-2.5 font-mono text-xs text-[var(--ps-text)] focus-visible:outline-none"
-                  />
-                </div>
-                <div>
-                  <label className="mb-1 block text-[11px] font-medium text-[var(--ps-text-secondary)]">
-                    {t("settingsPage.models.modelIdLabel")}
-                  </label>
-                  <input
-                    value={settings.textModel}
-                    onChange={(e) => setSettings({ ...settings, textModel: e.target.value })}
-                    className="h-8 w-full rounded-lg border border-[var(--ps-hairline-strong)] bg-[var(--ps-raised)] px-2.5 font-mono text-xs text-[var(--ps-text)] focus-visible:outline-none"
-                  />
-                </div>
-                <div>
-                  <label className="mb-1 block text-[11px] font-medium text-[var(--ps-text-secondary)]">
-                    {t("settingsPage.models.reasoningLabel")}
-                  </label>
-                  <select
-                    value={settings.textReasoningEffort || "default"}
-                    onChange={(e) =>
-                      setSettings({
-                        ...settings,
-                        textReasoningEffort: e.target.value as ReasoningEffort,
-                      })
-                    }
-                    className="h-8 w-full rounded-lg border border-[var(--ps-hairline-strong)] bg-[var(--ps-raised)] px-2.5 text-xs text-[var(--ps-text)] focus-visible:outline-none"
-                  >
-                    <option value="default">{t("settingsPage.models.reasoningDefault")}</option>
-                    <option value="none">{t("settingsPage.models.reasoningNone")}</option>
-                    <option value="low">{t("settingsPage.models.reasoningLow")}</option>
-                    <option value="medium">{t("settingsPage.models.reasoningMedium")}</option>
-                    <option value="high">{t("settingsPage.models.reasoningHigh")}</option>
-                  </select>
-                </div>
-              </div>
-
-              {textResult && (
-                <div
-                  className="flex items-center gap-2 rounded-lg p-2 text-[11px]"
-                  style={{
-                    backgroundColor: textResult.ok
-                      ? "var(--ps-positive-soft)"
-                      : "var(--ps-negative-soft)",
-                    color: textResult.ok ? "var(--ps-positive)" : "var(--ps-negative)",
-                  }}
-                >
-                  {textResult.ok ? (
-                    <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
-                  ) : (
-                    <XCircle className="h-3.5 w-3.5 shrink-0" />
-                  )}
-                  <span className="truncate">
-                    {textResult.ok ? `OK (${textResult.latencyMs}ms)` : textResult.message}
-                  </span>
-                </div>
-              )}
-            </section>
-
-            {/* Vision Model Card */}
-            <section className="ps-surface-card space-y-3.5 p-5">
-              <div className="flex items-center justify-between">
-                <h2 className="text-sm font-semibold text-[var(--ps-text)]">
-                  {t("settingsPage.models.visionTitle")}
-                </h2>
-                <button
-                  type="button"
-                  disabled={testingVision}
-                  onClick={() => void handleTestVision()}
-                  className="ps-btn-secondary flex items-center gap-1 rounded-md px-2.5 py-1 text-[11px] disabled:opacity-50"
-                >
-                  <PlugZap className="h-3 w-3 text-[var(--ps-accent)]" />
-                  <span>{testingVision ? t("settingsPage.models.testing") : t("settingsPage.models.test")}</span>
-                </button>
-              </div>
-
-              <label className="flex cursor-pointer items-center gap-2 rounded-lg border border-[var(--ps-hairline)] bg-[var(--ps-raised)] px-3 py-2 text-xs text-[var(--ps-text-secondary)]">
-                <input
-                  type="checkbox"
-                  checked={settings.visionSameAsText}
-                  onChange={(e) => setSettings({ ...settings, visionSameAsText: e.target.checked })}
-                />
-                <span>{t("settingsPage.models.reuseText")}</span>
-              </label>
-
-              {!settings.visionSameAsText && (
-                <div className="space-y-2.5">
-                  <div>
-                    <label className="mb-1 block text-[11px] font-medium text-[var(--ps-text-secondary)]">
-                      {t("settingsPage.models.visionBaseUrlLabel")}
-                    </label>
-                    <input
-                      value={settings.visionBaseUrl}
-                      onChange={(e) => setSettings({ ...settings, visionBaseUrl: e.target.value })}
-                      className="h-8 w-full rounded-lg border border-[var(--ps-hairline-strong)] bg-[var(--ps-raised)] px-2.5 font-mono text-xs text-[var(--ps-text)] focus-visible:outline-none"
-                    />
-                  </div>
-                  <div>
-                    <label className="mb-1 block text-[11px] font-medium text-[var(--ps-text-secondary)]">
-                      {t("settingsPage.models.visionApiKeyLabel")}
-                    </label>
-                    <input
-                      type="password"
-                      value={settings.visionApiKey}
-                      onChange={(e) => setSettings({ ...settings, visionApiKey: e.target.value })}
-                      placeholder="sk-..."
-                      className="h-8 w-full rounded-lg border border-[var(--ps-hairline-strong)] bg-[var(--ps-raised)] px-2.5 font-mono text-xs text-[var(--ps-text)] focus-visible:outline-none"
-                    />
-                  </div>
-                  <div>
-                    <label className="mb-1 block text-[11px] font-medium text-[var(--ps-text-secondary)]">
-                      {t("settingsPage.models.visionModelIdLabel")}
-                    </label>
-                    <input
-                      value={settings.visionModel}
-                      onChange={(e) => setSettings({ ...settings, visionModel: e.target.value })}
-                      className="h-8 w-full rounded-lg border border-[var(--ps-hairline-strong)] bg-[var(--ps-raised)] px-2.5 font-mono text-xs text-[var(--ps-text)] focus-visible:outline-none"
-                    />
-                  </div>
-                </div>
-              )}
-
-              {visionResult && (
-                <div
-                  className="flex items-center gap-2 rounded-lg p-2 text-[11px]"
-                  style={{
-                    backgroundColor: visionResult.ok
-                      ? "var(--ps-positive-soft)"
-                      : "var(--ps-negative-soft)",
-                    color: visionResult.ok ? "var(--ps-positive)" : "var(--ps-negative)",
-                  }}
-                >
-                  {visionResult.ok ? (
-                    <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
-                  ) : (
-                    <XCircle className="h-3.5 w-3.5 shrink-0" />
-                  )}
-                  <span className="truncate">
-                    {visionResult.ok ? `OK (${visionResult.latencyMs}ms)` : visionResult.message}
-                  </span>
-                </div>
-              )}
-            </section>
-          </div>
-          </div>
 
           {/* Dynamic Real-Time AI Quiz Settings */}
           <section
@@ -3817,6 +3552,91 @@ export function SettingsPage({
           aria-labelledby="settings-tab-sync"
           className="space-y-6"
         >
+          {/* About & App Version / Updates */}
+          <section id="about-updates-settings" className="ps-surface-card space-y-3 p-5">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="space-y-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h2 className="text-sm font-semibold text-[var(--ps-text)]">
+                    PlayScholar v{runtimeInfo?.version ?? getFallbackAppVersion()}
+                  </h2>
+                  <span
+                    className="rounded border px-1.5 py-0.5 font-mono text-[10px] font-medium"
+                    style={
+                      runtimeInfo?.canAutoUpdate
+                        ? {
+                            borderColor: "var(--ps-positive)",
+                            backgroundColor: "var(--ps-positive-soft)",
+                            color: "var(--ps-positive)",
+                          }
+                        : {
+                            borderColor: "var(--ps-warning)",
+                            backgroundColor: "var(--ps-warning-soft)",
+                            color: "var(--ps-warning)",
+                          }
+                    }
+                  >
+                    {runtimeInfo?.isDev
+                      ? "DEV"
+                      : runtimeInfo?.isWorkspaceOrPortable
+                        ? isEn
+                          ? "Workspace / Portable"
+                          : "工程/便携目录"
+                        : isEn
+                          ? "Installed Release"
+                          : "正式安装版"}
+                  </span>
+                </div>
+                <p className="text-xs text-[var(--ps-text-secondary)]">
+                  {runtimeInfo && !runtimeInfo.canAutoUpdate
+                    ? isEn
+                      ? "Automatic startup update prompts are disabled in development/workspace directories. You can still check manually."
+                      : "开发或工程目录运行时已自动禁用启动更新弹窗，避免与系统安装目录冲突；仍可随时手动检查最新版本。"
+                    : isEn
+                      ? "Automatic signed updates are active for this installation."
+                      : "当前为正式安装环境，支持自动静默检测与一键签名更新。"}
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                {onCheckUpdates && (
+                  <button
+                    type="button"
+                    disabled={checkingUpdate}
+                    onClick={onCheckUpdates}
+                    className="ps-btn-primary inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-medium disabled:opacity-50"
+                  >
+                    {checkingUpdate ? (
+                      <RefreshCw className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <ArrowUpCircle className="h-3.5 w-3.5" />
+                    )}
+                    <span>
+                      {checkingUpdate
+                        ? isEn
+                          ? "Checking..."
+                          : "正在检查..."
+                        : hasAvailableUpdate && availableVersion
+                          ? isEn
+                            ? `Update to v${availableVersion}`
+                            : `更新至 v${availableVersion}`
+                          : isEn
+                            ? "Check for Updates"
+                            : "检查版本更新"}
+                    </span>
+                  </button>
+                )}
+                <a
+                  href="https://github.com/magicscp7-crypto/PlayScholar/releases"
+                  target="_blank"
+                  rel="noreferrer"
+                  className="ps-btn-secondary inline-flex items-center gap-1 rounded-lg px-3 py-1.5 text-xs font-medium"
+                >
+                  <ExternalLink className="h-3.5 w-3.5" />
+                  <span>Releases</span>
+                </a>
+              </div>
+            </div>
+          </section>
 
           {/* Cloud Sync & Ecosystem Bridge (WebDAV / AnkiConnect) */}
           <section

@@ -55,6 +55,62 @@ use overlay::{
     set_wheel_mode_enabled, trigger_panic_mode, OverlayRuntimeState, OverlayStore,
 };
 
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AppRuntimeInfo {
+    version: String,
+    is_dev: bool,
+    is_workspace_or_portable: bool,
+    can_auto_update: bool,
+    exe_dir: String,
+}
+
+fn detect_workspace_or_portable_dir(dir: &std::path::Path) -> bool {
+    let norm = dir.to_string_lossy().replace('\\', "/").to_lowercase();
+    if norm.contains("/target/debug") || norm.contains("/target/release") {
+        return true;
+    }
+    let mut cursor: Option<&std::path::Path> = Some(dir);
+    for _ in 0..3 {
+        if let Some(p) = cursor {
+            if p.join("package.json").exists()
+                || p.join("src-tauri").is_dir()
+                || p.join("Cargo.toml").exists()
+            {
+                return true;
+            }
+            cursor = p.parent();
+        } else {
+            break;
+        }
+    }
+    false
+}
+
+#[tauri::command]
+fn get_app_runtime_info(app: tauri::AppHandle) -> AppRuntimeInfo {
+    let version = app.package_info().version.to_string();
+    let is_dev = cfg!(debug_assertions);
+    let exe_dir_path = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.to_path_buf()));
+    let is_workspace_or_portable = exe_dir_path
+        .as_deref()
+        .map(detect_workspace_or_portable_dir)
+        .unwrap_or(false);
+    let exe_dir = exe_dir_path
+        .map(|d| d.to_string_lossy().replace('\\', "/"))
+        .unwrap_or_default();
+    let can_auto_update = !is_dev && !is_workspace_or_portable;
+    AppRuntimeInfo {
+        version,
+        is_dev,
+        is_workspace_or_portable,
+        can_auto_update,
+        exe_dir,
+    }
+}
+
 #[tauri::command]
 fn get_mcp_binary_path() -> String {
     let binary_name = if cfg!(windows) {
@@ -256,6 +312,7 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            get_app_runtime_info,
             get_overlay_state,
             get_mcp_binary_path,
             set_overlay_visible,

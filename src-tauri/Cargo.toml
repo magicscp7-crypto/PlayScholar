@@ -1,6 +1,6 @@
 [package]
 name = "playscholar"
-version = "1.1.0"
+version = "1.2.0"
 license = "GPL-3.0-only"
 description = "PlayScholar — Open-source learning-while-playing floating overlay & FSRS study companion"
 authors = ["PlayScholar Contributors"]

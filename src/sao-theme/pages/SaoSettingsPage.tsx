@@ -1,0 +1,928 @@
+import { useEffect, useState } from "react";
+import { useTranslation } from "react-i18next";
+import {
+  DEFAULT_AI_SETTINGS,
+  getAiSettings,
+  saveAiSettings,
+  type AiSettings,
+  type SavedAiProfile,
+} from "../../shared/ipc/documents";
+import {
+  ALL_PROBE_ANGLES,
+  loadDynamicQuizSettings,
+  saveDynamicQuizSettings,
+  type DynamicModelSource,
+  type DynamicQuizSettings,
+  type DynamicReasoningEffort,
+  type ProbeAngle,
+} from "../../shared/ipc/dynamic";
+import {
+  EDGE_VOICE_OPTIONS,
+  hydrateVoiceSettingsFromDb,
+  loadVoiceSettings,
+  saveVoiceSettings,
+  speakText,
+  stopAllSpeech,
+  type VoiceSettings,
+} from "../../shared/audio/ttsEngine";
+import {
+  DEFAULT_AUDIO_DUCKING_CONFIG,
+  getAudioDuckingConfig,
+  saveAudioDuckingConfig,
+  type AudioDuckingConfig,
+} from "../../shared/ipc/audioDucking";
+import { loadFsrsPrefs, saveFsrsPrefs, type FsrsUserPreferences } from "../../shared/fsrs/scheduler";
+import {
+  exportFullBackupBase64,
+  importFullBackupBase64,
+  resetStudyProgress,
+} from "../../shared/ipc/db";
+import {
+  getAutostartEnabled,
+  getMcpBinaryPath,
+  setAutostartEnabled,
+} from "../../shared/ipc/overlay";
+import {
+  DEFAULT_SYNC_SETTINGS,
+  getSyncSettings,
+  saveSyncSettings,
+  testWebDavConnection,
+  webDavPullBackup,
+  webDavPushBackup,
+  type SyncSettings,
+} from "../../shared/ipc/sync";
+import { triggerBase64Download } from "../../shared/exporters/deckExporter";
+import { testAiConnection } from "../../main-window/pipeline/aiPipeline";
+import type { ProviderPresetMeta } from "../../shared/ai/aiConfigPresets";
+import {
+  loadThemeSettings,
+  saveThemeSettings,
+  subscribeThemeChanged,
+  type OverlayStyleMode,
+  type SaoVariant,
+  type ThemeSettings,
+} from "../../shared/preferences/theme";
+import { getFallbackAppVersion, type AppRuntimeInfo } from "../../shared/updater/appUpdater";
+import { SaoAiConfigPanel, type SaoAiTestResult } from "../components/SaoAiConfigPanel";
+import {
+  SaoActionBtn,
+  SaoBadge,
+  SaoHoloPanel,
+  SaoInput,
+  SaoSectionTitle,
+  SaoSelect,
+  SaoTabs,
+} from "../components/SaoPrimitives";
+import { playSaoConfirm } from "../sound";
+
+type SaoSettingsTab = "appearance" | "ai" | "voice" | "fsrs" | "system";
+
+interface SaoSettingsPageProps {
+  runtimeInfo?: AppRuntimeInfo;
+  checkingUpdate?: boolean;
+  hasAvailableUpdate?: boolean;
+  availableVersion?: string | null;
+  onCheckUpdates?: () => void;
+}
+
+export function SaoSettingsPage({
+  runtimeInfo,
+  checkingUpdate = false,
+  hasAvailableUpdate = false,
+  availableVersion = null,
+  onCheckUpdates,
+}: SaoSettingsPageProps) {
+  const { i18n } = useTranslation();
+  const isEn = i18n.language.toLowerCase().startsWith("en");
+
+  const [activeTab, setActiveTab] = useState<SaoSettingsTab>("ai");
+  const [theme, setTheme] = useState<ThemeSettings>(() => loadThemeSettings());
+  const [ai, setAi] = useState<AiSettings>(DEFAULT_AI_SETTINGS);
+  const [savedAiSnapshot, setSavedAiSnapshot] = useState("");
+  const [dyn, setDyn] = useState<DynamicQuizSettings>(() => loadDynamicQuizSettings());
+  const [voice, setVoice] = useState<VoiceSettings>(() => loadVoiceSettings());
+  const [ducking, setDucking] = useState<AudioDuckingConfig>(DEFAULT_AUDIO_DUCKING_CONFIG);
+  const [fsrs, setFsrs] = useState<FsrsUserPreferences>(() => loadFsrsPrefs());
+  const [sync, setSync] = useState<SyncSettings>(DEFAULT_SYNC_SETTINGS);
+  const [autostart, setAutostart] = useState(false);
+  const [mcpPath, setMcpPath] = useState("playscholar-mcp.exe");
+  const [newProfileName, setNewProfileName] = useState("");
+  const [profileNotice, setProfileNotice] = useState<string | null>(null);
+  const [statusNotice, setStatusNotice] = useState<string | null>(null);
+  const [testingText, setTestingText] = useState(false);
+  const [textResult, setTextResult] = useState<SaoAiTestResult | null>(null);
+  const [testingVision, setTestingVision] = useState(false);
+  const [visionResult, setVisionResult] = useState<SaoAiTestResult | null>(null);
+  const [testingVoice, setTestingVoice] = useState(false);
+  const [confirmReset, setConfirmReset] = useState(false);
+
+  useEffect(() => {
+    void getAiSettings().then((loaded) => {
+      setAi(loaded);
+      setSavedAiSnapshot(JSON.stringify(loaded));
+    });
+    void hydrateVoiceSettingsFromDb().then(setVoice);
+    void getAudioDuckingConfig().then(setDucking).catch(() => {});
+    void getSyncSettings().then(setSync).catch(() => {});
+    void getAutostartEnabled().then(setAutostart).catch(() => {});
+    void getMcpBinaryPath().then(setMcpPath).catch(() => {});
+    let unsub: (() => void) | undefined;
+    void subscribeThemeChanged(setTheme).then((fn) => {
+      unsub = fn;
+    });
+    return () => unsub?.();
+  }, []);
+
+  const flashNotice = (msg: string) => {
+    setStatusNotice(msg);
+    window.setTimeout(() => setStatusNotice(null), 2600);
+  };
+
+  const updateTheme = async (next: ThemeSettings) => {
+    const saved = await saveThemeSettings(next);
+    setTheme(saved);
+  };
+
+  const handleSaveAi = async () => {
+    let next = { ...ai };
+    if (next.activeProfileId) {
+      next = {
+        ...next,
+        savedProfiles: (next.savedProfiles ?? []).map((p) =>
+          p.id === next.activeProfileId
+            ? {
+                ...p,
+                textBaseUrl: next.textBaseUrl.trim(),
+                textApiKey: next.textApiKey,
+                textModel: next.textModel.trim(),
+                textReasoningEffort: next.textReasoningEffort || "default",
+                visionSameAsText: next.visionSameAsText,
+                visionBaseUrl: next.visionBaseUrl.trim(),
+                visionApiKey: next.visionApiKey,
+                visionModel: next.visionModel.trim(),
+              }
+            : p,
+        ),
+      };
+    }
+    const saved = await saveAiSettings(next);
+    setAi(saved);
+    setSavedAiSnapshot(JSON.stringify(saved));
+    playSaoConfirm();
+    flashNotice(isEn ? "AI configuration saved & activated." : "AI 模型配置已保存并生效。");
+  };
+
+  const handleApplyPreset = (preset: ProviderPresetMeta) => {
+    setAi((prev) => ({
+      ...prev,
+      providerPreset: preset.id,
+      activeProfileId: "",
+      textBaseUrl: preset.id === "custom" ? prev.textBaseUrl : preset.textBaseUrl,
+      textModel: preset.id === "custom" ? prev.textModel : preset.textModel,
+      visionSameAsText: preset.visionSameAsText,
+      visionBaseUrl: preset.id === "custom" ? prev.visionBaseUrl : preset.visionBaseUrl,
+      visionModel: preset.id === "custom" ? prev.visionModel : preset.visionModel,
+    }));
+  };
+
+  const handleSelectProfile = async (prof: SavedAiProfile) => {
+    const next: AiSettings = {
+      ...ai,
+      providerPreset: "custom",
+      activeProfileId: prof.id,
+      textBaseUrl: prof.textBaseUrl,
+      textApiKey: prof.textApiKey,
+      textModel: prof.textModel,
+      textReasoningEffort: prof.textReasoningEffort || "default",
+      visionSameAsText: prof.visionSameAsText,
+      visionBaseUrl: prof.visionBaseUrl,
+      visionApiKey: prof.visionApiKey,
+      visionModel: prof.visionModel,
+    };
+    const saved = await saveAiSettings(next);
+    setAi(saved);
+    setSavedAiSnapshot(JSON.stringify(saved));
+    setProfileNotice(isEn ? `Switched to ${prof.name}` : `已切换至「${prof.name}」`);
+    window.setTimeout(() => setProfileNotice(null), 2200);
+  };
+
+  const handleSaveAsNewProfile = async () => {
+    const name = newProfileName.trim() || ai.textModel.trim() || `Profile ${(ai.savedProfiles?.length ?? 0) + 1}`;
+    const newProf: SavedAiProfile = {
+      id: `aiprof_${Date.now().toString(36)}`,
+      name,
+      textBaseUrl: ai.textBaseUrl.trim(),
+      textApiKey: ai.textApiKey,
+      textModel: ai.textModel.trim(),
+      textReasoningEffort: ai.textReasoningEffort || "default",
+      visionSameAsText: ai.visionSameAsText,
+      visionBaseUrl: ai.visionBaseUrl.trim(),
+      visionApiKey: ai.visionApiKey,
+      visionModel: ai.visionModel.trim(),
+    };
+    const saved = await saveAiSettings({
+      ...ai,
+      providerPreset: "custom",
+      activeProfileId: newProf.id,
+      savedProfiles: [...(ai.savedProfiles ?? []), newProf],
+    });
+    setAi(saved);
+    setSavedAiSnapshot(JSON.stringify(saved));
+    setNewProfileName("");
+    setProfileNotice(isEn ? `Saved "${name}"` : `已保存方案「${name}」`);
+    window.setTimeout(() => setProfileNotice(null), 2400);
+  };
+
+  const handleDeleteProfile = async (id: string) => {
+    const saved = await saveAiSettings({
+      ...ai,
+      activeProfileId: ai.activeProfileId === id ? "" : ai.activeProfileId,
+      savedProfiles: (ai.savedProfiles ?? []).filter((p) => p.id !== id),
+    });
+    setAi(saved);
+    setSavedAiSnapshot(JSON.stringify(saved));
+  };
+
+  const handleTestText = async () => {
+    setTestingText(true);
+    setTextResult(null);
+    const res = await testAiConnection(ai.textBaseUrl, ai.textApiKey, ai.textModel, ai.textReasoningEffort);
+    setTextResult(res);
+    setTestingText(false);
+  };
+
+  const handleTestVision = async () => {
+    setTestingVision(true);
+    setVisionResult(null);
+    const res = await testAiConnection(
+      ai.visionSameAsText ? ai.textBaseUrl : ai.visionBaseUrl,
+      ai.visionSameAsText ? ai.textApiKey : ai.visionApiKey,
+      ai.visionSameAsText ? ai.textModel : ai.visionModel,
+    );
+    setVisionResult(res);
+    setTestingVision(false);
+  };
+
+  const handleExportBackup = async () => {
+    const b64 = await exportFullBackupBase64();
+    const dateStr = new Date().toISOString().slice(0, 10);
+    triggerBase64Download(b64, `playscholar-backup-${dateStr}.db`, "application/octet-stream");
+    flashNotice(isEn ? "Database backup exported." : "全量数据库备份已导出。");
+  };
+
+  const handleImportBackup = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    const buf = await file.arrayBuffer();
+    const bytes = new Uint8Array(buf);
+    let bin = "";
+    for (let i = 0; i < bytes.length; i += 0x8000) {
+      bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+    }
+    await importFullBackupBase64(btoa(bin));
+    flashNotice(isEn ? "Backup restored. Reloading data..." : "备份已恢复，数据已刷新。");
+  };
+
+  return (
+    <div className="sao-animate-enter mx-auto max-w-[1120px] space-y-5">
+      {/* Header & Tabs */}
+      <SaoHoloPanel className="space-y-4 p-5">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h1 className="text-base font-semibold" style={{ color: "var(--sao-text)" }}>
+              {isEn ? "Models & Settings" : "系统核心与 AI 模型配置"}
+            </h1>
+          </div>
+          {statusNotice && <SaoBadge tone="green">{statusNotice}</SaoBadge>}
+        </div>
+
+        <SaoTabs
+          activeId={activeTab}
+          onSelect={setActiveTab}
+          items={[
+            { id: "ai", label: isEn ? "AI Presets & Routing" : "AI 模型预设与路由" },
+            { id: "appearance", label: isEn ? "Appearance & Theme" : "外观与主题" },
+            { id: "voice", label: isEn ? "Voice & Audio" : "语音播报与音量压低" },
+            { id: "fsrs", label: isEn ? "FSRS Engine" : "FSRS 记忆引擎" },
+            { id: "system", label: isEn ? "Updates & Backup" : "版本更新与备份同步" },
+          ]}
+        />
+      </SaoHoloPanel>
+
+      {/* TAB 1: AI Presets & Routing */}
+      {activeTab === "ai" && (
+        <div className="space-y-5">
+          <SaoAiConfigPanel
+            settings={ai}
+            dynSettings={dyn}
+            dirty={savedAiSnapshot !== "" && JSON.stringify(ai) !== savedAiSnapshot}
+            newProfileName={newProfileName}
+            profileNotice={profileNotice}
+            testingText={testingText}
+            textResult={textResult}
+            testingVision={testingVision}
+            visionResult={visionResult}
+            onChangeSettings={setAi}
+            onApplyPreset={handleApplyPreset}
+            onSaveSettings={() => void handleSaveAi()}
+            onSelectSavedProfile={(p) => void handleSelectProfile(p)}
+            onSaveAsNewProfile={() => void handleSaveAsNewProfile()}
+            onDeleteSavedProfile={(id) => void handleDeleteProfile(id)}
+            onChangeNewProfileName={setNewProfileName}
+            onTestText={() => void handleTestText()}
+            onTestVision={() => void handleTestVision()}
+          />
+
+          {/* Dynamic Real-Time Quiz Routing */}
+          <SaoHoloPanel className="space-y-4 p-5">
+            <SaoSectionTitle
+              title={isEn ? "Dynamic Real-Time Quiz Routing & Buffer" : "动态实时变式出题路由与缓存"}
+              subtitle={isEn ? "Configure which model generates live variant questions" : "指定动态变式题使用的模型来源与预生成缓存量"}
+            />
+
+            <div className="flex flex-wrap items-center gap-2">
+              {(
+                [
+                  ["main", isEn ? "Follow Main Text Model" : "跟随主文本模型"],
+                  ["profile", isEn ? "Bind Saved Profile" : "指定已保存方案"],
+                  ["custom", isEn ? "Custom Endpoint" : "独立自定义接口"],
+                ] as [DynamicModelSource, string][]
+              ).map(([src, lbl]) => (
+                <SaoActionBtn
+                  key={src}
+                  size="sm"
+                  variant={dyn.modelSource === src ? "gold" : "default"}
+                  onClick={() => {
+                    const next = { ...dyn, modelSource: src, useCustomModel: src === "custom" };
+                    setDyn(next);
+                    void saveDynamicQuizSettings(next);
+                  }}
+                >
+                  {lbl}
+                </SaoActionBtn>
+              ))}
+            </div>
+
+            {dyn.modelSource === "profile" && (
+              <SaoSelect
+                value={dyn.selectedProfileId}
+                onChange={(e) => {
+                  const next = { ...dyn, selectedProfileId: e.target.value };
+                  setDyn(next);
+                  void saveDynamicQuizSettings(next);
+                }}
+                className="w-full max-w-md"
+              >
+                <option value="">{isEn ? "Select a saved profile..." : "选择一个已保存方案..."}</option>
+                {(ai.savedProfiles ?? []).map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name} ({p.textModel})
+                  </option>
+                ))}
+              </SaoSelect>
+            )}
+
+            {dyn.modelSource === "custom" && (
+              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+                <SaoInput
+                  value={dyn.customBaseUrl}
+                  onChange={(e) => setDyn({ ...dyn, customBaseUrl: e.target.value })}
+                  placeholder="Base URL"
+                />
+                <SaoInput
+                  type="password"
+                  value={dyn.customApiKey}
+                  onChange={(e) => setDyn({ ...dyn, customApiKey: e.target.value })}
+                  placeholder="API Key"
+                />
+                <div className="flex gap-2">
+                  <SaoInput
+                    value={dyn.customModel}
+                    onChange={(e) => setDyn({ ...dyn, customModel: e.target.value })}
+                    placeholder="Model ID"
+                    className="flex-1"
+                  />
+                  <SaoActionBtn
+                    size="sm"
+                    variant="primary"
+                    onClick={() => {
+                      void saveDynamicQuizSettings(dyn);
+                      flashNotice(isEn ? "Dynamic quiz model saved." : "动态出题模型已保存。");
+                    }}
+                  >
+                    {isEn ? "Save" : "保存"}
+                  </SaoActionBtn>
+                </div>
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 gap-4 text-xs sm:grid-cols-3">
+              <div>
+                <div className="mb-1 flex justify-between" style={{ color: "var(--sao-text-sub)" }}>
+                  <span>{isEn ? "Target Buffer" : "目标预生成缓存"}</span>
+                  <span className="font-mono">{dyn.targetBufferSize}</span>
+                </div>
+                <input
+                  type="range"
+                  min={2}
+                  max={10}
+                  value={dyn.targetBufferSize}
+                  onChange={(e) => {
+                    const next = { ...dyn, targetBufferSize: Number(e.target.value) };
+                    setDyn(next);
+                    void saveDynamicQuizSettings(next);
+                  }}
+                  className="w-full"
+                />
+              </div>
+
+              <div>
+                <div className="mb-1 flex justify-between" style={{ color: "var(--sao-text-sub)" }}>
+                  <span>{isEn ? "Daily Limit" : "每日生成上限"}</span>
+                  <span className="font-mono">{dyn.dailyGenerationLimit}</span>
+                </div>
+                <SaoInput
+                  type="number"
+                  min={0}
+                  max={1000}
+                  value={dyn.dailyGenerationLimit}
+                  onChange={(e) => {
+                    const next = { ...dyn, dailyGenerationLimit: Math.max(0, Number(e.target.value) || 0) };
+                    setDyn(next);
+                    void saveDynamicQuizSettings(next);
+                  }}
+                  className="w-full"
+                />
+              </div>
+
+              <div>
+                <label className="mb-1 block" style={{ color: "var(--sao-text-sub)" }}>
+                  {isEn ? "Reasoning Effort" : "推理强度覆盖"}
+                </label>
+                <SaoSelect
+                  value={dyn.reasoningEffort || "inherit"}
+                  onChange={(e) => {
+                    const next = { ...dyn, reasoningEffort: e.target.value as DynamicReasoningEffort };
+                    setDyn(next);
+                    void saveDynamicQuizSettings(next);
+                  }}
+                  className="w-full"
+                >
+                  <option value="inherit">{isEn ? "Inherit" : "继承主配置"}</option>
+                  <option value="none">None</option>
+                  <option value="low">Low</option>
+                  <option value="medium">Medium</option>
+                  <option value="high">High</option>
+                </SaoSelect>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              {ALL_PROBE_ANGLES.map((angle: ProbeAngle) => {
+                const on = dyn.enabledAngles.includes(angle);
+                return (
+                  <SaoActionBtn
+                    key={angle}
+                    size="sm"
+                    variant={on ? "primary" : "default"}
+                    onClick={() => {
+                      if (on && dyn.enabledAngles.length <= 1) return;
+                      const nextAngles = on
+                        ? dyn.enabledAngles.filter((a) => a !== angle)
+                        : [...dyn.enabledAngles, angle];
+                      const next = { ...dyn, enabledAngles: nextAngles };
+                      setDyn(next);
+                      void saveDynamicQuizSettings(next);
+                    }}
+                  >
+                    {angle}
+                  </SaoActionBtn>
+                );
+              })}
+            </div>
+          </SaoHoloPanel>
+
+          {/* Local MCP Binary Path */}
+          <SaoHoloPanel className="space-y-2 p-5">
+            <SaoSectionTitle
+              title={isEn ? "Local MCP Server Binary" : "本地 MCP 服务路径"}
+              subtitle={isEn ? "Connect Claude Desktop / Cursor / Antigravity directly to PlayScholar SQLite" : "供外部 AI 客户端直连本地牌组数据库"}
+            />
+            <div className="flex items-center gap-2">
+              <SaoInput readOnly value={mcpPath} className="flex-1 font-mono" />
+              <SaoActionBtn
+                size="sm"
+                onClick={() => {
+                  void navigator.clipboard.writeText(mcpPath);
+                  flashNotice(isEn ? "MCP path copied." : "MCP 路径已复制。");
+                }}
+              >
+                {isEn ? "Copy" : "复制"}
+              </SaoActionBtn>
+            </div>
+          </SaoHoloPanel>
+        </div>
+      )}
+
+      {/* TAB 2: Appearance & Theme */}
+      {activeTab === "appearance" && (
+        <SaoHoloPanel className="space-y-5 p-5">
+          <SaoSectionTitle
+            title={isEn ? "Interface Theme" : "界面风格与外观"}
+            subtitle={isEn ? "Switch freely between Sci-Fi Holographic and Classic Editorial" : "随时在「科幻全息」与「经典书房」界面之间切换"}
+          />
+
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <button
+              type="button"
+              onClick={() => void updateTheme({ ...theme, uiStyle: "sao" })}
+              className="sao-glass-tile p-4 text-left"
+              style={{
+                borderColor: theme.uiStyle === "sao" ? "var(--sao-cyan)" : "var(--sao-border)",
+              }}
+            >
+              <div className="flex items-center justify-between">
+                <span className="text-sm font-semibold" style={{ color: "var(--sao-text)" }}>
+                  {isEn ? "Sci-Fi Holographic" : "科幻全息"}
+                </span>
+                {theme.uiStyle === "sao" && <SaoBadge tone="cyan">{isEn ? "Active" : "当前启用"}</SaoBadge>}
+              </div>
+              <p className="mt-1 text-xs" style={{ color: "var(--sao-text-sub)" }}>
+                {isEn ? "Floating 3D spatial optical glass panels, perspective depth stage, and holographic overlay." : "立体 3D 悬浮光学玻璃面板、透视景深舞台与同步全息悬浮窗。"}
+              </p>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => void updateTheme({ ...theme, uiStyle: "classic" })}
+              className="sao-glass-tile p-4 text-left"
+              style={{
+                borderColor: theme.uiStyle === "classic" ? "var(--sao-cyan)" : "var(--sao-border)",
+              }}
+            >
+              <div className="flex items-center justify-between">
+                <span className="text-sm font-semibold" style={{ color: "var(--sao-text)" }}>
+                  {isEn ? "Classic Editorial" : "经典书房"}
+                </span>
+                {theme.uiStyle === "classic" && <SaoBadge tone="cyan">{isEn ? "Active" : "当前启用"}</SaoBadge>}
+              </div>
+              <p className="mt-1 text-xs" style={{ color: "var(--sao-text-sub)" }}>
+                {isEn ? "Return to the warm minimalist study layout with 3×3 palette matrix." : "切回沉静温暖的书房双栏布局与 3×3 配色矩阵。"}
+              </p>
+            </button>
+          </div>
+
+          <div className="grid grid-cols-1 gap-4 border-t pt-4 md:grid-cols-3" style={{ borderColor: "var(--sao-border)" }}>
+            <div className="space-y-2">
+              <div className="text-xs font-medium" style={{ color: "var(--sao-text-sub)" }}>
+                {isEn ? "Color Mode" : "深浅模式"}
+              </div>
+              <div className="flex flex-wrap gap-2">
+                {(
+                  [
+                    ["ordinal", isEn ? "Dark" : "深色"],
+                    ["aincrad", isEn ? "Light" : "浅色"],
+                  ] as [SaoVariant, string][]
+                ).map(([v, lbl]) => (
+                  <SaoActionBtn
+                    key={v}
+                    size="sm"
+                    variant={theme.saoVariant === v ? "primary" : "default"}
+                    onClick={() => void updateTheme({ ...theme, saoVariant: v })}
+                  >
+                    {lbl}
+                  </SaoActionBtn>
+                ))}
+              </div>
+            </div>
+
+            <div className="space-y-2">
+              <div className="text-xs font-medium" style={{ color: "var(--sao-text-sub)" }}>
+                {isEn ? "UI Sound Effects" : "界面交互音效"}
+              </div>
+              <SaoActionBtn
+                size="sm"
+                variant={theme.saoSoundEnabled ? "primary" : "default"}
+                onClick={() => void updateTheme({ ...theme, saoSoundEnabled: !theme.saoSoundEnabled })}
+              >
+                {theme.saoSoundEnabled ? (isEn ? "Enabled" : "已开启") : isEn ? "Muted" : "已静音"}
+              </SaoActionBtn>
+            </div>
+
+            <div className="space-y-2">
+              <div className="text-xs font-medium" style={{ color: "var(--sao-text-sub)" }}>
+                {isEn ? "Overlay Appearance" : "悬浮窗风格"}
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {(
+                  [
+                    ["follow", isEn ? "Follow" : "跟随主界面"],
+                    ["sao", isEn ? "Holographic" : "科幻全息"],
+                    ["classic", isEn ? "Classic" : "经典"],
+                  ] as [OverlayStyleMode, string][]
+                ).map(([m, lbl]) => (
+                  <SaoActionBtn
+                    key={m}
+                    size="sm"
+                    variant={theme.overlayStyleMode === m ? "primary" : "default"}
+                    onClick={() => void updateTheme({ ...theme, overlayStyleMode: m })}
+                  >
+                    {lbl}
+                  </SaoActionBtn>
+                ))}
+              </div>
+            </div>
+          </div>
+        </SaoHoloPanel>
+      )}
+
+      {/* TAB 3: Voice & Audio Ducking */}
+      {activeTab === "voice" && (
+        <SaoHoloPanel className="space-y-4 p-5">
+          <SaoSectionTitle
+            title={isEn ? "Voice Synthesis & Game Audio Ducking" : "语音播报与游戏音量自动压低"}
+            right={
+              <SaoActionBtn
+                size="sm"
+                variant="primary"
+                disabled={testingVoice}
+                onClick={async () => {
+                  setTestingVoice(true);
+                  saveVoiceSettings(voice);
+                  stopAllSpeech();
+                  await speakText("Link Start. PlayScholar neural study engine online.", voice);
+                  setTestingVoice(false);
+                }}
+              >
+                {testingVoice ? (isEn ? "Speaking..." : "播报中...") : isEn ? "Test Voice" : "试听语音"}
+              </SaoActionBtn>
+            }
+          />
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3 text-xs">
+            <div>
+              <label className="mb-1 block" style={{ color: "var(--sao-text-sub)" }}>
+                {isEn ? "TTS Engine" : "语音引擎"}
+              </label>
+              <SaoSelect
+                value={voice.engine}
+                onChange={(e) => {
+                  const next = { ...voice, engine: e.target.value as VoiceSettings["engine"] };
+                  setVoice(next);
+                  saveVoiceSettings(next);
+                }}
+                className="w-full"
+              >
+                <option value="edge">Edge-TTS Neural</option>
+                <option value="browser">System WebSpeech</option>
+                <option value="custom">Custom TTS API</option>
+              </SaoSelect>
+            </div>
+            <div>
+              <label className="mb-1 block" style={{ color: "var(--sao-text-sub)" }}>
+                {isEn ? "Edge Voice" : "默认播报声线"}
+              </label>
+              <SaoSelect
+                value={voice.edgeVoice}
+                onChange={(e) => {
+                  const next = { ...voice, edgeVoice: e.target.value };
+                  setVoice(next);
+                  saveVoiceSettings(next);
+                }}
+                className="w-full"
+              >
+                {EDGE_VOICE_OPTIONS.map((v) => (
+                  <option key={v.value} value={v.value}>
+                    {v.label}
+                  </option>
+                ))}
+              </SaoSelect>
+            </div>
+            <div>
+              <label className="mb-1 block" style={{ color: "var(--sao-text-sub)" }}>
+                {isEn ? `Speech Rate (${voice.ratePercent >= 0 ? "+" : ""}${voice.ratePercent}%)` : `语速 (${voice.ratePercent >= 0 ? "+" : ""}${voice.ratePercent}%)`}
+              </label>
+              <input
+                type="range"
+                min={-30}
+                max={60}
+                step={5}
+                value={voice.ratePercent}
+                onChange={(e) => {
+                  const next = { ...voice, ratePercent: Number(e.target.value) };
+                  setVoice(next);
+                  saveVoiceSettings(next);
+                }}
+                className="w-full"
+              />
+            </div>
+          </div>
+
+          <label className="flex cursor-pointer items-center gap-2 text-xs" style={{ color: "var(--sao-text)" }}>
+            <input
+              type="checkbox"
+              checked={ducking.enabled}
+              onChange={(e) => {
+                const next = { ...ducking, enabled: e.target.checked };
+                setDucking(next);
+                void saveAudioDuckingConfig(next);
+              }}
+            />
+            <span>{isEn ? "Auto-duck game volume while TTS speaks" : "语音播报时自动压低游戏音量"}</span>
+          </label>
+        </SaoHoloPanel>
+      )}
+
+      {/* TAB 4: FSRS */}
+      {activeTab === "fsrs" && (
+        <SaoHoloPanel className="space-y-4 p-5">
+          <SaoSectionTitle
+            title={isEn ? "FSRS-5 Memory Scheduler Parameters" : "FSRS-5 间隔重复引擎参数"}
+            subtitle={isEn ? "Tune target retention and maximum review interval" : "调整目标记忆保留率与最大间隔天数"}
+          />
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 text-xs">
+            <div>
+              <div className="mb-1 flex justify-between" style={{ color: "var(--sao-text-sub)" }}>
+                <span>{isEn ? "Target Retention" : "目标记忆保留率"}</span>
+                <span className="font-mono">{Math.round(fsrs.targetRetention * 100)}%</span>
+              </div>
+              <input
+                type="range"
+                min={0.75}
+                max={0.97}
+                step={0.01}
+                value={fsrs.targetRetention}
+                onChange={(e) => {
+                  const next = { ...fsrs, targetRetention: Number(e.target.value) };
+                  setFsrs(next);
+                  saveFsrsPrefs(next);
+                }}
+                className="w-full"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block" style={{ color: "var(--sao-text-sub)" }}>
+                {isEn ? "Maximum Interval (Days)" : "最大复习间隔（天）"}
+              </label>
+              <SaoInput
+                type="number"
+                min={30}
+                max={36500}
+                value={fsrs.maxIntervalDays}
+                onChange={(e) => {
+                  const next = { ...fsrs, maxIntervalDays: Math.max(30, Number(e.target.value) || 365) };
+                  setFsrs(next);
+                  saveFsrsPrefs(next);
+                }}
+                className="w-full font-mono"
+              />
+            </div>
+          </div>
+        </SaoHoloPanel>
+      )}
+
+      {/* TAB 5: Version, Updates, Sync & Backup */}
+      {activeTab === "system" && (
+        <div className="space-y-5">
+          <SaoHoloPanel accent="gold" className="space-y-3 p-5">
+            <SaoSectionTitle
+              title={`PlayScholar v${runtimeInfo?.version ?? getFallbackAppVersion()}`}
+              subtitle={
+                runtimeInfo && !runtimeInfo.canAutoUpdate
+                  ? isEn
+                    ? "Running in Dev / Workspace directory — startup auto-update prompts are suppressed."
+                    : "当前运行于开发/工程目录，已自动屏蔽启动弹窗更新，仍可手动查询最新版本。"
+                  : isEn
+                    ? "Installed release build — signed automatic updates enabled."
+                    : "正式安装版本，支持自动签名更新。"
+              }
+              right={
+                <div className="flex items-center gap-2">
+                  <SaoBadge tone={runtimeInfo?.canAutoUpdate ? "green" : "gold"}>
+                    {runtimeInfo?.isDev
+                      ? "DEV BUILD"
+                      : runtimeInfo?.isWorkspaceOrPortable
+                        ? "WORKSPACE / LOCAL"
+                        : "RELEASE"}
+                  </SaoBadge>
+                  {onCheckUpdates && (
+                    <SaoActionBtn size="sm" variant="gold" disabled={checkingUpdate} onClick={onCheckUpdates}>
+                      {checkingUpdate
+                        ? isEn
+                          ? "Checking..."
+                          : "检查中..."
+                        : hasAvailableUpdate && availableVersion
+                          ? isEn
+                            ? `Update v${availableVersion}`
+                            : `更新至 v${availableVersion}`
+                          : isEn
+                            ? "Check for Updates"
+                            : "检查版本更新"}
+                    </SaoActionBtn>
+                  )}
+                </div>
+              }
+            />
+          </SaoHoloPanel>
+
+          <SaoHoloPanel className="space-y-4 p-5">
+            <SaoSectionTitle
+              title={isEn ? "WebDAV Cloud Sync & Local Backup" : "WebDAV 云同步与本地数据库备份"}
+            />
+            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+              <SaoInput
+                value={sync.webdav.endpointUrl}
+                onChange={(e) =>
+                  setSync({ ...sync, webdav: { ...sync.webdav, endpointUrl: e.target.value } })
+                }
+                placeholder="WebDAV URL"
+              />
+              <SaoInput
+                value={sync.webdav.username}
+                onChange={(e) =>
+                  setSync({ ...sync, webdav: { ...sync.webdav, username: e.target.value } })
+                }
+                placeholder={isEn ? "Username" : "用户名"}
+              />
+              <SaoInput
+                type="password"
+                value={sync.webdav.password}
+                onChange={(e) =>
+                  setSync({ ...sync, webdav: { ...sync.webdav, password: e.target.value } })
+                }
+                placeholder={isEn ? "App Password" : "应用密码"}
+              />
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <SaoActionBtn
+                size="sm"
+                variant="primary"
+                onClick={async () => {
+                  await saveSyncSettings(sync);
+                  const res = await testWebDavConnection(sync.webdav);
+                  flashNotice(res.message || (res.ok ? (isEn ? "WebDAV connected." : "WebDAV 连通成功。") : "WebDAV error"));
+                }}
+              >
+                {isEn ? "Save & Test WebDAV" : "保存并测试 WebDAV"}
+              </SaoActionBtn>
+              <SaoActionBtn
+                size="sm"
+                onClick={async () => {
+                  await webDavPushBackup(sync.webdav);
+                  flashNotice(isEn ? "Uploaded to WebDAV." : "已上传备份至 WebDAV。");
+                }}
+              >
+                {isEn ? "Push Cloud" : "上传云端"}
+              </SaoActionBtn>
+              <SaoActionBtn
+                size="sm"
+                onClick={async () => {
+                  await webDavPullBackup(sync.webdav);
+                  flashNotice(isEn ? "Pulled from WebDAV." : "已从云端拉取恢复。");
+                }}
+              >
+                {isEn ? "Pull Cloud" : "拉取恢复"}
+              </SaoActionBtn>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 border-t pt-4" style={{ borderColor: "var(--sao-border)" }}>
+              <SaoActionBtn size="sm" variant="primary" onClick={() => void handleExportBackup()}>
+                {isEn ? "Export .db Backup" : "导出全量备份 (.db)"}
+              </SaoActionBtn>
+              <label className="sao-action-btn h-7 cursor-pointer px-2.5 text-[11px]">
+                <span>{isEn ? "Import .db Backup" : "导入恢复备份"}</span>
+                <input type="file" accept=".db,.sqlite" className="hidden" onChange={(e) => void handleImportBackup(e)} />
+              </label>
+              <SaoActionBtn
+                size="sm"
+                onClick={async () => {
+                  const next = await setAutostartEnabled(!autostart);
+                  setAutostart(next);
+                }}
+              >
+                {autostart ? (isEn ? "Autostart: ON" : "开机自启：已开启") : isEn ? "Autostart: OFF" : "开机自启：已关闭"}
+              </SaoActionBtn>
+              {!confirmReset ? (
+                <SaoActionBtn size="sm" variant="danger" onClick={() => setConfirmReset(true)}>
+                  {isEn ? "Reset Study Progress" : "重置学习进度"}
+                </SaoActionBtn>
+              ) : (
+                <SaoActionBtn
+                  size="sm"
+                  variant="danger"
+                  onClick={async () => {
+                    await resetStudyProgress();
+                    setConfirmReset(false);
+                    flashNotice(isEn ? "Study progress reset." : "学习进度已重置。");
+                  }}
+                >
+                  {isEn ? "Confirm Reset!" : "确认重置！"}
+                </SaoActionBtn>
+              )}
+            </div>
+          </SaoHoloPanel>
+        </div>
+      )}
+    </div>
+  );
+}

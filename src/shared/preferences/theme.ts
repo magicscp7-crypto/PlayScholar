@@ -4,6 +4,9 @@ import { isTauriRuntime } from "../ipc/overlay";
 export type PaletteBase = "warm" | "slate" | "moss";
 export type PaletteAccent = "ochre" | "cobalt" | "moss";
 export type ThemeMode = "light" | "dark" | "system";
+export type UiStyle = "classic" | "sao";
+export type SaoVariant = "ordinal" | "aincrad";
+export type OverlayStyleMode = "follow" | "classic" | "sao";
 
 export interface ThemeSettings {
   mode: ThemeMode;
@@ -12,12 +15,19 @@ export interface ThemeSettings {
   splitLightDark: boolean;
   darkBase: PaletteBase;
   darkAccent: PaletteAccent;
+  uiStyle: UiStyle;
+  saoVariant: SaoVariant;
+  saoSoundEnabled: boolean;
+  overlayStyleMode: OverlayStyleMode;
 }
 
 export interface ResolvedTheme {
   resolvedMode: "light" | "dark";
   activeBase: PaletteBase;
   activeAccent: PaletteAccent;
+  uiStyle: UiStyle;
+  saoVariant: SaoVariant;
+  overlayUiStyle: UiStyle;
 }
 
 export const THEME_SETTINGS_STORAGE_KEY = "playscholar_theme_settings_v2";
@@ -34,11 +44,18 @@ export const DEFAULT_THEME_SETTINGS: ThemeSettings = {
   splitLightDark: false,
   darkBase: "warm",
   darkAccent: "ochre",
+  uiStyle: "classic",
+  saoVariant: "ordinal",
+  saoSoundEnabled: true,
+  overlayStyleMode: "follow",
 };
 
 const VALID_MODES = new Set<ThemeMode>(["light", "dark", "system"]);
 const VALID_BASES = new Set<PaletteBase>(PALETTE_BASES);
 const VALID_ACCENTS = new Set<PaletteAccent>(PALETTE_ACCENTS);
+const VALID_UI_STYLES = new Set<UiStyle>(["classic", "sao"]);
+const VALID_SAO_VARIANTS = new Set<SaoVariant>(["ordinal", "aincrad"]);
+const VALID_OVERLAY_STYLE_MODES = new Set<OverlayStyleMode>(["follow", "classic", "sao"]);
 
 function sanitizeBase(value: unknown, fallback: PaletteBase): PaletteBase {
   return typeof value === "string" && VALID_BASES.has(value as PaletteBase)
@@ -67,6 +84,23 @@ export function sanitizeThemeSettings(
       : DEFAULT_THEME_SETTINGS.splitLightDark;
   const darkBase = sanitizeBase(raw?.darkBase, base);
   const darkAccent = sanitizeAccent(raw?.darkAccent, accent);
+  const uiStyle: UiStyle =
+    typeof raw?.uiStyle === "string" && VALID_UI_STYLES.has(raw.uiStyle as UiStyle)
+      ? (raw.uiStyle as UiStyle)
+      : DEFAULT_THEME_SETTINGS.uiStyle;
+  const saoVariant: SaoVariant =
+    typeof raw?.saoVariant === "string" && VALID_SAO_VARIANTS.has(raw.saoVariant as SaoVariant)
+      ? (raw.saoVariant as SaoVariant)
+      : DEFAULT_THEME_SETTINGS.saoVariant;
+  const saoSoundEnabled =
+    typeof raw?.saoSoundEnabled === "boolean"
+      ? raw.saoSoundEnabled
+      : DEFAULT_THEME_SETTINGS.saoSoundEnabled;
+  const overlayStyleMode: OverlayStyleMode =
+    typeof raw?.overlayStyleMode === "string" &&
+    VALID_OVERLAY_STYLE_MODES.has(raw.overlayStyleMode as OverlayStyleMode)
+      ? (raw.overlayStyleMode as OverlayStyleMode)
+      : DEFAULT_THEME_SETTINGS.overlayStyleMode;
 
   return {
     mode,
@@ -75,7 +109,17 @@ export function sanitizeThemeSettings(
     splitLightDark,
     darkBase,
     darkAccent,
+    uiStyle,
+    saoVariant,
+    saoSoundEnabled,
+    overlayStyleMode,
   };
+}
+
+export function resolveOverlayUiStyle(settings: Pick<ThemeSettings, "uiStyle" | "overlayStyleMode">): UiStyle {
+  if (settings.overlayStyleMode === "sao") return "sao";
+  if (settings.overlayStyleMode === "classic") return "classic";
+  return settings.uiStyle;
 }
 
 export function loadThemeSettings(): ThemeSettings {
@@ -129,11 +173,16 @@ export function resolveEffectiveTheme(
           ? "light"
           : "dark";
 
+  const overlayUiStyle = resolveOverlayUiStyle(settings);
+
   if (!settings.splitLightDark || resolvedMode === "light") {
     return {
       resolvedMode,
       activeBase: settings.base,
       activeAccent: settings.accent,
+      uiStyle: settings.uiStyle,
+      saoVariant: settings.saoVariant,
+      overlayUiStyle,
     };
   }
 
@@ -141,6 +190,9 @@ export function resolveEffectiveTheme(
     resolvedMode,
     activeBase: settings.darkBase,
     activeAccent: settings.darkAccent,
+    uiStyle: settings.uiStyle,
+    saoVariant: settings.saoVariant,
+    overlayUiStyle,
   };
 }
 
@@ -152,6 +204,8 @@ export function applyTheme(settings?: ThemeSettings): ResolvedTheme {
     document.documentElement.setAttribute("data-theme", resolved.resolvedMode);
     document.documentElement.setAttribute("data-palette-base", resolved.activeBase);
     document.documentElement.setAttribute("data-palette-accent", resolved.activeAccent);
+    document.documentElement.setAttribute("data-ui-style", resolved.uiStyle);
+    document.documentElement.setAttribute("data-sao-variant", resolved.saoVariant);
   }
 
   return resolved;
