@@ -50,6 +50,192 @@ export function extractJsonObject(raw: string): unknown {
   }
 }
 
+/**
+ * Determines whether `temperature` should be proactively omitted from the request payload.
+ * OpenAI reasoning models (o1/o3/o4, GPT-5/GPT-6 when reasoning is active or default),
+ * DeepSeek Reasoner / R1, and Claude with extended thinking enabled reject custom temperature.
+ */
+export function shouldOmitTemperature(
+  model: string,
+  reasoningEffort?: ReasoningEffort,
+): boolean {
+  const normalized = model.trim().toLowerCase();
+  if (!normalized) return false;
+
+  // OpenAI o1 / o3 / o4 reasoning families always reject temperature
+  if (/(?:^|\/)o(?:1|3|4)(?:[-.\d]|$)/i.test(normalized)) {
+    return true;
+  }
+
+  // OpenAI GPT-5 / GPT-6 families reject temperature whenever reasoning is not explicitly disabled
+  if (/(?:^|\/)gpt-(?:5|6)(?:[-.\d]|$)/i.test(normalized)) {
+    return reasoningEffort !== "none";
+  }
+
+  // DeepSeek Reasoner / R1 models do not accept temperature on many endpoints
+  if (/deepseek-reasoner|(?:^|\/|-)r1(?:[-.\d]|$)/i.test(normalized)) {
+    return true;
+  }
+
+  // Claude extended thinking forbids non-1.0 temperature
+  if (
+    /claude/i.test(normalized) &&
+    reasoningEffort &&
+    reasoningEffort !== "default" &&
+    reasoningEffort !== "none"
+  ) {
+    return true;
+  }
+
+  return false;
+}
+
+/**
+ * Detects HTTP 400 error payloads caused by an unsupported `temperature` parameter,
+ * allowing transparent single-shot retry without `temperature` for future reasoning models.
+ */
+export function isUnsupportedTemperatureError(status: number, body: string): boolean {
+  if (status !== 400) return false;
+  const lower = body.toLowerCase();
+  return (
+    lower.includes("temperature") &&
+    (lower.includes("unsupported") ||
+      lower.includes("not supported") ||
+      lower.includes("cannot be set") ||
+      lower.includes("does not support") ||
+      lower.includes("invalid") ||
+      lower.includes("reasoning"))
+  );
+}
+
+export function isAnthropicNativeEndpoint(baseUrl: string): boolean {
+  return /api\.anthropic\.com/i.test(baseUrl.trim());
+}
+
+interface GenericMessage {
+  role?: string;
+  content?: unknown;
+}
+
+/**
+ * Converts OpenAI-style chat messages (including multimodal image_url data URLs)
+ * into Anthropic Messages API payload format.
+ */
+export function buildAnthropicPayload(params: {
+  model: string;
+  messages: unknown[];
+  temperature?: number;
+  reasoningEffort?: ReasoningEffort;
+}): Record<string, unknown> {
+  const systemParts: string[] = [];
+  const anthropicMessages: Array<{ role: "user" | "assistant"; content: unknown }> = [];
+
+  for (const rawMsg of params.messages) {
+    const msg = (rawMsg ?? {}) as GenericMessage;
+    const role = msg.role === "assistant" ? "assistant" : msg.role === "system" ? "system" : "user";
+
+    if (role === "system") {
+      if (typeof msg.content === "string" && msg.content.trim()) {
+        systemParts.push(msg.content.trim());
+      }
+      continue;
+    }
+
+    if (typeof msg.content === "string") {
+      anthropicMessages.push({ role, content: msg.content });
+      continue;
+    }
+
+    if (Array.isArray(msg.content)) {
+      const blocks: unknown[] = [];
+      for (const part of msg.content) {
+        const p = part as { type?: string; text?: string; image_url?: { url?: string } };
+        if (p?.type === "text" && typeof p.text === "string") {
+          blocks.push({ type: "text", text: p.text });
+        } else if (p?.type === "image_url" && typeof p.image_url?.url === "string") {
+          const dataMatch = p.image_url.url.match(/^data:([^;]+);base64,(.+)$/);
+          if (dataMatch) {
+            blocks.push({
+              type: "image",
+              source: {
+                type: "base64",
+                media_type: dataMatch[1],
+                data: dataMatch[2],
+              },
+            });
+          } else {
+            blocks.push({
+              type: "image",
+              source: {
+                type: "url",
+                url: p.image_url.url,
+              },
+            });
+          }
+        }
+      }
+      anthropicMessages.push({ role, content: blocks.length > 0 ? blocks : "" });
+    }
+  }
+
+  const thinkingEnabled =
+    params.reasoningEffort &&
+    params.reasoningEffort !== "default" &&
+    params.reasoningEffort !== "none";
+
+  const payload: Record<string, unknown> = {
+    model: params.model,
+    max_tokens: thinkingEnabled ? 8192 : 4096,
+    messages: anthropicMessages,
+  };
+
+  if (systemParts.length > 0) {
+    payload.system = systemParts.join("\n\n");
+  }
+
+  if (thinkingEnabled) {
+    const budgetMap: Record<string, number> = {
+      low: 2048,
+      medium: 4096,
+      high: 6144,
+    };
+    payload.thinking = {
+      type: "enabled",
+      budget_tokens: budgetMap[params.reasoningEffort!] ?? 4096,
+    };
+  } else if (!shouldOmitTemperature(params.model, params.reasoningEffort)) {
+    payload.temperature = params.temperature ?? 0.2;
+  }
+
+  return payload;
+}
+
+async function postJsonHttp(
+  url: string,
+  headers: Record<string, string>,
+  body: string,
+): Promise<{ status: number; ok: boolean; body: string }> {
+  if (typeof window !== "undefined" && "__TAURI_INTERNALS__" in window) {
+    const { invoke } = await import("@tauri-apps/api/core");
+    return invoke<{ status: number; ok: boolean; body: string }>("proxy_http_json", {
+      req: {
+        url,
+        method: "POST",
+        headers,
+        body,
+      },
+    });
+  }
+
+  const resp = await fetch(url, {
+    method: "POST",
+    headers,
+    body,
+  });
+  const text = await resp.text().catch(() => "");
+  return { status: resp.status, ok: resp.ok, body: text };
+}
+
 export async function callChatCompletion(params: {
   baseUrl: string;
   apiKey: string;
@@ -76,7 +262,54 @@ export async function callChatCompletion(params: {
     });
   }
 
-  const url = `${params.baseUrl.replace(/\/+$/, "")}/chat/completions`;
+  const cleanBase = params.baseUrl.replace(/\/+$/, "");
+
+  // Native Anthropic Claude Messages API support
+  if (isAnthropicNativeEndpoint(cleanBase)) {
+    const url = cleanBase.endsWith("/messages") ? cleanBase : `${cleanBase}/messages`;
+    const headers: Record<string, string> = {
+      "Content-Type": "application/json",
+      "anthropic-version": "2023-06-01",
+    };
+    if (params.apiKey.trim()) {
+      headers["x-api-key"] = params.apiKey.trim();
+    }
+
+    const payload = buildAnthropicPayload({
+      model: params.model,
+      messages: params.messages,
+      temperature: params.temperature,
+      reasoningEffort: params.reasoningEffort,
+    });
+
+    let res = await postJsonHttp(url, headers, JSON.stringify(payload));
+    if (!res.ok && "temperature" in payload && isUnsupportedTemperatureError(res.status, res.body)) {
+      const retryPayload = { ...payload };
+      delete retryPayload.temperature;
+      res = await postJsonHttp(url, headers, JSON.stringify(retryPayload));
+    }
+    if (!res.ok) {
+      throw new Error(`HTTP ${res.status}: ${res.body.slice(0, 240)}`);
+    }
+
+    const data = JSON.parse(res.body) as {
+      content?: Array<{ type?: string; text?: string }>;
+    };
+    const textContent = (data.content ?? [])
+      .filter((b) => b.type === "text" && typeof b.text === "string")
+      .map((b) => b.text!)
+      .join("\n")
+      .trim();
+    if (!textContent) {
+      throw new Error("Empty response from Anthropic API.");
+    }
+    return textContent;
+  }
+
+  // OpenAI-compatible Chat Completions API
+  const url = cleanBase.endsWith("/chat/completions")
+    ? cleanBase
+    : `${cleanBase}/chat/completions`;
   const headers: Record<string, string> = {
     "Content-Type": "application/json",
   };
@@ -86,9 +319,12 @@ export async function callChatCompletion(params: {
 
   const payload: Record<string, unknown> = {
     model: params.model,
-    temperature: params.temperature ?? 0.2,
     messages: params.messages,
   };
+
+  if (!shouldOmitTemperature(params.model, params.reasoningEffort)) {
+    payload.temperature = params.temperature ?? 0.2;
+  }
 
   if (params.reasoningEffort && params.reasoningEffort !== "default") {
     const isDashScopeQwen =
@@ -105,40 +341,20 @@ export async function callChatCompletion(params: {
     }
   }
 
-  const requestBody = JSON.stringify(payload);
+  let res = await postJsonHttp(url, headers, JSON.stringify(payload));
 
-  let rawResponseText: string;
-  if (typeof window !== "undefined" && "__TAURI_INTERNALS__" in window) {
-    const { invoke } = await import("@tauri-apps/api/core");
-    const proxied = await invoke<{ status: number; ok: boolean; body: string }>(
-      "proxy_http_json",
-      {
-        req: {
-          url,
-          method: "POST",
-          headers,
-          body: requestBody,
-        },
-      },
-    );
-    if (!proxied.ok) {
-      throw new Error(`HTTP ${proxied.status}: ${proxied.body.slice(0, 240)}`);
-    }
-    rawResponseText = proxied.body;
-  } else {
-    const resp = await fetch(url, {
-      method: "POST",
-      headers,
-      body: requestBody,
-    });
-    if (!resp.ok) {
-      const errText = await resp.text().catch(() => "");
-      throw new Error(`HTTP ${resp.status}: ${errText.slice(0, 240)}`);
-    }
-    rawResponseText = await resp.text();
+  // Automatic fallback: if a reasoning model rejects `temperature` with HTTP 400, strip and retry once
+  if (!res.ok && "temperature" in payload && isUnsupportedTemperatureError(res.status, res.body)) {
+    const retryPayload = { ...payload };
+    delete retryPayload.temperature;
+    res = await postJsonHttp(url, headers, JSON.stringify(retryPayload));
   }
 
-  const data = JSON.parse(rawResponseText) as {
+  if (!res.ok) {
+    throw new Error(`HTTP ${res.status}: ${res.body.slice(0, 240)}`);
+  }
+
+  const data = JSON.parse(res.body) as {
     choices?: { message?: { content?: string } }[];
   };
   const content = data.choices?.[0]?.message?.content;

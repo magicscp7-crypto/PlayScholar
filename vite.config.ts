@@ -11,7 +11,7 @@ const host = process.env.TAURI_DEV_HOST;
 
 export default defineConfig({
   define: {
-    __APP_VERSION__: JSON.stringify(pkg.version || "1.2.0"),
+    __APP_VERSION__: JSON.stringify(pkg.version || "1.2.1"),
   },
   plugins: [react(), tailwindcss()],
   clearScreen: false,

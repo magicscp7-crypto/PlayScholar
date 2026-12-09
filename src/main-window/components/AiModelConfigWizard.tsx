@@ -89,8 +89,11 @@ export function AiModelConfigWizard({
     [settings, dynSettings, isEn],
   );
 
-  const cloudPresets = AI_PROVIDER_PRESETS.filter((p) => p.category === "cloud");
-  const otherPresets = AI_PROVIDER_PRESETS.filter((p) => p.category !== "cloud");
+  const globalPresets = AI_PROVIDER_PRESETS.filter((p) => p.category === "global");
+  const chinaPresets = AI_PROVIDER_PRESETS.filter((p) => p.category === "china");
+  const otherPresets = AI_PROVIDER_PRESETS.filter(
+    (p) => p.category !== "global" && p.category !== "china",
+  );
 
   const activeProfile = (settings.savedProfiles ?? []).find((p) => p.id === settings.activeProfileId) ?? null;
 
@@ -218,10 +221,51 @@ export function AiModelConfigWizard({
 
         <div className="space-y-3">
           <div className="text-[11px] font-medium text-[var(--ps-text-secondary)]">
-            {isEn ? "Cloud API Providers" : "云端 API 厂商（自动填入地址与推荐模型）"}
+            {isEn ? "Global Mainstream Providers" : "国际主流厂商（OpenAI / Claude / Gemini / Grok 等）"}
           </div>
           <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
-            {cloudPresets.map((preset) => {
+            {globalPresets.map((preset) => {
+              const selected = activePresetId === preset.id;
+              return (
+                <button
+                  key={preset.id}
+                  type="button"
+                  onClick={() => onApplyPreset(preset)}
+                  className="flex flex-col items-start rounded-xl border p-3 text-left transition"
+                  style={{
+                    borderColor: selected ? "var(--ps-accent)" : "var(--ps-hairline)",
+                    backgroundColor: selected ? "var(--ps-accent-soft)" : "var(--ps-raised)",
+                    boxShadow: selected ? "0 0 0 1px var(--ps-accent)" : undefined,
+                  }}
+                >
+                  <div className="flex w-full items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-[var(--ps-text)]">
+                      {isEn ? preset.nameEn : preset.nameZh}
+                    </span>
+                    <span
+                      className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-medium"
+                      style={{
+                        backgroundColor: selected ? "var(--ps-accent)" : "var(--ps-card)",
+                        color: selected ? "var(--ps-accent-ink)" : "var(--ps-text-secondary)",
+                      }}
+                    >
+                      {selected && <Check className="h-2.5 w-2.5" />}
+                      {isEn ? preset.badgeEn : preset.badgeZh}
+                    </span>
+                  </div>
+                  <p className="mt-1.5 text-[11px] leading-relaxed text-[var(--ps-text-secondary)]">
+                    {isEn ? preset.descEn : preset.descZh}
+                  </p>
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="pt-1 text-[11px] font-medium text-[var(--ps-text-secondary)]">
+            {isEn ? "China Mainstream Providers" : "国内主流厂商（DeepSeek / 通义 / 智谱 / Kimi / 豆包等）"}
+          </div>
+          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+            {chinaPresets.map((preset) => {
               const selected = activePresetId === preset.id;
               return (
                 <button
@@ -261,7 +305,7 @@ export function AiModelConfigWizard({
           <div className="pt-1 text-[11px] font-medium text-[var(--ps-text-secondary)]">
             {isEn ? "Local / Zero-Key / Custom" : "本地免费 / 零 API Key / 自定义接口"}
           </div>
-          <div data-tour="settings-manual-bridge" className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+          <div data-tour="settings-manual-bridge" className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
             {otherPresets.map((preset) => {
               const selected = activePresetId === preset.id;
               return (

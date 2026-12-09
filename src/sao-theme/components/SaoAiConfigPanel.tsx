@@ -161,37 +161,63 @@ export function SaoAiConfigPanel({
           }
         />
 
-        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
-          {AI_PROVIDER_PRESETS.map((preset) => {
-            const selected = activePresetId === preset.id;
-            return (
-                <button
-                  key={preset.id}
-                  type="button"
-                  onClick={() => {
-                    playSaoClick();
-                    onApplyPreset(preset);
-                  }}
-                  className="sao-glass-tile p-3.5 text-left"
-                  style={{
-                    borderColor: selected ? "var(--sao-cyan)" : "var(--sao-border)",
-                    boxShadow: selected ? "var(--sao-glow-cyan)" : undefined,
-                  }}
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-semibold" style={{ color: "var(--sao-text)" }}>
-                      {isEn ? preset.nameEn : preset.nameZh}
-                    </span>
-                    <SaoBadge tone={selected ? "cyan" : "muted"}>
-                      {isEn ? preset.badgeEn : preset.badgeZh}
-                    </SaoBadge>
-                  </div>
-                  <p className="mt-1.5 text-[11px] leading-relaxed" style={{ color: "var(--sao-text-sub)" }}>
-                    {isEn ? preset.descEn : preset.descZh}
-                  </p>
-                </button>
-            );
-          })}
+        <div className="space-y-3">
+          {(
+            [
+              {
+                label: isEn ? "Global Mainstream Providers" : "国际主流厂商",
+                items: AI_PROVIDER_PRESETS.filter((p) => p.category === "global"),
+              },
+              {
+                label: isEn ? "China Mainstream Providers" : "国内主流厂商",
+                items: AI_PROVIDER_PRESETS.filter((p) => p.category === "china"),
+              },
+              {
+                label: isEn ? "Local / Zero-Key / Custom" : "本地免费 / 零 Key / 自定义",
+                items: AI_PROVIDER_PRESETS.filter(
+                  (p) => p.category !== "global" && p.category !== "china",
+                ),
+              },
+            ] as const
+          ).map((group) => (
+            <div key={group.label} className="space-y-2">
+              <div className="text-[11px] font-medium" style={{ color: "var(--sao-text-sub)" }}>
+                {group.label}
+              </div>
+              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+                {group.items.map((preset) => {
+                  const selected = activePresetId === preset.id;
+                  return (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      onClick={() => {
+                        playSaoClick();
+                        onApplyPreset(preset);
+                      }}
+                      className="sao-glass-tile p-3.5 text-left"
+                      style={{
+                        borderColor: selected ? "var(--sao-cyan)" : "var(--sao-border)",
+                        boxShadow: selected ? "var(--sao-glow-cyan)" : undefined,
+                      }}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-semibold" style={{ color: "var(--sao-text)" }}>
+                          {isEn ? preset.nameEn : preset.nameZh}
+                        </span>
+                        <SaoBadge tone={selected ? "cyan" : "muted"}>
+                          {isEn ? preset.badgeEn : preset.badgeZh}
+                        </SaoBadge>
+                      </div>
+                      <p className="mt-1.5 text-[11px] leading-relaxed" style={{ color: "var(--sao-text-sub)" }}>
+                        {isEn ? preset.descEn : preset.descZh}
+                      </p>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          ))}
         </div>
       </SaoHoloPanel>
 
