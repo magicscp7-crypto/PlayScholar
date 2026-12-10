@@ -16,9 +16,11 @@ use windows::Win32::System::Threading::{
     QueryFullProcessImageNameW, PROCESS_NAME_FORMAT, PROCESS_QUERY_LIMITED_INFORMATION,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, GetLastInputInfo, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT,
-    KEYEVENTF_KEYUP, LASTINPUTINFO, VIRTUAL_KEY, VK_F1, VK_F10, VK_F11, VK_F12, VK_F2, VK_F3,
-    VK_F4, VK_F5, VK_F6, VK_F7, VK_F8, VK_F9, VK_MENU, VK_P, VK_PAUSE, VK_SPACE,
+    GetAsyncKeyState, GetLastInputInfo, MapVirtualKeyW, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD,
+    KEYBDINPUT, KEYBD_EVENT_FLAGS, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, LASTINPUTINFO,
+    MAPVK_VK_TO_VSC, VIRTUAL_KEY, VK_BACK, VK_CONTROL, VK_ESCAPE, VK_F1, VK_F10, VK_F11, VK_F12,
+    VK_F2, VK_F3, VK_F4, VK_F5, VK_F6, VK_F7, VK_F8, VK_F9, VK_MENU, VK_OEM_3, VK_P, VK_PAUSE,
+    VK_RETURN, VK_SHIFT, VK_SPACE, VK_TAB,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GetCursorPos, GetForegroundWindow, GetWindowLongW, GetWindowRect, GetWindowTextW,
@@ -290,7 +292,9 @@ pub fn is_cursor_inside_window(window: &WebviewWindow) -> bool {
 }
 
 fn parse_virtual_key(key_name: &str) -> Option<VIRTUAL_KEY> {
-    match key_name.trim().to_uppercase().as_str() {
+    let upper = key_name.trim().to_uppercase();
+    match upper.as_str() {
+        "ESC" | "ESCAPE" => Some(VK_ESCAPE),
         "F1" => Some(VK_F1),
         "F2" => Some(VK_F2),
         "F3" => Some(VK_F3),
@@ -305,43 +309,95 @@ fn parse_virtual_key(key_name: &str) -> Option<VIRTUAL_KEY> {
         "F12" => Some(VK_F12),
         "PAUSE" => Some(VK_PAUSE),
         "SPACE" => Some(VK_SPACE),
+        "TAB" => Some(VK_TAB),
+        "ENTER" | "RETURN" => Some(VK_RETURN),
+        "BACKSPACE" | "BACK" => Some(VK_BACK),
+        "BACKQUOTE" | "`" | "~" => Some(VK_OEM_3),
         "P" => Some(VK_P),
-        _ => None,
+        _ => {
+            let bytes = upper.as_bytes();
+            if bytes.len() == 1 && (bytes[0].is_ascii_uppercase() || bytes[0].is_ascii_digit()) {
+                Some(VIRTUAL_KEY(bytes[0] as u16))
+            } else {
+                None
+            }
+        }
     }
 }
 
-/// Sends a single key press+release to the active offline emulator window (e.g. F5 for Ryujinx).
+fn build_key_input(vk: VIRTUAL_KEY, key_up: bool) -> INPUT {
+    let scan = unsafe { MapVirtualKeyW(u32::from(vk.0), MAPVK_VK_TO_VSC) } as u16;
+    let mut flags = KEYBD_EVENT_FLAGS(0);
+    if vk == VK_PAUSE {
+        flags |= KEYEVENTF_EXTENDEDKEY;
+    }
+    if key_up {
+        flags |= KEYEVENTF_KEYUP;
+    }
+    INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: vk,
+                wScan: scan,
+                dwFlags: flags,
+                time: 0,
+                dwExtraInfo: 0,
+            },
+        },
+    }
+}
+
+/// Sends a realistic hardware-scancode key press + 45ms hold + release to the active offline
+/// emulator/single-player game window (supports F1-F12, Esc, P, Space, Tab, A-Z, 0-9, and Ctrl/Alt/Shift combos).
 pub fn send_emulator_key_tap(key_name: &str) -> bool {
-    let Some(vk) = parse_virtual_key(key_name) else {
+    let parts: Vec<&str> = key_name
+        .split('+')
+        .map(|p| p.trim())
+        .filter(|p| !p.is_empty())
+        .collect();
+    if parts.is_empty() {
+        return false;
+    }
+
+    let mut modifiers: Vec<VIRTUAL_KEY> = Vec::new();
+    let main_token = parts[parts.len() - 1];
+    for &mod_tok in &parts[..parts.len() - 1] {
+        match mod_tok.to_uppercase().as_str() {
+            "CTRL" | "CONTROL" => modifiers.push(VK_CONTROL),
+            "ALT" => modifiers.push(VK_MENU),
+            "SHIFT" => modifiers.push(VK_SHIFT),
+            _ => {}
+        }
+    }
+
+    let Some(main_vk) = parse_virtual_key(main_token) else {
+        log::warn!("Unsupported emulator pause key: {key_name}");
         return false;
     };
-    let inputs = [
-        INPUT {
-            r#type: INPUT_KEYBOARD,
-            Anonymous: INPUT_0 {
-                ki: KEYBDINPUT {
-                    wVk: vk,
-                    wScan: 0,
-                    dwFlags: Default::default(),
-                    time: 0,
-                    dwExtraInfo: 0,
-                },
-            },
-        },
-        INPUT {
-            r#type: INPUT_KEYBOARD,
-            Anonymous: INPUT_0 {
-                ki: KEYBDINPUT {
-                    wVk: vk,
-                    wScan: 0,
-                    dwFlags: KEYEVENTF_KEYUP,
-                    time: 0,
-                    dwExtraInfo: 0,
-                },
-            },
-        },
-    ];
-    unsafe { SendInput(&inputs, std::mem::size_of::<INPUT>() as i32) == 2 }
+
+    let mut down_inputs: Vec<INPUT> = modifiers
+        .iter()
+        .map(|&m| build_key_input(m, false))
+        .collect();
+    down_inputs.push(build_key_input(main_vk, false));
+
+    let sent_down = unsafe {
+        SendInput(&down_inputs, std::mem::size_of::<INPUT>() as i32) as usize == down_inputs.len()
+    };
+
+    // Hold key for 45ms so 30/60fps game engines (DirectInput, SDL2, Unity, Unreal, Ryujinx) sample it reliably.
+    std::thread::sleep(std::time::Duration::from_millis(45));
+
+    let mut up_inputs: Vec<INPUT> = vec![build_key_input(main_vk, true)];
+    for &m in modifiers.iter().rev() {
+        up_inputs.push(build_key_input(m, true));
+    }
+    let sent_up = unsafe {
+        SendInput(&up_inputs, std::mem::size_of::<INPUT>() as i32) as usize == up_inputs.len()
+    };
+
+    sent_down && sent_up
 }
 
 const AUTOSTART_RUN_SUBKEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";

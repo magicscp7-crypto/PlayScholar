@@ -948,6 +948,8 @@ function AppWorkspace({ activeTab, setActiveTab }: AppWorkspaceProps) {
           onQuickGrade={handleQuickFsrsGrade}
           onDataChanged={() => void refreshData()}
           onProfilesChanged={() => void refreshProfiles()}
+          sessionReport={sessionReport}
+          onDismissSessionReport={() => setSessionReport(null)}
         />
       </Suspense>
     );

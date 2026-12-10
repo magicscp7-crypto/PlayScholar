@@ -1,13 +1,15 @@
 {
   "name": "playscholar",
   "private": true,
-  "version": "1.2.1",
+  "version": "1.2.2",
   "license": "GPL-3.0-only",
   "description": "PlayScholar — Open-source learning-while-playing floating overlay & FSRS study companion",
   "type": "module",
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
+    "postbuild": "pnpm run clean:debug",
+    "clean:debug": "node -e \"const fs=require('fs');fs.rmSync('src-tauri/target/debug',{recursive:true,force:true});\"",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",

@@ -2,18 +2,30 @@ import { useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { RichText } from "../../shared/components/RichText";
 import {
+  exportDeckToAnkiTsv,
+  exportDeckToCsv,
+  exportDeckToJson,
+  exportDeckToMarkdown,
+  triggerTextDownload,
+} from "../../shared/exporters/deckExporter";
+import { parseImportedDeck } from "../../shared/importers/deckImporter";
+import {
+  batchDeleteCards,
+  batchMoveCards,
   createDeck,
   deleteCard,
   deleteDeck,
+  importApkgDeck,
   importCardsBatch,
+  renameDeck,
   toggleCardFlag,
   toggleCardSuspended,
+  updateDeckExam,
   upsertCard,
 } from "../../shared/ipc/db";
-import { parseImportedDeck } from "../../shared/importers/deckImporter";
-import type { CardRecord, DeckRecord } from "../../shared/types";
+import type { CardRecord, CardType, DeckRecord } from "../../shared/types";
 import { SaoPlusCrossIcon, SaoTrashSlashIcon } from "../icons/SaoIcons";
-import { playSaoConfirm } from "../sound";
+import { playSaoClick, playSaoConfirm } from "../sound";
 import {
   SaoActionBtn,
   SaoBadge,
@@ -22,6 +34,7 @@ import {
   SaoSectionTitle,
   SaoSelect,
 } from "../components/SaoPrimitives";
+import { SaoSystemAlert } from "../components/SaoSystemAlert";
 
 interface SaoDecksPageProps {
   decks: DeckRecord[];
@@ -29,6 +42,19 @@ interface SaoDecksPageProps {
   selectedDeckId: string;
   onSelectDeckId: (id: string) => void;
   onDataChanged: () => void;
+}
+
+type ListFilter = "all" | "cloze" | "mcq" | "flagged" | "suspended";
+const PAGE_SIZE = 30;
+
+function arrayBufferToBase64(buf: ArrayBuffer): string {
+  const bytes = new Uint8Array(buf);
+  let binary = "";
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  }
+  return btoa(binary);
 }
 
 export function SaoDecksPage({
@@ -42,32 +68,75 @@ export function SaoDecksPage({
   const isEn = i18n.language.toLowerCase().startsWith("en");
 
   const [search, setSearch] = useState("");
+  const [listFilter, setListFilter] = useState<ListFilter>("all");
+  const [page, setPage] = useState(1);
+
   const [newDeckName, setNewDeckName] = useState("");
+  const [renaming, setRenaming] = useState(false);
+  const [renameDraft, setRenameDraft] = useState("");
+  const [notice, setNotice] = useState<string | null>(null);
+
+  // Quick Forge Card form (Cloze & MCQ)
+  const [newCardType, setNewCardType] = useState<CardType>("cloze");
   const [newFront, setNewFront] = useState("");
   const [newBack, setNewBack] = useState("");
-  const [notice, setNotice] = useState<string | null>(null);
+  const [newExplanation, setNewExplanation] = useState("");
+  const [newOptions, setNewOptions] = useState<[string, string, string, string]>(["", "", "", ""]);
+  const [newCorrectIdx, setNewCorrectIdx] = useState(0);
+  const [newImportance, setNewImportance] = useState(2);
+
+  // Batch selection
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [moveTargetDeckId, setMoveTargetDeckId] = useState("");
+
+  // Edit Card Modal
+  const [editingCard, setEditingCard] = useState<CardRecord | null>(null);
+  const [editType, setEditType] = useState<CardType>("cloze");
+  const [editQuestion, setEditQuestion] = useState("");
+  const [editClozeAnswer, setEditClozeAnswer] = useState("");
+  const [editExplanation, setEditExplanation] = useState("");
+  const [editOptions, setEditOptions] = useState<[string, string, string, string]>(["", "", "", ""]);
+  const [editCorrectIdx, setEditCorrectIdx] = useState(0);
+  const [editImportance, setEditImportance] = useState(2);
 
   const activeDeckId =
     selectedDeckId === "all" || decks.some((d) => d.id === selectedDeckId)
       ? selectedDeckId
       : decks[0]?.id ?? "all";
 
+  const activeDeck = useMemo(
+    () => decks.find((d) => d.id === activeDeckId),
+    [decks, activeDeckId],
+  );
+
   const visibleCards = useMemo(() => {
     const q = search.trim().toLowerCase();
     return cards.filter((c) => {
       if (activeDeckId !== "all" && c.deckId !== activeDeckId) return false;
+      if (listFilter === "cloze" && c.cardType !== "cloze") return false;
+      if (listFilter === "mcq" && c.cardType !== "mcq") return false;
+      if (listFilter === "flagged" && !c.flaggedForReview) return false;
+      if (listFilter === "suspended" && !c.suspended) return false;
       if (!q) return true;
       return (
         c.question.toLowerCase().includes(q) ||
         (c.clozeAnswer || "").toLowerCase().includes(q) ||
-        (c.explanation || "").toLowerCase().includes(q)
+        (c.explanation || "").toLowerCase().includes(q) ||
+        (c.options || []).some((o) => o.toLowerCase().includes(q))
       );
     });
-  }, [cards, activeDeckId, search]);
+  }, [cards, activeDeckId, listFilter, search]);
+
+  const totalPages = Math.max(1, Math.ceil(visibleCards.length / PAGE_SIZE));
+  const safePage = Math.min(page, totalPages);
+  const pagedCards = useMemo(
+    () => visibleCards.slice((safePage - 1) * PAGE_SIZE, safePage * PAGE_SIZE),
+    [visibleCards, safePage],
+  );
 
   const flash = (msg: string) => {
     setNotice(msg);
-    window.setTimeout(() => setNotice(null), 2600);
+    window.setTimeout(() => setNotice(null), 3000);
   };
 
   const handleCreateDeck = async () => {
@@ -81,21 +150,60 @@ export function SaoDecksPage({
     flash(isEn ? `Created deck "${name}"` : `已新建牌组「${name}」`);
   };
 
-  const handleAddCard = async () => {
-    const targetDeckId = activeDeckId === "all" ? decks[0]?.id : activeDeckId;
-    if (!targetDeckId || !newFront.trim() || !newBack.trim()) return;
-    await upsertCard({
-      deckId: targetDeckId,
-      question: newFront.trim(),
-      clozeAnswer: newBack.trim(),
-      explanation: newBack.trim(),
-      cardType: "cloze",
-    });
-    setNewFront("");
-    setNewBack("");
+  const handleRenameDeck = async () => {
+    if (!activeDeck || !renameDraft.trim()) return;
+    await renameDeck(activeDeck.id, renameDraft.trim());
+    setRenaming(false);
     onDataChanged();
     playSaoConfirm();
-    flash(isEn ? "Card forged into crystal deck." : "卡片已录入晶库。");
+    flash(isEn ? "Deck renamed." : "牌组已重命名。");
+  };
+
+  const handleExamChange = async (examDate: string | null, crunchMode: boolean) => {
+    if (!activeDeck) return;
+    await updateDeckExam(activeDeck.id, examDate, crunchMode);
+    onDataChanged();
+    playSaoConfirm();
+    flash(isEn ? "Exam settings updated." : "考试日期与冲刺设置已更新。");
+  };
+
+  const handleAddCard = async () => {
+    const targetDeckId = activeDeckId === "all" ? decks[0]?.id : activeDeckId;
+    if (!targetDeckId || !newFront.trim()) return;
+    if (newCardType === "mcq") {
+      const cleaned = newOptions.map((o) => o.trim());
+      if (cleaned.filter(Boolean).length < 2) {
+        flash(isEn ? "Please fill at least 2 options." : "选择题请至少填写 2 个选项。");
+        return;
+      }
+      await upsertCard({
+        deckId: targetDeckId,
+        question: newFront.trim(),
+        cardType: "mcq",
+        options: cleaned,
+        correctOptionIndex: newCorrectIdx,
+        explanation: newExplanation.trim(),
+        importance: newImportance,
+      });
+      setNewOptions(["", "", "", ""]);
+      setNewCorrectIdx(0);
+    } else {
+      if (!newBack.trim()) return;
+      await upsertCard({
+        deckId: targetDeckId,
+        question: newFront.trim(),
+        clozeAnswer: newBack.trim(),
+        explanation: newExplanation.trim() || newBack.trim(),
+        cardType: "cloze",
+        importance: newImportance,
+      });
+      setNewBack("");
+    }
+    setNewFront("");
+    setNewExplanation("");
+    onDataChanged();
+    playSaoConfirm();
+    flash(isEn ? "Card added to deck." : "卡片已录入牌组。");
   };
 
   const handleImportFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -116,128 +224,501 @@ export function SaoDecksPage({
     flash(isEn ? `Imported ${importedCount} cards.` : `成功导入 ${importedCount} 张卡片。`);
   };
 
+  const handleImportApkg = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    const targetDeckId = activeDeckId === "all" ? decks[0]?.id : activeDeckId;
+    if (!targetDeckId) return;
+    try {
+      const buf = await file.arrayBuffer();
+      const b64 = arrayBufferToBase64(buf);
+      const res = await importApkgDeck(targetDeckId, file.name, b64);
+      onDataChanged();
+      playSaoConfirm();
+      flash(
+        isEn
+          ? `Anki .apkg imported: ${res.importedCount} cards (skipped ${res.skippedCount})`
+          : `Anki .apkg 导入完成：新增 ${res.importedCount} 张（跳过 ${res.skippedCount} 张）`,
+      );
+    } catch (err) {
+      flash(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleExport = (fmt: "md" | "csv" | "json" | "tsv") => {
+    const targetCards = visibleCards;
+    if (targetCards.length === 0) {
+      flash(isEn ? "No cards to export." : "当前筛选下无可导出卡片。");
+      return;
+    }
+    const baseName = (activeDeck?.name || "PlayScholar-All").replace(/[\\/:*?"<>|]+/g, "_");
+    playSaoConfirm();
+    if (fmt === "md") {
+      triggerTextDownload(`${baseName}.md`, exportDeckToMarkdown(activeDeck, targetCards), "text/markdown;charset=utf-8");
+    } else if (fmt === "csv") {
+      triggerTextDownload(`${baseName}.csv`, exportDeckToCsv(targetCards), "text/csv;charset=utf-8");
+    } else if (fmt === "json") {
+      triggerTextDownload(`${baseName}.json`, exportDeckToJson(activeDeck, targetCards), "application/json;charset=utf-8");
+    } else {
+      triggerTextDownload(`${baseName}-anki.tsv`, exportDeckToAnkiTsv(targetCards), "text/tab-separated-values;charset=utf-8");
+    }
+    flash(isEn ? `Exported ${targetCards.length} cards (${fmt.toUpperCase()}).` : `已导出 ${targetCards.length} 张卡片（${fmt.toUpperCase()}）。`);
+  };
+
+  const openEditModal = (card: CardRecord) => {
+    playSaoClick();
+    setEditingCard(card);
+    setEditType(card.cardType);
+    setEditQuestion(card.question);
+    setEditClozeAnswer(card.clozeAnswer ?? "");
+    setEditExplanation(card.explanation ?? "");
+    setEditOptions([
+      card.options?.[0] ?? "",
+      card.options?.[1] ?? "",
+      card.options?.[2] ?? "",
+      card.options?.[3] ?? "",
+    ]);
+    setEditCorrectIdx(card.correctOptionIndex ?? 0);
+    setEditImportance(card.importance ?? 2);
+  };
+
+  const handleSaveEdit = async () => {
+    if (!editingCard || !editQuestion.trim()) return;
+    await upsertCard({
+      id: editingCard.id,
+      deckId: editingCard.deckId,
+      cardType: editType,
+      question: editQuestion.trim(),
+      clozeAnswer: editType === "cloze" ? editClozeAnswer.trim() : null,
+      options: editType === "mcq" ? editOptions.map((o) => o.trim()) : null,
+      correctOptionIndex: editType === "mcq" ? editCorrectIdx : null,
+      explanation: editExplanation.trim(),
+      importance: editImportance,
+      sourceTitle: editingCard.sourceTitle,
+      pageNumber: editingCard.pageNumber,
+    });
+    setEditingCard(null);
+    onDataChanged();
+    playSaoConfirm();
+    flash(isEn ? "Card updated." : "卡片已更新。");
+  };
+
+  const toggleSelect = (id: string) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const handleBatchDelete = async () => {
+    const ids = Array.from(selectedIds);
+    if (ids.length === 0) return;
+    const count = await batchDeleteCards(ids);
+    setSelectedIds(new Set());
+    onDataChanged();
+    playSaoConfirm();
+    flash(isEn ? `Deleted ${count} cards.` : `已批量删除 ${count} 张卡片。`);
+  };
+
+  const handleBatchMove = async () => {
+    const ids = Array.from(selectedIds);
+    const target = moveTargetDeckId || decks.find((d) => d.id !== activeDeckId)?.id;
+    if (ids.length === 0 || !target) return;
+    const count = await batchMoveCards(ids, target);
+    setSelectedIds(new Set());
+    onDataChanged();
+    playSaoConfirm();
+    flash(isEn ? `Moved ${count} cards.` : `已批量移动 ${count} 张卡片。`);
+  };
+
   return (
-    <div className="sao-animate-enter mx-auto max-w-[1200px] space-y-5">
+    <div className="sao-animate-enter mx-auto max-w-[1220px] space-y-5">
+      {/* Deck Header & Import/Export */}
       <SaoHoloPanel accent="gold" className="space-y-4 p-5">
         <SaoSectionTitle
-          title={isEn ? "Crystal Deck Armory" : "牌组晶库与卡片管理"}
-          subtitle={isEn ? "Manage decks, import Markdown/JSON decks, and forge new cards" : "管理所有牌组、导入 Markdown/JSON 题库或手动创建卡片"}
+          title={isEn ? "Decks & Card Manager" : "牌组库与卡片管理"}
+          subtitle={
+            isEn
+              ? "Import Markdown/JSON/Anki .apkg, export decks, configure exam countdown, and batch-manage cards"
+              : "支持 Markdown / JSON / Anki .apkg 导入导出、考前冲刺配置与卡片批量管理"
+          }
           right={notice && <SaoBadge tone="green">{notice}</SaoBadge>}
         />
 
-        <div className="flex flex-wrap items-center gap-2.5">
+        <div className="flex flex-wrap items-center gap-2">
           <SaoSelect
             value={activeDeckId}
-            onChange={(e) => onSelectDeckId(e.target.value)}
-            className="min-w-[210px]"
+            onChange={(e) => {
+              onSelectDeckId(e.target.value);
+              setPage(1);
+              setSelectedIds(new Set());
+            }}
+            className="min-w-[220px]"
           >
-            <option value="all">{isEn ? `All Decks (${cards.length})` : `全部牌组 (${cards.length} 卡)`}</option>
+            <option value="all">
+              {isEn ? `All Decks (${cards.length})` : `全部牌组 (${cards.length} 卡)`}
+            </option>
             {decks.map((d) => (
               <option key={d.id} value={d.id}>
-                {d.name} ({d.cardCount})
+                [{d.deckKind === "learn" ? (isEn ? "Learn" : "初学") : isEn ? "Review" : "复习"}] {d.name} ({d.cardCount})
               </option>
             ))}
           </SaoSelect>
 
           <SaoInput
             value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder={isEn ? "Search front / back..." : "检索题干或答案..."}
+            onChange={(e) => {
+              setSearch(e.target.value);
+              setPage(1);
+            }}
+            placeholder={isEn ? "Search question / answer / options..." : "检索题干、选项或答案..."}
             className="min-w-[180px] flex-1"
           />
+
+          <SaoSelect
+            value={listFilter}
+            onChange={(e) => {
+              setListFilter(e.target.value as ListFilter);
+              setPage(1);
+            }}
+            className="w-32"
+          >
+            <option value="all">{isEn ? "All Types" : "全部题型"}</option>
+            <option value="cloze">{isEn ? "Cloze" : "填空卡"}</option>
+            <option value="mcq">{isEn ? "MCQ" : "选择题"}</option>
+            <option value="flagged">{isEn ? "Flagged" : "已标红"}</option>
+            <option value="suspended">{isEn ? "Suspended" : "已暂停"}</option>
+          </SaoSelect>
 
           <label className="sao-action-btn sao-action-btn--primary h-8 cursor-pointer px-3 text-xs">
             <span>{isEn ? "Import .md/.json" : "导入 .md/.json"}</span>
             <input type="file" accept=".md,.txt,.json" className="hidden" onChange={(e) => void handleImportFile(e)} />
           </label>
 
-          {activeDeckId !== "all" && (
-            <SaoActionBtn
-              size="sm"
-              variant="danger"
-              onClick={async () => {
-                await deleteDeck(activeDeckId);
-                onSelectDeckId("all");
-                onDataChanged();
-              }}
-            >
-              <SaoTrashSlashIcon className="h-3.5 w-3.5" />
-              <span>{isEn ? "Delete Deck" : "删除牌组"}</span>
-            </SaoActionBtn>
-          )}
+          <label className="sao-action-btn h-8 cursor-pointer px-3 text-xs">
+            <span>{isEn ? "Import .apkg" : "导入 Anki .apkg"}</span>
+            <input type="file" accept=".apkg" className="hidden" onChange={(e) => void handleImportApkg(e)} />
+          </label>
         </div>
 
-        {/* Create Deck Inline */}
-        <div className="flex flex-wrap items-center gap-2 border-t pt-3" style={{ borderColor: "var(--sao-border)" }}>
-          <SaoInput
-            value={newDeckName}
-            onChange={(e) => setNewDeckName(e.target.value)}
-            placeholder={isEn ? "New deck name..." : "输入新牌组名称..."}
-            className="w-60"
-          />
-          <SaoActionBtn size="sm" onClick={() => void handleCreateDeck()}>
-            <SaoPlusCrossIcon className="h-3.5 w-3.5" />
-            <span>{isEn ? "Create Deck" : "新建牌组"}</span>
-          </SaoActionBtn>
+        {/* Deck Actions + Export + Exam Countdown */}
+        <div
+          className="flex flex-wrap items-center justify-between gap-2 border-t pt-3"
+          style={{ borderColor: "var(--sao-border)" }}
+        >
+          <div className="flex flex-wrap items-center gap-2">
+            <SaoInput
+              value={newDeckName}
+              onChange={(e) => setNewDeckName(e.target.value)}
+              placeholder={isEn ? "New deck name..." : "输入新牌组名称..."}
+              className="w-48"
+            />
+            <SaoActionBtn size="sm" onClick={() => void handleCreateDeck()}>
+              <SaoPlusCrossIcon className="h-3.5 w-3.5" />
+              <span>{isEn ? "Create" : "新建"}</span>
+            </SaoActionBtn>
+
+            {activeDeck && !renaming && (
+              <SaoActionBtn
+                size="sm"
+                onClick={() => {
+                  setRenameDraft(activeDeck.name);
+                  setRenaming(true);
+                }}
+              >
+                {isEn ? "Rename" : "重命名"}
+              </SaoActionBtn>
+            )}
+            {activeDeck && renaming && (
+              <div className="flex items-center gap-1.5">
+                <SaoInput
+                  value={renameDraft}
+                  onChange={(e) => setRenameDraft(e.target.value)}
+                  className="w-40"
+                />
+                <SaoActionBtn size="sm" variant="gold" onClick={() => void handleRenameDeck()}>
+                  {isEn ? "OK" : "确定"}
+                </SaoActionBtn>
+                <SaoActionBtn size="sm" onClick={() => setRenaming(false)}>
+                  {isEn ? "Cancel" : "取消"}
+                </SaoActionBtn>
+              </div>
+            )}
+            {activeDeck && (
+              <SaoActionBtn
+                size="sm"
+                variant="danger"
+                onClick={async () => {
+                  await deleteDeck(activeDeck.id);
+                  onSelectDeckId("all");
+                  onDataChanged();
+                }}
+              >
+                <SaoTrashSlashIcon className="h-3.5 w-3.5" />
+                <span>{isEn ? "Delete Deck" : "删除牌组"}</span>
+              </SaoActionBtn>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="text-[11px]" style={{ color: "var(--sao-text-muted)" }}>
+              {isEn ? "Export:" : "导出:"}
+            </span>
+            <SaoActionBtn size="sm" onClick={() => handleExport("md")}>MD</SaoActionBtn>
+            <SaoActionBtn size="sm" onClick={() => handleExport("csv")}>CSV</SaoActionBtn>
+            <SaoActionBtn size="sm" onClick={() => handleExport("json")}>JSON</SaoActionBtn>
+            <SaoActionBtn size="sm" onClick={() => handleExport("tsv")}>Anki TSV</SaoActionBtn>
+          </div>
         </div>
+
+        {/* Exam Date & Crunch Mode Bar */}
+        {activeDeck && (
+          <div
+            className="flex flex-wrap items-center justify-between gap-3 border-t pt-3 text-xs"
+            style={{ borderColor: "var(--sao-border)" }}
+          >
+            <div className="flex flex-wrap items-center gap-3">
+              <label className="flex items-center gap-2">
+                <span style={{ color: "var(--sao-text-sub)" }}>{isEn ? "Exam Date:" : "考试日期:"}</span>
+                <input
+                  type="date"
+                  value={activeDeck.examDate ?? ""}
+                  onChange={(e) =>
+                    void handleExamChange(e.target.value || null, activeDeck.crunchMode)
+                  }
+                  className="sao-field h-8 px-2 font-mono text-xs"
+                />
+              </label>
+              <label className="flex cursor-pointer items-center gap-2">
+                <input
+                  type="checkbox"
+                  checked={activeDeck.crunchMode}
+                  onChange={(e) => void handleExamChange(activeDeck.examDate ?? null, e.target.checked)}
+                />
+                <span style={{ color: "var(--sao-text)" }}>
+                  {isEn ? "Exam Crunch Mode (compress intervals before exam)" : "考前冲刺模式（压缩间隔、高频加固）"}
+                </span>
+              </label>
+            </div>
+            {activeDeck.examDate && (
+              <SaoBadge tone={activeDeck.crunchMode ? "gold" : "cyan"}>
+                {isEn ? `Target: ${activeDeck.examDate}` : `目标考期: ${activeDeck.examDate}`}
+              </SaoBadge>
+            )}
+          </div>
+        )}
       </SaoHoloPanel>
 
-      {/* Quick Forge Card */}
+      {/* Quick Forge Card (Cloze & MCQ) */}
       <SaoHoloPanel className="space-y-3 p-5">
-        <div className="font-mono text-[10px] font-bold tracking-wider" style={{ color: "var(--sao-cyan)" }}>
-          {isEn ? "QUICK FORGE CARD" : "快速录入新卡片"}
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="text-xs font-bold" style={{ color: "var(--sao-cyan)" }}>
+            {isEn ? "Quick Add Card" : "快速录入新卡片"}
+          </div>
+          <div className="flex items-center gap-2">
+            <SaoActionBtn
+              size="sm"
+              variant={newCardType === "cloze" ? "primary" : "default"}
+              onClick={() => setNewCardType("cloze")}
+            >
+              {isEn ? "Cloze Card" : "填空卡"}
+            </SaoActionBtn>
+            <SaoActionBtn
+              size="sm"
+              variant={newCardType === "mcq" ? "primary" : "default"}
+              onClick={() => setNewCardType("mcq")}
+            >
+              {isEn ? "MCQ Card" : "选择题"}
+            </SaoActionBtn>
+            <SaoSelect
+              value={String(newImportance)}
+              onChange={(e) => setNewImportance(Number(e.target.value))}
+              className="w-24"
+            >
+              <option value="1">★ {isEn ? "Normal" : "普通"}</option>
+              <option value="2">★★ {isEn ? "Key" : "重点"}</option>
+              <option value="3">★★★ {isEn ? "Core" : "核心"}</option>
+            </SaoSelect>
+          </div>
         </div>
+
         <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
           <textarea
             rows={2}
             value={newFront}
             onChange={(e) => setNewFront(e.target.value)}
-            placeholder={isEn ? "Question / Front (Markdown & LaTeX supported)" : "题干 / 正面（支持 Markdown 与 LaTeX 公式）"}
+            placeholder={
+              isEn
+                ? "Question / Front (Markdown & LaTeX supported)"
+                : "题干 / 正面（支持 Markdown 与 LaTeX 公式）"
+            }
             className="sao-field p-2.5 text-xs"
           />
-          <textarea
-            rows={2}
-            value={newBack}
-            onChange={(e) => setNewBack(e.target.value)}
-            placeholder={isEn ? "Answer / Back" : "答案 / 背面解析"}
-            className="sao-field p-2.5 text-xs"
-          />
+          {newCardType === "cloze" ? (
+            <textarea
+              rows={2}
+              value={newBack}
+              onChange={(e) => setNewBack(e.target.value)}
+              placeholder={isEn ? "Cloze Answer" : "填空标准答案"}
+              className="sao-field p-2.5 text-xs"
+            />
+          ) : (
+            <textarea
+              rows={2}
+              value={newExplanation}
+              onChange={(e) => setNewExplanation(e.target.value)}
+              placeholder={isEn ? "Explanation (optional)" : "题目解析（选填）"}
+              className="sao-field p-2.5 text-xs"
+            />
+          )}
         </div>
+
+        {newCardType === "mcq" && (
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+            {newOptions.map((opt, idx) => (
+              <div key={idx} className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setNewCorrectIdx(idx)}
+                  className="h-8 w-8 shrink-0 border font-mono text-xs font-bold"
+                  style={{
+                    borderColor: newCorrectIdx === idx ? "var(--sao-green)" : "var(--sao-border)",
+                    backgroundColor: newCorrectIdx === idx ? "var(--sao-green-soft)" : "var(--sao-panel-elevated)",
+                    color: newCorrectIdx === idx ? "var(--sao-green)" : "var(--sao-text-sub)",
+                  }}
+                  title={isEn ? "Set as correct option" : "设为正确选项"}
+                >
+                  {String.fromCharCode(65 + idx)}
+                </button>
+                <SaoInput
+                  value={opt}
+                  onChange={(e) => {
+                    const next: [string, string, string, string] = [...newOptions] as [string, string, string, string];
+                    next[idx] = e.target.value;
+                    setNewOptions(next);
+                  }}
+                  placeholder={isEn ? `Option ${String.fromCharCode(65 + idx)}` : `选项 ${String.fromCharCode(65 + idx)}`}
+                  className="flex-1"
+                />
+              </div>
+            ))}
+          </div>
+        )}
+
         <div className="flex justify-end">
           <SaoActionBtn size="sm" variant="gold" onClick={() => void handleAddCard()}>
             <SaoPlusCrossIcon className="h-3.5 w-3.5" />
-            <span>{isEn ? "Forge Card" : "录入卡片"}</span>
+            <span>{isEn ? "Add Card" : "录入卡片"}</span>
           </SaoActionBtn>
         </div>
       </SaoHoloPanel>
 
-      {/* Cards List */}
+      {/* Cards List + Batch Actions + Pagination */}
       <SaoHoloPanel className="space-y-3 p-5">
-        <div className="flex items-center justify-between">
-          <span className="font-mono text-xs font-bold" style={{ color: "var(--sao-text)" }}>
-            {isEn ? `CARDS (${visibleCards.length})` : `卡片列表（共 ${visibleCards.length} 张）`}
-          </span>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <span className="font-mono text-xs font-bold" style={{ color: "var(--sao-text)" }}>
+              {isEn ? `Cards (${visibleCards.length})` : `卡片列表（共 ${visibleCards.length} 张）`}
+            </span>
+            <SaoActionBtn
+              size="sm"
+              onClick={() => {
+                const allSelected = pagedCards.length > 0 && pagedCards.every((c) => selectedIds.has(c.id));
+                if (allSelected) {
+                  setSelectedIds(new Set());
+                } else {
+                  setSelectedIds(new Set(pagedCards.map((c) => c.id)));
+                }
+              }}
+            >
+              {pagedCards.length > 0 && pagedCards.every((c) => selectedIds.has(c.id))
+                ? isEn
+                  ? "Unselect Page"
+                  : "取消本页全选"
+                : isEn
+                  ? "Select Page"
+                  : "全选本页"}
+            </SaoActionBtn>
+          </div>
+
+          {selectedIds.size > 0 && (
+            <div className="flex flex-wrap items-center gap-2">
+              <SaoBadge tone="gold">
+                {isEn ? `${selectedIds.size} selected` : `已选 ${selectedIds.size} 张`}
+              </SaoBadge>
+              <SaoSelect
+                value={moveTargetDeckId}
+                onChange={(e) => setMoveTargetDeckId(e.target.value)}
+                className="w-40"
+              >
+                <option value="">{isEn ? "Move to deck..." : "移动到牌组..."}</option>
+                {decks.map((d) => (
+                  <option key={d.id} value={d.id}>
+                    {d.name}
+                  </option>
+                ))}
+              </SaoSelect>
+              <SaoActionBtn size="sm" onClick={() => void handleBatchMove()} disabled={!moveTargetDeckId}>
+                {isEn ? "Move" : "移动"}
+              </SaoActionBtn>
+              <SaoActionBtn size="sm" variant="danger" onClick={() => void handleBatchDelete()}>
+                {isEn ? "Batch Delete" : "批量删除"}
+              </SaoActionBtn>
+            </div>
+          )}
         </div>
 
         <div className="space-y-2">
-          {visibleCards.slice(0, 60).map((card) => (
+          {pagedCards.map((card) => (
             <div
               key={card.id}
               className="flex flex-col justify-between gap-2 border p-3 sm:flex-row sm:items-start"
               style={{
-                borderColor: card.flaggedForReview ? "var(--sao-red)" : "var(--sao-border)",
+                borderColor: selectedIds.has(card.id)
+                  ? "var(--sao-cyan)"
+                  : card.flaggedForReview
+                    ? "var(--sao-red)"
+                    : "var(--sao-border)",
                 backgroundColor: "var(--sao-panel-elevated)",
               }}
             >
-              <div className="min-w-0 flex-1 space-y-1 text-xs">
-                <div className="font-semibold" style={{ color: "var(--sao-text)" }}>
-                  <RichText text={card.question} />
-                </div>
-                <div style={{ color: "var(--sao-text-sub)" }}>
-                  <RichText text={card.clozeAnswer || card.explanation || ""} />
+              <div className="flex min-w-0 flex-1 items-start gap-2.5">
+                <input
+                  type="checkbox"
+                  checked={selectedIds.has(card.id)}
+                  onChange={() => toggleSelect(card.id)}
+                  className="mt-1 shrink-0"
+                />
+                <div className="min-w-0 flex-1 space-y-1 text-xs">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <SaoBadge tone={card.cardType === "mcq" ? "cyan" : "gold"}>
+                      {card.cardType === "mcq" ? "MCQ" : "CLOZE"}
+                    </SaoBadge>
+                    {card.pageNumber > 0 && <SaoBadge tone="muted">P.{card.pageNumber}</SaoBadge>}
+                    {card.suspended && <SaoBadge tone="muted">{isEn ? "Suspended" : "已暂停"}</SaoBadge>}
+                  </div>
+                  <div className="font-semibold" style={{ color: "var(--sao-text)" }}>
+                    <RichText text={card.question} />
+                  </div>
+                  <div style={{ color: "var(--sao-text-sub)" }}>
+                    <RichText
+                      text={
+                        card.cardType === "mcq" && card.options?.length
+                          ? `${String.fromCharCode(65 + (card.correctOptionIndex ?? 0))}. ${card.options[card.correctOptionIndex ?? 0] ?? ""}`
+                          : card.clozeAnswer || card.explanation || ""
+                      }
+                    />
+                  </div>
                 </div>
               </div>
+
               <div className="flex shrink-0 items-center gap-1.5">
+                <SaoActionBtn size="sm" onClick={() => openEditModal(card)}>
+                  {isEn ? "Edit" : "编辑"}
+                </SaoActionBtn>
                 <SaoActionBtn
                   size="sm"
                   variant={card.flaggedForReview ? "danger" : "default"}
@@ -271,7 +752,124 @@ export function SaoDecksPage({
             </div>
           ))}
         </div>
+
+        {/* Pagination */}
+        {totalPages > 1 && (
+          <div className="flex items-center justify-between border-t pt-3 text-xs" style={{ borderColor: "var(--sao-border)" }}>
+            <span style={{ color: "var(--sao-text-sub)" }}>
+              {isEn ? `Page ${safePage} of ${totalPages}` : `第 ${safePage} / ${totalPages} 页`}
+            </span>
+            <div className="flex items-center gap-2">
+              <SaoActionBtn size="sm" disabled={safePage <= 1} onClick={() => setPage((p) => Math.max(1, p - 1))}>
+                {isEn ? "Prev" : "上一页"}
+              </SaoActionBtn>
+              <SaoActionBtn size="sm" disabled={safePage >= totalPages} onClick={() => setPage((p) => Math.min(totalPages, p + 1))}>
+                {isEn ? "Next" : "下一页"}
+              </SaoActionBtn>
+            </div>
+          </div>
+        )}
       </SaoHoloPanel>
+
+      {/* Inline Card Editor Modal */}
+      {editingCard && (
+        <SaoSystemAlert
+          title={isEn ? "Edit Card" : "编辑卡片"}
+          onCancel={() => setEditingCard(null)}
+          onConfirm={() => void handleSaveEdit()}
+          cancelLabel={isEn ? "Cancel" : "取消"}
+          confirmLabel={isEn ? "Save Changes" : "保存修改"}
+        >
+          <div className="space-y-3 text-xs">
+            <div className="flex items-center gap-2">
+              <SaoActionBtn
+                size="sm"
+                variant={editType === "cloze" ? "primary" : "default"}
+                onClick={() => setEditType("cloze")}
+              >
+                {isEn ? "Cloze" : "填空卡"}
+              </SaoActionBtn>
+              <SaoActionBtn
+                size="sm"
+                variant={editType === "mcq" ? "primary" : "default"}
+                onClick={() => setEditType("mcq")}
+              >
+                {isEn ? "MCQ" : "选择题"}
+              </SaoActionBtn>
+              <SaoSelect
+                value={String(editImportance)}
+                onChange={(e) => setEditImportance(Number(e.target.value))}
+                className="w-28"
+              >
+                <option value="1">★ {isEn ? "Normal" : "普通"}</option>
+                <option value="2">★★ {isEn ? "Key" : "重点"}</option>
+                <option value="3">★★★ {isEn ? "Core" : "核心"}</option>
+              </SaoSelect>
+            </div>
+
+            <label className="block space-y-1">
+              <span style={{ color: "var(--sao-text-sub)" }}>{isEn ? "Question" : "题干"}</span>
+              <textarea
+                rows={3}
+                value={editQuestion}
+                onChange={(e) => setEditQuestion(e.target.value)}
+                className="sao-field w-full p-2.5 text-xs"
+              />
+            </label>
+
+            {editType === "cloze" ? (
+              <label className="block space-y-1">
+                <span style={{ color: "var(--sao-text-sub)" }}>{isEn ? "Answer" : "答案"}</span>
+                <textarea
+                  rows={2}
+                  value={editClozeAnswer}
+                  onChange={(e) => setEditClozeAnswer(e.target.value)}
+                  className="sao-field w-full p-2.5 text-xs"
+                />
+              </label>
+            ) : (
+              <div className="space-y-2">
+                <span style={{ color: "var(--sao-text-sub)" }}>{isEn ? "Options (click letter for correct answer)" : "选项（点击字母设为正确答案）"}</span>
+                {editOptions.map((opt, idx) => (
+                  <div key={idx} className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setEditCorrectIdx(idx)}
+                      className="h-8 w-8 shrink-0 border font-mono text-xs font-bold"
+                      style={{
+                        borderColor: editCorrectIdx === idx ? "var(--sao-green)" : "var(--sao-border)",
+                        backgroundColor: editCorrectIdx === idx ? "var(--sao-green-soft)" : "var(--sao-panel-elevated)",
+                        color: editCorrectIdx === idx ? "var(--sao-green)" : "var(--sao-text-sub)",
+                      }}
+                    >
+                      {String.fromCharCode(65 + idx)}
+                    </button>
+                    <SaoInput
+                      value={opt}
+                      onChange={(e) => {
+                        const next: [string, string, string, string] = [...editOptions] as [string, string, string, string];
+                        next[idx] = e.target.value;
+                        setEditOptions(next);
+                      }}
+                      className="flex-1"
+                    />
+                  </div>
+                ))}
+              </div>
+            )}
+
+            <label className="block space-y-1">
+              <span style={{ color: "var(--sao-text-sub)" }}>{isEn ? "Explanation" : "解析"}</span>
+              <textarea
+                rows={2}
+                value={editExplanation}
+                onChange={(e) => setEditExplanation(e.target.value)}
+                className="sao-field w-full p-2.5 text-xs"
+              />
+            </label>
+          </div>
+        </SaoSystemAlert>
+      )}
     </div>
   );
 }

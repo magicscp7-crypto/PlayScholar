@@ -76,11 +76,12 @@ mod imp {
 
     struct MergedXInputState {
         buttons: u32,
+        stick_x: i16,
         stick_y: i16,
     }
 
-    const STICK_ACTIVE_THRESHOLD: i16 = 16_000;
-    const STICK_RELEASE_THRESHOLD: i16 = 9_000;
+    const STICK_ACTIVE_THRESHOLD: i16 = 13_500;
+    const STICK_RELEASE_THRESHOLD: i16 = 7_500;
 
     fn token_bit_table() -> [(u32, &'static str); 16] {
         [
@@ -138,6 +139,7 @@ mod imp {
     ) -> Option<MergedXInputState> {
         let mut connected = false;
         let mut merged_buttons: u32 = 0;
+        let mut best_stick_x: i16 = 0;
         let mut best_stick_y: i16 = 0;
         for user_idx in 0..4usize {
             if let Some(until) = slot_cooldowns[user_idx] {
@@ -157,10 +159,11 @@ mod imp {
                 if state.Gamepad.bRightTrigger >= TRIGGER_THRESHOLD {
                     merged_buttons |= BUTTON_RT;
                 }
-                for axis in [state.Gamepad.sThumbLY, state.Gamepad.sThumbRY] {
-                    if axis.saturating_abs() > best_stick_y.saturating_abs() {
-                        best_stick_y = axis;
-                    }
+                if state.Gamepad.sThumbLX.saturating_abs() > best_stick_x.saturating_abs() {
+                    best_stick_x = state.Gamepad.sThumbLX;
+                }
+                if state.Gamepad.sThumbLY.saturating_abs() > best_stick_y.saturating_abs() {
+                    best_stick_y = state.Gamepad.sThumbLY;
                 }
             } else {
                 slot_cooldowns[user_idx] = Some(now + Duration::from_secs(2));
@@ -169,6 +172,7 @@ mod imp {
         if connected {
             Some(MergedXInputState {
                 buttons: merged_buttons,
+                stick_x: best_stick_x,
                 stick_y: best_stick_y,
             })
         } else {
@@ -251,6 +255,7 @@ mod imp {
             let mut last_tick = Instant::now();
             let mut last_fg_check = Instant::now() - Duration::from_secs(1);
             let mut cached_fg_matches = false;
+            let mut was_fg_matches = false;
             let mut accumulated_play_ms: u64 = 0;
             let mut last_profile_id = String::new();
             let mut last_interval_sec: u32 = 0;
@@ -281,6 +286,7 @@ mod imp {
                     || state.auto_pause_interval_sec != last_interval_sec
                 {
                     accumulated_play_ms = 0;
+                    was_fg_matches = false;
                     last_profile_id = state.active_profile_id.clone();
                     last_interval_sec = state.auto_pause_interval_sec;
                 }
@@ -294,6 +300,14 @@ mod imp {
                     }
 
                     if !state.gamepad_study_mode && !state.panic_hidden && cached_fg_matches {
+                        // In offline single-player/emulator mode, keep overlay hidden during gameplay
+                        // while the background countdown continues until the timer expires.
+                        if !was_fg_matches && !state.dpad_realtime_enabled && state.visible {
+                            let store = app.state::<OverlayStore>();
+                            let _ = set_overlay_visible(app.clone(), store, false);
+                        }
+                        was_fg_matches = true;
+
                         accumulated_play_ms = accumulated_play_ms.saturating_add(dt_ms);
                         let target_ms = u64::from(state.auto_pause_interval_sec) * 1000;
 
@@ -345,6 +359,8 @@ mod imp {
                             };
                             emit_overlay_state(&app, &updated);
                         }
+                    } else if !cached_fg_matches {
+                        was_fg_matches = false;
                     }
                 } else if state.auto_pause_countdown_sec.is_some() {
                     accumulated_play_ms = 0;
@@ -372,6 +388,7 @@ mod imp {
                     continue;
                 };
                 let buttons = pad.buttons;
+                let stick_x = pad.stick_x;
                 let stick_y = pad.stick_y;
 
                 let rising = buttons & !prev_buttons;
@@ -451,6 +468,14 @@ mod imp {
                         if next_study && (!updated.visible || updated.panic_hidden) {
                             let store = app.state::<OverlayStore>();
                             let _ = set_overlay_visible(app.clone(), store, true);
+                        } else if !next_study
+                            && updated.active_safety_tier == "offline_emulator"
+                            && updated.auto_pause_interval_sec > 0
+                            && !updated.dpad_realtime_enabled
+                            && updated.visible
+                        {
+                            let store = app.state::<OverlayStore>();
+                            let _ = set_overlay_visible(app.clone(), store, false);
                         }
 
                         if next_study && app.state::<FeedbackStore>().is_rumble_enabled() {
@@ -474,7 +499,7 @@ mod imp {
 
                 // 3. Full Gamepad Control while Study Mode is ON (reads custom bindings)
                 if state.gamepad_study_mode && state.visible && !state.panic_hidden {
-                    let can_fire = now.duration_since(last_action_at) >= Duration::from_millis(120);
+                    let can_fire = now.duration_since(last_action_at) >= Duration::from_millis(45);
                     let mut action: Option<&'static str> = None;
 
                     if can_fire {
@@ -513,12 +538,19 @@ mod imp {
                         last_action_at = now;
                         let _ = app.emit(HOTKEY_ACTION_EVENT, act);
                     } else if bindings.stick_nav_enabled {
-                        // Analog thumbstick up/down scrolling through options (Study Mode only)
-                        let desired_dir: i8 = if stick_y >= STICK_ACTIVE_THRESHOLD {
-                            1
-                        } else if stick_y <= -STICK_ACTIVE_THRESHOLD {
-                            -1
-                        } else if stick_y.saturating_abs() < STICK_RELEASE_THRESHOLD {
+                        // Analog thumbstick 2D (Up/Left = Prev, Down/Right = Next) in Study Mode
+                        let abs_x = stick_x.saturating_abs();
+                        let abs_y = stick_y.saturating_abs();
+                        let dominant_abs = abs_x.max(abs_y);
+                        let desired_dir: i8 = if dominant_abs >= STICK_ACTIVE_THRESHOLD {
+                            if abs_y >= abs_x {
+                                if stick_y > 0 { 1 } else { -1 }
+                            } else if stick_x < 0 {
+                                1
+                            } else {
+                                -1
+                            }
+                        } else if dominant_abs < STICK_RELEASE_THRESHOLD {
                             0
                         } else {
                             stick_dir
@@ -531,27 +563,25 @@ mod imp {
                             stick_dir = desired_dir;
                             stick_repeating = false;
                             stick_last_fire = now;
-                            last_action_at = now;
                             let act = if desired_dir > 0 { "cyclePrev" } else { "cycleNext" };
                             let _ = app.emit(HOTKEY_ACTION_EVENT, act);
                             let _ = app.emit(
                                 GAMEPAD_DEBUG_EVENT,
                                 if desired_dir > 0 {
-                                    "摇杆 ↑ (上一项)"
+                                    "左摇杆 ↑/← (上一项)"
                                 } else {
-                                    "摇杆 ↓ (下一项)"
+                                    "左摇杆 ↓/→ (下一项)"
                                 },
                             );
                         } else {
                             let repeat_delay = if stick_repeating {
-                                Duration::from_millis(170)
+                                Duration::from_millis(160)
                             } else {
-                                Duration::from_millis(320)
+                                Duration::from_millis(280)
                             };
                             if now.duration_since(stick_last_fire) >= repeat_delay {
                                 stick_repeating = true;
                                 stick_last_fire = now;
-                                last_action_at = now;
                                 let act = if desired_dir > 0 { "cyclePrev" } else { "cycleNext" };
                                 let _ = app.emit(HOTKEY_ACTION_EVENT, act);
                             }
@@ -572,7 +602,7 @@ mod imp {
                         && !state.panic_hidden
                     {
                         let can_fire =
-                            now.duration_since(last_action_at) >= Duration::from_millis(120);
+                            now.duration_since(last_action_at) >= Duration::from_millis(45);
                         let mut action: Option<&'static str> = None;
 
                         if can_fire {

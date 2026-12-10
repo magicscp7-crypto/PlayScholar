@@ -2151,7 +2151,9 @@ export function OverlayApp() {
           const idx = cycleOrder.indexOf(prev);
           const nextIdx =
             ((idx === -1 ? 0 : idx) + delta + cycleOrder.length) % cycleOrder.length;
-          return cycleOrder[nextIdx];
+          const nextVal = cycleOrder[nextIdx];
+          setFocusedIndex(nextVal === Rating.Hard ? 1 : nextVal === Rating.Easy ? 3 : 2);
+          return nextVal;
         });
         return;
       }
@@ -2171,6 +2173,26 @@ export function OverlayApp() {
       if (Date.now() - revealedAtRef.current < REVEAL_ADVANCE_GUARD_MS) return;
 
       if (isTeachStep && runTeachConfirmAction(nextConfirmAction)) {
+        return;
+      }
+
+      // In Holographic HUD mode, options are always displayed directly without multi-step
+      // hidden-option/option-support phantom stages, so Confirm acts immediately on first press.
+      if (resolveOverlayUiStyle(themeSettings) === "sao") {
+        if (!revealed) {
+          if (currentCard.cardType === "mcq") {
+            handleChooseOption(focusedIndex);
+          } else {
+            setRevealed(true);
+            revealedAtRef.current = Date.now();
+            setFocusedIndex(2);
+          }
+        } else if (currentCard.cardType === "mcq") {
+          handleAdvanceAfterMiss();
+        } else {
+          const grades: Grade[] = [Rating.Again, Rating.Hard, Rating.Good, Rating.Easy];
+          void commitReview(currentCard, grades[focusedIndex] ?? Rating.Good, false);
+        }
         return;
       }
 
@@ -2436,8 +2458,19 @@ export function OverlayApp() {
     // Do not hijack wheel unless user explicitly bound wheel
   };
 
-  // SAO NerveGear HUD Mode (independent UI component, auto-synced with themeSettings)
+  // Holographic HUD Mode (independent UI component, auto-synced with themeSettings)
   if (resolveOverlayUiStyle(themeSettings) === "sao") {
+    const displayedQuestion =
+      currentCard && shouldHideSupport && !supportRevealed
+        ? stripSupportLanguageText(currentCard.question, langPrefs.supportLang)
+        : currentCard?.question;
+    const displayedOptions =
+      currentCard?.options && shouldHideSupport && !supportRevealed
+        ? currentCard.options.map((opt) =>
+            stripSupportLanguageText(opt, langPrefs.supportLang),
+          )
+        : currentCard?.options ?? undefined;
+
     return (
       <SaoOverlayHud
         cardRef={cardRef}
@@ -2449,11 +2482,49 @@ export function OverlayApp() {
         reviewedToday={stats.reviewedToday}
         dueCount={dueCards.length}
         currentCard={currentCard}
+        displayedQuestion={displayedQuestion}
+        displayedOptions={displayedOptions}
         optionOrder={optionOrder}
         selectedOption={selectedOption}
+        focusedIndex={focusedIndex}
         revealed={revealed}
         voiceLoopActive={voiceLoopActive}
+        voicePhaseText={
+          voiceLoopActive && voiceSettings.voiceStyle === "shadowing" && shadowPhaseLabel
+            ? shadowPhaseLabel
+            : voiceLoopActive && voicePhase
+              ? voicePhase.text
+              : null
+        }
         effectivelyUnlocked={effectivelyUnlocked}
+        isTurnBased={isTurnBased}
+        capsuleCollapsed={capsuleCollapsed}
+        onExpandCapsule={() => setCapsuleCollapsed(false)}
+        onCollapseCapsule={() => setCapsuleCollapsed(true)}
+        shouldHideSupport={shouldHideSupport}
+        supportRevealed={supportRevealed}
+        onToggleSupport={() => setSupportRevealed((v) => !v)}
+        peekSource={peekSource}
+        peekImgUrl={peekImgUrl}
+        onTogglePeekSource={() => setPeekSource((v) => !v)}
+        canUndo={Boolean(lastReview)}
+        onUndoReview={() => void handleUndoReview()}
+        showHotkeySheet={showHotkeySheet}
+        onToggleHotkeySheet={() => setShowHotkeySheet((v) => !v)}
+        hotkeyHints={{
+          flip: flipLabel,
+          lock: lockLabel,
+          panic: panicLabel,
+          undo: undoLabel,
+          peek: peekLabel,
+        }}
+        isTeachStep={isTeachStep}
+        teachStep={currentCurrMeta?.step ?? null}
+        onCompleteTeachStep={() => {
+          if (currentCurrMeta) {
+            void handleCompleteTeachStep(currentCurrMeta);
+          }
+        }}
         onStartDrag={handleStartDrag}
         onGuardClickCapture={handleGuardClickCapture}
         onToggleLock={() => void toggleLock()}

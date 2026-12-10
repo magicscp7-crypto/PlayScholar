@@ -1,7 +1,12 @@
-import { lazy, Suspense, useState } from "react";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import {
+  registerManualBridgeHandler,
+  type ManualBridgeRequest,
+} from "../main-window/pipeline/manualBridge";
 import type { NavTab } from "../main-window/tour/tourTypes";
 import type { Grade } from "../shared/fsrs/scheduler";
+import type { GameSessionReport } from "../shared/ipc/feedback";
 import type {
   OverlayStudyMode,
   OverlayThemeId,
@@ -21,7 +26,9 @@ import type {
 import type { AppRuntimeInfo, AvailableUpdateInfo } from "../shared/updater/appUpdater";
 import { SaoOrbNav } from "./components/SaoOrbNav";
 import { SaoOverlayConfigModal } from "./components/SaoOverlayConfigModal";
+import { SaoActionBtn, SaoBadge } from "./components/SaoPrimitives";
 import { SaoStatusBar } from "./components/SaoStatusBar";
+import { SaoSystemAlert } from "./components/SaoSystemAlert";
 import { SaoUpdateModal } from "./components/SaoUpdateModal";
 import { SaoDashboardPage } from "./pages/SaoDashboardPage";
 import "./sao.css";
@@ -93,11 +100,72 @@ export interface SaoAppShellProps {
   onQuickGrade: (card: CardRecord, grade: Grade) => Promise<void>;
   onDataChanged: () => void;
   onProfilesChanged: () => void;
+  sessionReport?: GameSessionReport | null;
+  onDismissSessionReport?: () => void;
 }
 
 export function SaoAppShell(props: SaoAppShellProps) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const isEn = i18n.language.toLowerCase().startsWith("en");
   const [showOverlayConfig, setShowOverlayConfig] = useState(false);
+
+  // Independent Holographic Manual Bridge Modal state
+  const [bridgeReq, setBridgeReq] = useState<ManualBridgeRequest | null>(null);
+  const [bridgeInput, setBridgeInput] = useState("");
+  const [bridgeError, setBridgeError] = useState<string | null>(null);
+  const [bridgeCopied, setBridgeCopied] = useState(false);
+  const bridgeResolveRef = useRef<{
+    resolve: (val: string) => void;
+    reject: (err: Error) => void;
+  } | null>(null);
+
+  useEffect(() => {
+    registerManualBridgeHandler((req) => {
+      return new Promise<string>((resolve, reject) => {
+        bridgeResolveRef.current = { resolve, reject };
+        setBridgeReq(req);
+        setBridgeInput("");
+        setBridgeError(null);
+        setBridgeCopied(false);
+      });
+    });
+    return () => {
+      registerManualBridgeHandler(null);
+      if (bridgeResolveRef.current) {
+        bridgeResolveRef.current.reject(new Error("Manual bridge closed"));
+        bridgeResolveRef.current = null;
+      }
+    };
+  }, []);
+
+  const handleBridgeCancel = () => {
+    const pending = bridgeResolveRef.current;
+    bridgeResolveRef.current = null;
+    setBridgeReq(null);
+    setBridgeError(null);
+    if (pending) pending.reject(new Error(isEn ? "Manual bridge cancelled" : "用户取消了手动桥接"));
+  };
+
+  const handleBridgeSubmit = () => {
+    const trimmed = bridgeInput.trim();
+    if (!trimmed) {
+      setBridgeError(isEn ? "Please paste the AI JSON response first." : "请先粘贴 AI 返回的 JSON 内容。");
+      return;
+    }
+    if (bridgeReq?.validate) {
+      try {
+        bridgeReq.validate(trimmed);
+      } catch (err) {
+        setBridgeError(err instanceof Error ? err.message : String(err));
+        return;
+      }
+    }
+    const pending = bridgeResolveRef.current;
+    bridgeResolveRef.current = null;
+    setBridgeReq(null);
+    setBridgeError(null);
+    if (pending) pending.resolve(trimmed);
+  };
 
   const pendingLessons = props.courses.reduce(
     (acc, c) => acc + Math.max(0, c.lessonCount - c.completedLessonCount),
@@ -243,6 +311,7 @@ export function SaoAppShell(props: SaoAppShellProps) {
                   selectedDeckId={props.selectedDeckId}
                   onSelectDeckId={props.setSelectedDeckId}
                   onOpenAiSettings={() => props.setActiveTab("settings")}
+                  onDataChanged={props.onDataChanged}
                 />
               ) : props.activeTab === "dynamicQuiz" ? (
                 <SaoDynamicQuizPage
@@ -316,6 +385,123 @@ export function SaoAppShell(props: SaoAppShellProps) {
           canAutoUpdate={props.runtimeInfo.canAutoUpdate}
           onClose={props.onCloseUpdateModal}
         />
+      )}
+
+      {/* SAO Manual AI Bridge Modal */}
+      {bridgeReq && (
+        <SaoSystemAlert
+          title={bridgeReq.title || (isEn ? "Manual AI Bridge" : "手动 AI 桥接")}
+          subtitle={
+            isEn
+              ? "Copy the prompt below to any external AI (ChatGPT / Claude / DeepSeek), then paste the JSON reply back."
+              : "复制下方提示词发给任意外部 AI（ChatGPT / Claude / DeepSeek 网页端），再将返回的 JSON 粘贴回来。"
+          }
+          onCancel={handleBridgeCancel}
+          onConfirm={handleBridgeSubmit}
+          cancelLabel={isEn ? "Cancel" : "取消"}
+          confirmLabel={isEn ? "Validate & Submit JSON" : "校验并提交 JSON"}
+        >
+          <div className="space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-semibold" style={{ color: "var(--sao-cyan)" }}>
+                {isEn ? "1. Copy Prompt" : "1. 复制提示词"}
+                {bridgeReq.hasImages && (
+                  <span className="ml-2 text-[11px]" style={{ color: "var(--sao-gold-bright)" }}>
+                    {isEn ? "(Contains slide images)" : "（本批含课件图片）"}
+                  </span>
+                )}
+              </span>
+              <SaoActionBtn
+                size="sm"
+                variant="primary"
+                onClick={async () => {
+                  try {
+                    await navigator.clipboard.writeText(bridgeReq.promptText);
+                    setBridgeCopied(true);
+                    window.setTimeout(() => setBridgeCopied(false), 2000);
+                  } catch {
+                    setBridgeError(isEn ? "Clipboard copy failed" : "复制失败，请手动全选复制");
+                  }
+                }}
+              >
+                {bridgeCopied ? (isEn ? "Copied!" : "已复制！") : isEn ? "Copy Prompt" : "一键复制提示词"}
+              </SaoActionBtn>
+            </div>
+            <textarea
+              readOnly
+              rows={5}
+              value={bridgeReq.promptText}
+              className="sao-field w-full p-2.5 font-mono text-[11px]"
+            />
+
+            <div className="space-y-1">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-semibold" style={{ color: "var(--sao-cyan)" }}>
+                  {isEn ? "2. Paste AI JSON Response" : "2. 粘贴外部 AI 返回的 JSON"}
+                </span>
+                {bridgeError && <SaoBadge tone="red">{bridgeError}</SaoBadge>}
+              </div>
+              <textarea
+                rows={6}
+                value={bridgeInput}
+                onChange={(e) => {
+                  setBridgeInput(e.target.value);
+                  setBridgeError(null);
+                }}
+                placeholder={isEn ? "Paste ```json ... ``` response here..." : "将外部 AI 返回的 JSON 代码块粘贴到此处..."}
+                className="sao-field w-full p-2.5 font-mono text-[11px]"
+              />
+            </div>
+          </div>
+        </SaoSystemAlert>
+      )}
+
+      {/* Post-Match Game Session Report Toast */}
+      {props.sessionReport && (
+        <div
+          role="status"
+          className="sao-holo-panel sao-holo-panel--gold fixed right-5 bottom-5 z-50 w-80 max-w-[calc(100vw-2rem)]"
+        >
+          <span className="sao-corner sao-corner--tl" aria-hidden="true" />
+          <span className="sao-corner sao-corner--br" aria-hidden="true" />
+          <div className="sao-holo-surface space-y-2 p-3.5 text-xs">
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-semibold" style={{ color: "var(--sao-gold-bright)" }}>
+                {t("mainApp.sessionReport.title")}
+              </span>
+              <button
+                type="button"
+                onClick={props.onDismissSessionReport}
+                className="px-1 text-xs hover:opacity-80"
+                style={{ color: "var(--sao-text-muted)" }}
+              >
+                ✕
+              </button>
+            </div>
+            <p className="leading-relaxed" style={{ color: "var(--sao-text)" }}>
+              {t("mainApp.sessionReport.summary", {
+                game: props.sessionReport.displayName,
+                min: props.sessionReport.durationMin,
+                total: props.sessionReport.reviewedCount,
+                acc: props.sessionReport.accuracyPct,
+              })}
+            </p>
+            {props.sessionReport.wrongCount > 0 && (
+              <div className="flex justify-end">
+                <SaoActionBtn
+                  size="sm"
+                  variant="gold"
+                  onClick={() => {
+                    props.setActiveTab("postMatch");
+                    props.onDismissSessionReport?.();
+                  }}
+                >
+                  {t("mainApp.sessionReport.reviewWrong", { wrong: props.sessionReport.wrongCount })}
+                </SaoActionBtn>
+              </div>
+            )}
+          </div>
+        </div>
       )}
 
       {/* Status Toast */}

@@ -610,7 +610,7 @@ pub fn notify_card_reviewed(
     app: AppHandle,
     store: State<'_, OverlayStore>,
 ) -> OverlayRuntimeState {
-    let (should_resume, snapshot) = {
+    let (should_resume, should_hide_overlay, mut snapshot) = {
         let mut guard = store.0.lock().unwrap_or_else(|e| e.into_inner());
         if guard.gamepad_study_mode && guard.auto_pause_remaining_cards > 0 {
             guard.auto_pause_remaining_cards = guard.auto_pause_remaining_cards.saturating_sub(1);
@@ -623,12 +623,16 @@ pub fn notify_card_reviewed(
                 } else {
                     None
                 };
-                (was_paused, guard.clone())
+                let hide_overlay = guard.active_safety_tier == "offline_emulator"
+                    && guard.auto_pause_interval_sec > 0
+                    && !guard.dpad_realtime_enabled
+                    && guard.visible;
+                (was_paused, hide_overlay, guard.clone())
             } else {
-                (false, guard.clone())
+                (false, false, guard.clone())
             }
         } else {
-            (false, guard.clone())
+            (false, false, guard.clone())
         }
     };
 
@@ -640,7 +644,14 @@ pub fn notify_card_reviewed(
         );
     }
 
-    emit_overlay_state(&app, &snapshot);
+    if should_hide_overlay {
+        if let Ok(hidden_state) = set_overlay_visible(app.clone(), store, false) {
+            snapshot = hidden_state;
+        }
+    } else {
+        emit_overlay_state(&app, &snapshot);
+    }
+
     snapshot
 }
 

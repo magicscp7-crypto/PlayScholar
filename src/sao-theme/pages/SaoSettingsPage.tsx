@@ -17,12 +17,14 @@ import {
   type ProbeAngle,
 } from "../../shared/ipc/dynamic";
 import {
+  CUSTOM_TTS_PRESETS,
   EDGE_VOICE_OPTIONS,
   hydrateVoiceSettingsFromDb,
   loadVoiceSettings,
   saveVoiceSettings,
   speakText,
   stopAllSpeech,
+  type CustomTtsProtocol,
   type VoiceSettings,
 } from "../../shared/audio/ttsEngine";
 import {
@@ -32,17 +34,29 @@ import {
   type AudioDuckingConfig,
 } from "../../shared/ipc/audioDucking";
 import { loadFsrsPrefs, saveFsrsPrefs, type FsrsUserPreferences } from "../../shared/fsrs/scheduler";
+import { optimizeFsrsWeights, type FsrsOptimizationResult } from "../../shared/fsrs/optimizer";
 import {
   exportFullBackupBase64,
   importFullBackupBase64,
+  listDecks,
+  listReviewLogsForOptimizer,
   resetStudyProgress,
 } from "../../shared/ipc/db";
+import {
+  DEFAULT_FEEDBACK_SETTINGS,
+  getFeedbackSettings,
+  saveFeedbackSettings,
+  type FeedbackSettings,
+} from "../../shared/ipc/feedback";
 import {
   getAutostartEnabled,
   getMcpBinaryPath,
   setAutostartEnabled,
 } from "../../shared/ipc/overlay";
 import {
+  ankiConnectPing,
+  ankiConnectPullDeck,
+  ankiConnectPushDeck,
   DEFAULT_SYNC_SETTINGS,
   getSyncSettings,
   saveSyncSettings,
@@ -51,6 +65,28 @@ import {
   webDavPushBackup,
   type SyncSettings,
 } from "../../shared/ipc/sync";
+import {
+  STUDY_LANG_OPTIONS,
+  loadStudyLanguagePrefs,
+  saveStudyLanguagePrefs,
+  type DualRevealOrder,
+  type ReviewLanguageMode,
+  type StudyLangCode,
+  type StudyLanguagePrefs,
+  type SupportVisibility,
+} from "../../shared/preferences/studyLanguage";
+import {
+  SYSTEM_MONO_FONT_PRESETS,
+  SYSTEM_UI_FONT_PRESETS,
+  deleteFontPack,
+  downloadFontPack,
+  listFontPacks,
+  loadFontSettings,
+  saveFontSettings,
+  type FontPackCatalog,
+  type FontSettings,
+} from "../../shared/preferences/fonts";
+import type { DeckRecord } from "../../shared/types";
 import { triggerBase64Download } from "../../shared/exporters/deckExporter";
 import { testAiConnection } from "../../main-window/pipeline/aiPipeline";
 import type { ProviderPresetMeta } from "../../shared/ai/aiConfigPresets";
@@ -103,7 +139,18 @@ export function SaoSettingsPage({
   const [voice, setVoice] = useState<VoiceSettings>(() => loadVoiceSettings());
   const [ducking, setDucking] = useState<AudioDuckingConfig>(DEFAULT_AUDIO_DUCKING_CONFIG);
   const [fsrs, setFsrs] = useState<FsrsUserPreferences>(() => loadFsrsPrefs());
+  const [optResult, setOptResult] = useState<FsrsOptimizationResult | null>(null);
+  const [optimizingFsrs, setOptimizingFsrs] = useState(false);
   const [sync, setSync] = useState<SyncSettings>(DEFAULT_SYNC_SETTINGS);
+  const [feedback, setFeedback] = useState<FeedbackSettings>(DEFAULT_FEEDBACK_SETTINGS);
+  const [studyLang, setStudyLang] = useState<StudyLanguagePrefs>(() => loadStudyLanguagePrefs());
+  const [fonts, setFonts] = useState<FontSettings>(() => loadFontSettings());
+  const [fontCatalog, setFontCatalog] = useState<FontPackCatalog>({ packs: [], customFiles: [] });
+  const [downloadingFontId, setDownloadingFontId] = useState<string | null>(null);
+  const [localDecks, setLocalDecks] = useState<DeckRecord[]>([]);
+  const [ankiDecks, setAnkiDecks] = useState<string[]>([]);
+  const [ankiSelectedDeck, setAnkiSelectedDeck] = useState("");
+  const [ankiPushDeckId, setAnkiPushDeckId] = useState("");
   const [autostart, setAutostart] = useState(false);
   const [mcpPath, setMcpPath] = useState("playscholar-mcp.exe");
   const [newProfileName, setNewProfileName] = useState("");
@@ -124,6 +171,12 @@ export function SaoSettingsPage({
     void hydrateVoiceSettingsFromDb().then(setVoice);
     void getAudioDuckingConfig().then(setDucking).catch(() => {});
     void getSyncSettings().then(setSync).catch(() => {});
+    void getFeedbackSettings().then(setFeedback).catch(() => {});
+    void listFontPacks().then(setFontCatalog).catch(() => {});
+    void listDecks().then((d) => {
+      setLocalDecks(d);
+      if (d[0]) setAnkiPushDeckId(d[0].id);
+    }).catch(() => {});
     void getAutostartEnabled().then(setAutostart).catch(() => {});
     void getMcpBinaryPath().then(setMcpPath).catch(() => {});
     let unsub: (() => void) | undefined;
@@ -503,6 +556,63 @@ export function SaoSettingsPage({
             </div>
           </SaoHoloPanel>
 
+          {/* External Document Parser & Chunking */}
+          <SaoHoloPanel className="space-y-3 p-5">
+            <SaoSectionTitle
+              title={isEn ? "External Document Parser & Chunking" : "外部文档解析器与切片步长"}
+              subtitle={
+                isEn
+                  ? "Optional MinerU / Docling / OCR endpoint for scanned PDFs, and pages per audit batch"
+                  : "可选接入 MinerU / Docling 等高精度 PDF 解析服务，以及每次 AI 盘点的分页切片大小"
+              }
+            />
+            <div className="grid grid-cols-1 gap-3 text-xs sm:grid-cols-3">
+              <div>
+                <label className="mb-1 block" style={{ color: "var(--sao-text-sub)" }}>
+                  {isEn ? "External Parser URL" : "外部解析接口 URL"}
+                </label>
+                <SaoInput
+                  value={ai.externalParserUrl}
+                  onChange={(e) => setAi({ ...ai, externalParserUrl: e.target.value })}
+                  placeholder="https://mineru.net/api/..."
+                  className="w-full"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block" style={{ color: "var(--sao-text-sub)" }}>
+                  {isEn ? "Parser API Key" : "解析服务 API Key"}
+                </label>
+                <SaoInput
+                  type="password"
+                  value={ai.externalParserApiKey}
+                  onChange={(e) => setAi({ ...ai, externalParserApiKey: e.target.value })}
+                  placeholder="Optional"
+                  className="w-full"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block" style={{ color: "var(--sao-text-sub)" }}>
+                  {isEn ? "Pages per Chunk (4–20)" : "每批切片页数 (4–20)"}
+                </label>
+                <div className="flex gap-2">
+                  <SaoInput
+                    type="number"
+                    min={4}
+                    max={20}
+                    value={ai.chunkSize}
+                    onChange={(e) =>
+                      setAi({ ...ai, chunkSize: Math.max(4, Math.min(20, Number(e.target.value) || 8)) })
+                    }
+                    className="flex-1 font-mono"
+                  />
+                  <SaoActionBtn size="sm" variant="primary" onClick={() => void handleSaveAi()}>
+                    {isEn ? "Save" : "保存"}
+                  </SaoActionBtn>
+                </div>
+              </div>
+            </div>
+          </SaoHoloPanel>
+
           {/* Local MCP Binary Path */}
           <SaoHoloPanel className="space-y-2 p-5">
             <SaoSectionTitle
@@ -527,6 +637,7 @@ export function SaoSettingsPage({
 
       {/* TAB 2: Appearance & Theme */}
       {activeTab === "appearance" && (
+        <div className="space-y-5">
         <SaoHoloPanel className="space-y-5 p-5">
           <SaoSectionTitle
             title={isEn ? "Interface Theme" : "界面风格与外观"}
@@ -635,6 +746,212 @@ export function SaoSettingsPage({
             </div>
           </div>
         </SaoHoloPanel>
+
+        {/* Study Language & Bilingual Reveal */}
+        <SaoHoloPanel className="space-y-4 p-5">
+          <SaoSectionTitle
+            title={isEn ? "Study Language & Bilingual Display" : "学习语种与双语显示顺序"}
+            subtitle={
+              isEn
+                ? "Configure target language, support translation visibility, and overlay reveal order"
+                : "配置全英文/外语课件的沉浸模式、中文辅助译文默认隐藏及悬浮窗展开顺序"
+            }
+          />
+          <div className="grid grid-cols-1 gap-3 text-xs sm:grid-cols-2 lg:grid-cols-4">
+            <div>
+              <label className="mb-1 block" style={{ color: "var(--sao-text-sub)" }}>
+                {isEn ? "Review Mode" : "刷题语言模式"}
+              </label>
+              <SaoSelect
+                value={studyLang.mode}
+                onChange={(e) => {
+                  const next = { ...studyLang, mode: e.target.value as ReviewLanguageMode };
+                  setStudyLang(next);
+                  void saveStudyLanguagePrefs(next);
+                }}
+                className="w-full"
+              >
+                <option value="monolingual">{isEn ? "Monolingual" : "单语模式"}</option>
+                <option value="bilingual">{isEn ? "Bilingual (Target + Support)" : "双语对照（外语+译文）"}</option>
+              </SaoSelect>
+            </div>
+            <div>
+              <label className="mb-1 block" style={{ color: "var(--sao-text-sub)" }}>
+                {isEn ? "Target Language" : "目标考试语言"}
+              </label>
+              <SaoSelect
+                value={studyLang.targetLang}
+                onChange={(e) => {
+                  const next = { ...studyLang, targetLang: e.target.value as StudyLangCode };
+                  setStudyLang(next);
+                  void saveStudyLanguagePrefs(next);
+                }}
+                className="w-full"
+              >
+                {STUDY_LANG_OPTIONS.map((o) => (
+                  <option key={o.code} value={o.code}>{isEn ? o.nameEn : o.nameZh}</option>
+                ))}
+              </SaoSelect>
+            </div>
+            <div>
+              <label className="mb-1 block" style={{ color: "var(--sao-text-sub)" }}>
+                {isEn ? "Support Translation" : "辅助译文显示"}
+              </label>
+              <SaoSelect
+                value={studyLang.supportVisibility}
+                onChange={(e) => {
+                  const next = { ...studyLang, supportVisibility: e.target.value as SupportVisibility };
+                  setStudyLang(next);
+                  void saveStudyLanguagePrefs(next);
+                }}
+                className="w-full"
+              >
+                <option value="always_show">{isEn ? "Always Show" : "始终显示译文"}</option>
+                <option value="hide_first">{isEn ? "Hide First (Click/Key to Reveal)" : "默认隐藏（按键展开）"}</option>
+                <option value="force_hide">{isEn ? "Force Hide (Immersion)" : "纯外语沉浸（强制隐藏）"}</option>
+              </SaoSelect>
+            </div>
+            <div>
+              <label className="mb-1 block" style={{ color: "var(--sao-text-sub)" }}>
+                {isEn ? "Dual Reveal Order" : "双语展开顺序"}
+              </label>
+              <SaoSelect
+                value={studyLang.dualRevealOrder}
+                onChange={(e) => {
+                  const next = { ...studyLang, dualRevealOrder: e.target.value as DualRevealOrder };
+                  setStudyLang(next);
+                  void saveStudyLanguagePrefs(next);
+                }}
+                className="w-full"
+              >
+                <option value="support_then_options">{isEn ? "Support -> Options" : "先译文 -> 再选项"}</option>
+                <option value="options_then_support">{isEn ? "Options -> Support" : "先选项 -> 再译文"}</option>
+                <option value="answer_then_support">{isEn ? "Answer -> Support" : "翻面后才显译文"}</option>
+              </SaoSelect>
+            </div>
+          </div>
+        </SaoHoloPanel>
+
+        {/* Font Settings & Downloadable Font Packs */}
+        <SaoHoloPanel className="space-y-4 p-5">
+          <SaoSectionTitle
+            title={isEn ? "Typography & Font Packs" : "字体设置与开源字体包"}
+            subtitle={
+              isEn
+                ? "Customize UI & monospace fonts or download bundled crisp font packs"
+                : "自定义正文字体与等宽代码/公式字体，或一键下载内置高清字体包"
+            }
+          />
+          <div className="grid grid-cols-1 gap-3 text-xs sm:grid-cols-2">
+            <div>
+              <label className="mb-1 block" style={{ color: "var(--sao-text-sub)" }}>
+                {isEn ? "UI Font Family" : "界面正文字体"}
+              </label>
+              <SaoSelect
+                value={fonts.uiFont.family}
+                onChange={(e) => {
+                  const fam = e.target.value;
+                  const next: FontSettings = { ...fonts, uiFont: { kind: "system", family: fam } };
+                  setFonts(next);
+                  void saveFontSettings(next);
+                }}
+                className="w-full"
+              >
+                <option value="">{isEn ? "System Default" : "系统默认"}</option>
+                {SYSTEM_UI_FONT_PRESETS.map((f) => (
+                  <option key={f} value={f}>{f}</option>
+                ))}
+              </SaoSelect>
+            </div>
+            <div>
+              <label className="mb-1 block" style={{ color: "var(--sao-text-sub)" }}>
+                {isEn ? "Monospace Font" : "等宽数字/代码字体"}
+              </label>
+              <SaoSelect
+                value={fonts.monoFont.family}
+                onChange={(e) => {
+                  const fam = e.target.value;
+                  const next: FontSettings = { ...fonts, monoFont: { kind: "system", family: fam } };
+                  setFonts(next);
+                  void saveFontSettings(next);
+                }}
+                className="w-full"
+              >
+                <option value="">{isEn ? "System Default" : "系统默认"}</option>
+                {SYSTEM_MONO_FONT_PRESETS.map((f) => (
+                  <option key={f} value={f}>{f}</option>
+                ))}
+              </SaoSelect>
+            </div>
+          </div>
+
+          {fontCatalog.packs.length > 0 && (
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+              {fontCatalog.packs.map((pack) => (
+                <div
+                  key={pack.id}
+                  className="flex items-center justify-between gap-2 border p-2.5 text-xs"
+                  style={{ borderColor: "var(--sao-border)", backgroundColor: "var(--sao-panel-elevated)" }}
+                >
+                  <div className="min-w-0">
+                    <div className="truncate font-semibold" style={{ color: "var(--sao-text)" }}>{pack.name}</div>
+                    <div className="text-[10px]" style={{ color: "var(--sao-text-muted)" }}>
+                      {pack.role.toUpperCase()} · {(pack.sizeBytes / 1024 / 1024).toFixed(1)} MB
+                    </div>
+                  </div>
+                  {pack.installed ? (
+                    <div className="flex gap-1.5">
+                      <SaoActionBtn
+                        size="sm"
+                        variant="primary"
+                        onClick={() => {
+                          const choice = { kind: "pack" as const, family: pack.family, packId: pack.id };
+                          const next: FontSettings =
+                            pack.role === "mono"
+                              ? { ...fonts, monoFont: choice }
+                              : { ...fonts, uiFont: choice };
+                          setFonts(next);
+                          void saveFontSettings(next);
+                          flashNotice(isEn ? `Applied ${pack.name}` : `已应用字体「${pack.name}」`);
+                        }}
+                      >
+                        {isEn ? "Apply" : "应用"}
+                      </SaoActionBtn>
+                      <SaoActionBtn
+                        size="sm"
+                        variant="danger"
+                        onClick={async () => {
+                          await deleteFontPack(pack.id);
+                          setFontCatalog(await listFontPacks());
+                        }}
+                      >
+                        {isEn ? "Remove" : "卸载"}
+                      </SaoActionBtn>
+                    </div>
+                  ) : (
+                    <SaoActionBtn
+                      size="sm"
+                      disabled={downloadingFontId === pack.id}
+                      onClick={async () => {
+                        setDownloadingFontId(pack.id);
+                        try {
+                          await downloadFontPack(pack.id);
+                          setFontCatalog(await listFontPacks());
+                          flashNotice(isEn ? `Downloaded ${pack.name}` : `字体包「${pack.name}」下载完成`);
+                        } finally {
+                          setDownloadingFontId(null);
+                        }
+                      }}
+                    >
+                      {downloadingFontId === pack.id ? (isEn ? "Downloading..." : "下载中...") : isEn ? "Download" : "下载"}
+                    </SaoActionBtn>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+        </SaoHoloPanel>
+        </div>
       )}
 
       {/* TAB 3: Voice & Audio Ducking */}
@@ -674,7 +991,7 @@ export function SaoSettingsPage({
                 className="w-full"
               >
                 <option value="edge">Edge-TTS Neural</option>
-                <option value="browser">System WebSpeech</option>
+                <option value="system">System WebSpeech</option>
                 <option value="custom">Custom TTS API</option>
               </SaoSelect>
             </div>
@@ -718,18 +1035,294 @@ export function SaoSettingsPage({
             </div>
           </div>
 
-          <label className="flex cursor-pointer items-center gap-2 text-xs" style={{ color: "var(--sao-text)" }}>
-            <input
-              type="checkbox"
-              checked={ducking.enabled}
-              onChange={(e) => {
-                const next = { ...ducking, enabled: e.target.checked };
-                setDucking(next);
-                void saveAudioDuckingConfig(next);
-              }}
-            />
-            <span>{isEn ? "Auto-duck game volume while TTS speaks" : "语音播报时自动压低游戏音量"}</span>
-          </label>
+          {voice.engine === "custom" && (
+            <div className="space-y-3 border-t pt-3 text-xs" style={{ borderColor: "var(--sao-border)" }}>
+              <div className="flex flex-wrap gap-1.5">
+                {CUSTOM_TTS_PRESETS.map((p) => (
+                  <SaoActionBtn
+                    key={p.id}
+                    size="sm"
+                    variant={voice.customProtocol === p.protocol && voice.customBaseUrl === p.baseUrl ? "primary" : "default"}
+                    onClick={() => {
+                      const next: VoiceSettings = {
+                        ...voice,
+                        customProtocol: p.protocol,
+                        customBaseUrl: p.baseUrl,
+                        customModel: p.model,
+                        customVoice: p.voice,
+                      };
+                      setVoice(next);
+                      saveVoiceSettings(next);
+                    }}
+                  >
+                    {p.id}
+                  </SaoActionBtn>
+                ))}
+              </div>
+              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
+                <SaoSelect
+                  value={voice.customProtocol}
+                  onChange={(e) => {
+                    const next = { ...voice, customProtocol: e.target.value as CustomTtsProtocol };
+                    setVoice(next);
+                    saveVoiceSettings(next);
+                  }}
+                >
+                  <option value="gpt_sovits">GPT-SoVITS</option>
+                  <option value="fish_audio">Fish Audio</option>
+                  <option value="openai">OpenAI /audio/speech</option>
+                </SaoSelect>
+                <SaoInput
+                  value={voice.customBaseUrl}
+                  onChange={(e) => {
+                    const next = { ...voice, customBaseUrl: e.target.value };
+                    setVoice(next);
+                    saveVoiceSettings(next);
+                  }}
+                  placeholder="TTS Base URL"
+                />
+                <SaoInput
+                  type="password"
+                  value={voice.customApiKey}
+                  onChange={(e) => {
+                    const next = { ...voice, customApiKey: e.target.value };
+                    setVoice(next);
+                    saveVoiceSettings(next);
+                  }}
+                  placeholder="TTS API Key"
+                />
+                <SaoInput
+                  value={voice.customVoice}
+                  onChange={(e) => {
+                    const next = { ...voice, customVoice: e.target.value };
+                    setVoice(next);
+                    saveVoiceSettings(next);
+                  }}
+                  placeholder="Voice / Reference ID"
+                />
+              </div>
+            </div>
+          )}
+
+          {/* Voice Study Style, Auto-Advance & Shadowing */}
+          <div className="space-y-3 border-t pt-3 text-xs" style={{ borderColor: "var(--sao-border)" }}>
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div>
+                <label className="mb-1 block" style={{ color: "var(--sao-text-sub)" }}>
+                  {isEn ? "Voice Study Mode" : "语音学习风格"}
+                </label>
+                <div className="flex gap-2">
+                  <SaoActionBtn
+                    size="sm"
+                    variant={voice.voiceStyle === "quiz" ? "primary" : "default"}
+                    onClick={() => {
+                      const next: VoiceSettings = { ...voice, voiceStyle: "quiz" };
+                      setVoice(next);
+                      saveVoiceSettings(next);
+                    }}
+                  >
+                    {isEn ? "Quiz Q&A" : "测验问答播报"}
+                  </SaoActionBtn>
+                  <SaoActionBtn
+                    size="sm"
+                    variant={voice.voiceStyle === "shadowing" ? "primary" : "default"}
+                    onClick={() => {
+                      const next: VoiceSettings = { ...voice, voiceStyle: "shadowing" };
+                      setVoice(next);
+                      saveVoiceSettings(next);
+                    }}
+                  >
+                    {isEn ? "Shadowing Loop" : "影子跟读模式"}
+                  </SaoActionBtn>
+                </div>
+              </div>
+
+              <div>
+                <label className="mb-1 block" style={{ color: "var(--sao-text-sub)" }}>
+                  {isEn ? "Speech Language Filter" : "朗读语种筛选"}
+                </label>
+                <SaoSelect
+                  value={voice.speechLangMode}
+                  onChange={(e) => {
+                    const next: VoiceSettings = {
+                      ...voice,
+                      speechLangMode: e.target.value as VoiceSettings["speechLangMode"],
+                    };
+                    setVoice(next);
+                    saveVoiceSettings(next);
+                  }}
+                  className="w-full"
+                >
+                  <option value="both">{isEn ? "Bilingual (Auto)" : "中英混读（默认）"}</option>
+                  <option value="en">{isEn ? "English Only" : "仅朗读英文"}</option>
+                  <option value="zh">{isEn ? "Chinese Only" : "仅朗读中文"}</option>
+                </SaoSelect>
+              </div>
+            </div>
+
+            {voice.voiceStyle === "quiz" ? (
+              <div className="flex flex-wrap items-center gap-4">
+                <label className="flex cursor-pointer items-center gap-2">
+                  <input
+                    type="checkbox"
+                    checked={voice.autoAdvance}
+                    onChange={(e) => {
+                      const next = { ...voice, autoAdvance: e.target.checked };
+                      setVoice(next);
+                      saveVoiceSettings(next);
+                    }}
+                  />
+                  <span>{isEn ? "Hands-free auto-advance after think pause" : "免手操作：思考倒计时后自动切下一题"}</span>
+                </label>
+                {voice.autoAdvance && (
+                  <>
+                    <label className="flex items-center gap-1.5">
+                      <span style={{ color: "var(--sao-text-sub)" }}>{isEn ? "Pause (sec):" : "思考间隔(秒):"}</span>
+                      <SaoInput
+                        type="number"
+                        min={2}
+                        max={10}
+                        value={voice.thinkPauseSec}
+                        onChange={(e) => {
+                          const next = { ...voice, thinkPauseSec: Math.max(2, Math.min(10, Number(e.target.value) || 4)) };
+                          setVoice(next);
+                          saveVoiceSettings(next);
+                        }}
+                        className="w-16 font-mono"
+                      />
+                    </label>
+                    <label className="flex cursor-pointer items-center gap-1.5">
+                      <input
+                        type="checkbox"
+                        checked={voice.autoGradeGood}
+                        onChange={(e) => {
+                          const next = { ...voice, autoGradeGood: e.target.checked };
+                          setVoice(next);
+                          saveVoiceSettings(next);
+                        }}
+                      />
+                      <span>{isEn ? "Auto-grade Good" : "自动标为良好"}</span>
+                    </label>
+                  </>
+                )}
+              </div>
+            ) : (
+              <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+                <div>
+                  <label className="mb-1 block" style={{ color: "var(--sao-text-sub)" }}>
+                    {isEn ? "Normal Repeats" : "常速朗读次数"}
+                  </label>
+                  <SaoInput
+                    type="number"
+                    min={1}
+                    max={3}
+                    value={voice.shadowingNormalRepeats}
+                    onChange={(e) => {
+                      const next = { ...voice, shadowingNormalRepeats: Math.max(1, Math.min(3, Number(e.target.value) || 1)) };
+                      setVoice(next);
+                      saveVoiceSettings(next);
+                    }}
+                    className="w-full font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block" style={{ color: "var(--sao-text-sub)" }}>
+                    {isEn ? "Slow Repeats" : "慢速跟读次数"}
+                  </label>
+                  <SaoInput
+                    type="number"
+                    min={0}
+                    max={3}
+                    value={voice.shadowingSlowRepeats}
+                    onChange={(e) => {
+                      const next = { ...voice, shadowingSlowRepeats: Math.max(0, Math.min(3, Number(e.target.value) || 0)) };
+                      setVoice(next);
+                      saveVoiceSettings(next);
+                    }}
+                    className="w-full font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block" style={{ color: "var(--sao-text-sub)" }}>
+                    {isEn ? "Follow Pause (sec)" : "跟读停顿(秒)"}
+                  </label>
+                  <SaoInput
+                    type="number"
+                    min={2}
+                    max={10}
+                    value={voice.shadowingPauseSec}
+                    onChange={(e) => {
+                      const next = { ...voice, shadowingPauseSec: Math.max(2, Math.min(10, Number(e.target.value) || 3)) };
+                      setVoice(next);
+                      saveVoiceSettings(next);
+                    }}
+                    className="w-full font-mono"
+                  />
+                </div>
+                <div className="flex flex-col justify-center gap-1.5">
+                  <label className="flex cursor-pointer items-center gap-1.5">
+                    <input
+                      type="checkbox"
+                      checked={voice.shadowingSpeakTranslation}
+                      onChange={(e) => {
+                        const next = { ...voice, shadowingSpeakTranslation: e.target.checked };
+                        setVoice(next);
+                        saveVoiceSettings(next);
+                      }}
+                    />
+                    <span>{isEn ? "Speak translation" : "播报中文释义"}</span>
+                  </label>
+                  <label className="flex cursor-pointer items-center gap-1.5">
+                    <input
+                      type="checkbox"
+                      checked={voice.shadowingLoopSingleCard}
+                      onChange={(e) => {
+                        const next = { ...voice, shadowingLoopSingleCard: e.target.checked };
+                        setVoice(next);
+                        saveVoiceSettings(next);
+                      }}
+                    />
+                    <span>{isEn ? "Single-card loop" : "单卡循环跟读"}</span>
+                  </label>
+                </div>
+              </div>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-4 border-t pt-3 text-xs" style={{ borderColor: "var(--sao-border)" }}>
+            <label className="flex cursor-pointer items-center gap-2" style={{ color: "var(--sao-text)" }}>
+              <input
+                type="checkbox"
+                checked={ducking.enabled}
+                onChange={(e) => {
+                  const next = { ...ducking, enabled: e.target.checked };
+                  setDucking(next);
+                  void saveAudioDuckingConfig(next);
+                }}
+              />
+              <span>{isEn ? "Auto-duck game volume while TTS speaks" : "语音播报时自动压低游戏音量"}</span>
+            </label>
+            {ducking.enabled && (
+              <div className="flex items-center gap-2">
+                <span style={{ color: "var(--sao-text-sub)" }}>
+                  {isEn ? `Duck to ${Math.round(ducking.duckedVolume * 100)}%` : `压低至 ${Math.round(ducking.duckedVolume * 100)}%`}
+                </span>
+                <input
+                  type="range"
+                  min={0.05}
+                  max={0.8}
+                  step={0.05}
+                  value={ducking.duckedVolume}
+                  onChange={(e) => {
+                    const next = { ...ducking, duckedVolume: Number(e.target.value) };
+                    setDucking(next);
+                    void saveAudioDuckingConfig(next);
+                  }}
+                  className="w-28"
+                />
+              </div>
+            )}
+          </div>
         </SaoHoloPanel>
       )}
 
@@ -738,12 +1331,12 @@ export function SaoSettingsPage({
         <SaoHoloPanel className="space-y-4 p-5">
           <SaoSectionTitle
             title={isEn ? "FSRS-5 Memory Scheduler Parameters" : "FSRS-5 间隔重复引擎参数"}
-            subtitle={isEn ? "Tune target retention and maximum review interval" : "调整目标记忆保留率与最大间隔天数"}
+            subtitle={isEn ? "Tune target retention, crunch retention, max interval, and personalized weights" : "调整目标记忆保留率、考前冲刺保留率、最大间隔天数与个性化权重优化"}
           />
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 text-xs">
+          <div className="grid grid-cols-1 gap-4 text-xs sm:grid-cols-3">
             <div>
               <div className="mb-1 flex justify-between" style={{ color: "var(--sao-text-sub)" }}>
-                <span>{isEn ? "Target Retention" : "目标记忆保留率"}</span>
+                <span>{isEn ? "Target Retention" : "常规目标保留率"}</span>
                 <span className="font-mono">{Math.round(fsrs.targetRetention * 100)}%</span>
               </div>
               <input
@@ -754,6 +1347,25 @@ export function SaoSettingsPage({
                 value={fsrs.targetRetention}
                 onChange={(e) => {
                   const next = { ...fsrs, targetRetention: Number(e.target.value) };
+                  setFsrs(next);
+                  saveFsrsPrefs(next);
+                }}
+                className="w-full"
+              />
+            </div>
+            <div>
+              <div className="mb-1 flex justify-between" style={{ color: "var(--sao-text-sub)" }}>
+                <span>{isEn ? "Crunch Retention" : "考前冲刺保留率"}</span>
+                <span className="font-mono">{Math.round(fsrs.crunchRetention * 100)}%</span>
+              </div>
+              <input
+                type="range"
+                min={0.85}
+                max={0.99}
+                step={0.01}
+                value={fsrs.crunchRetention}
+                onChange={(e) => {
+                  const next = { ...fsrs, crunchRetention: Number(e.target.value) };
                   setFsrs(next);
                   saveFsrsPrefs(next);
                 }}
@@ -777,6 +1389,72 @@ export function SaoSettingsPage({
                 className="w-full font-mono"
               />
             </div>
+          </div>
+
+          {/* Personalized FSRS Weight Optimizer */}
+          <div className="space-y-2 border-t pt-4 text-xs" style={{ borderColor: "var(--sao-border)" }}>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <div className="font-semibold" style={{ color: "var(--sao-text)" }}>
+                  {isEn ? "Personalized FSRS Weight Optimizer" : "FSRS 个性化记忆权重优化器"}
+                </div>
+                <div className="text-[11px]" style={{ color: "var(--sao-text-sub)" }}>
+                  {isEn
+                    ? "Fit FSRS-5 parameters locally from your historical review logs."
+                    : "根据你的本地复习日志离线拟合专属 FSRS-5 遗忘曲线权重。"}
+                </div>
+              </div>
+              <div className="flex items-center gap-2">
+                <SaoActionBtn
+                  size="sm"
+                  variant="primary"
+                  disabled={optimizingFsrs}
+                  onClick={async () => {
+                    setOptimizingFsrs(true);
+                    try {
+                      const logs = await listReviewLogsForOptimizer();
+                      const res = optimizeFsrsWeights(logs);
+                      setOptResult(res);
+                      if (res.improved && !res.insufficientData) {
+                        const next = { ...fsrs, customWeights: res.weights };
+                        setFsrs(next);
+                        saveFsrsPrefs(next);
+                        flashNotice(isEn ? "Optimized FSRS weights applied!" : "已拟合应用个性化 FSRS 权重！");
+                      }
+                    } finally {
+                      setOptimizingFsrs(false);
+                    }
+                  }}
+                >
+                  {optimizingFsrs ? (isEn ? "Optimizing..." : "拟合计算中...") : isEn ? "Optimize Weights" : "一键拟合优化"}
+                </SaoActionBtn>
+                {fsrs.customWeights && (
+                  <SaoActionBtn
+                    size="sm"
+                    onClick={() => {
+                      const next = { ...fsrs, customWeights: null };
+                      setFsrs(next);
+                      saveFsrsPrefs(next);
+                      setOptResult(null);
+                      flashNotice(isEn ? "Reset to default FSRS weights." : "已恢复默认 FSRS 权重。");
+                    }}
+                  >
+                    {isEn ? "Reset Weights" : "恢复默认权重"}
+                  </SaoActionBtn>
+                )}
+              </div>
+            </div>
+            {optResult && (
+              <div className="border p-2.5 font-mono text-[11px]" style={{ borderColor: "var(--sao-border)", backgroundColor: "var(--sao-panel-elevated)" }}>
+                {optResult.insufficientData
+                  ? isEn
+                    ? `Insufficient review logs (${optResult.sampleCount} / ${optResult.minRequiredSamples} required).`
+                    : `有效复习样本不足（当前 ${optResult.sampleCount} / 需至少 ${optResult.minRequiredSamples} 条）。`
+                  : isEn
+                    ? `Samples: ${optResult.sampleCount} · LogLoss: ${optResult.baselineLogLoss.toFixed(4)} → ${optResult.optimizedLogLoss.toFixed(4)} (${optResult.elapsedMs}ms)`
+                    : `样本数: ${optResult.sampleCount} · LogLoss: ${optResult.baselineLogLoss.toFixed(4)} → ${optResult.optimizedLogLoss.toFixed(4)} (${optResult.elapsedMs}ms)`}
+              </div>
+            )}
           </div>
         </SaoHoloPanel>
       )}
@@ -919,6 +1597,142 @@ export function SaoSettingsPage({
                   {isEn ? "Confirm Reset!" : "确认重置！"}
                 </SaoActionBtn>
               )}
+            </div>
+          </SaoHoloPanel>
+
+          {/* AnkiConnect Sync */}
+          <SaoHoloPanel className="space-y-3 p-5">
+            <SaoSectionTitle
+              title={isEn ? "AnkiConnect Two-Way Sync" : "AnkiConnect 本地双向同步"}
+              subtitle={isEn ? "Pull or push decks directly with a running Anki desktop instance" : "与本地运行中的 Anki（需安装 AnkiConnect 插件 2055492159）互通牌组"}
+            />
+            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+              <SaoInput
+                value={sync.ankiConnect.url}
+                onChange={(e) =>
+                  setSync({ ...sync, ankiConnect: { ...sync.ankiConnect, url: e.target.value } })
+                }
+                placeholder="http://127.0.0.1:8765"
+              />
+              <SaoInput
+                type="password"
+                value={sync.ankiConnect.apiKey}
+                onChange={(e) =>
+                  setSync({ ...sync, ankiConnect: { ...sync.ankiConnect, apiKey: e.target.value } })
+                }
+                placeholder={isEn ? "API Key (optional)" : "API Key（默认留空）"}
+              />
+              <SaoActionBtn
+                size="sm"
+                variant="primary"
+                onClick={async () => {
+                  await saveSyncSettings(sync);
+                  const res = await ankiConnectPing(sync.ankiConnect.url, sync.ankiConnect.apiKey);
+                  if (res.ok) {
+                    setAnkiDecks(res.decks);
+                    if (res.decks[0] && !ankiSelectedDeck) setAnkiSelectedDeck(res.decks[0]);
+                    flashNotice(isEn ? `AnkiConnect v${res.version} (${res.decks.length} decks)` : `已连接 AnkiConnect v${res.version}（${res.decks.length} 个牌组）`);
+                  } else {
+                    flashNotice(res.error || "AnkiConnect ping failed");
+                  }
+                }}
+              >
+                {isEn ? "Connect & List Decks" : "连接并读取 Anki 牌组"}
+              </SaoActionBtn>
+            </div>
+
+            {ankiDecks.length > 0 && (
+              <div className="flex flex-wrap items-center gap-2 border-t pt-3 text-xs" style={{ borderColor: "var(--sao-border)" }}>
+                <SaoSelect value={ankiSelectedDeck} onChange={(e) => setAnkiSelectedDeck(e.target.value)} className="min-w-[180px]">
+                  {ankiDecks.map((name) => (
+                    <option key={name} value={name}>{name}</option>
+                  ))}
+                </SaoSelect>
+                <SaoActionBtn
+                  size="sm"
+                  onClick={async () => {
+                    if (!ankiSelectedDeck) return;
+                    const res = await ankiConnectPullDeck({
+                      url: sync.ankiConnect.url,
+                      apiKey: sync.ankiConnect.apiKey,
+                      ankiDeckName: ankiSelectedDeck,
+                      targetDeckName: ankiSelectedDeck,
+                    });
+                    flashNotice(isEn ? `Pulled ${res.imported} cards from Anki.` : `已从 Anki 拉取 ${res.imported} 张卡片。`);
+                  }}
+                >
+                  {isEn ? "Pull into PlayScholar" : "拉取到 PlayScholar"}
+                </SaoActionBtn>
+                <SaoSelect value={ankiPushDeckId} onChange={(e) => setAnkiPushDeckId(e.target.value)} className="min-w-[180px]">
+                  {localDecks.map((d) => (
+                    <option key={d.id} value={d.id}>{d.name}</option>
+                  ))}
+                </SaoSelect>
+                <SaoActionBtn
+                  size="sm"
+                  onClick={async () => {
+                    if (!ankiPushDeckId || !ankiSelectedDeck) return;
+                    const res = await ankiConnectPushDeck({
+                      url: sync.ankiConnect.url,
+                      apiKey: sync.ankiConnect.apiKey,
+                      deckId: ankiPushDeckId,
+                      ankiDeckName: ankiSelectedDeck,
+                    });
+                    flashNotice(isEn ? `Pushed ${res.added} cards to Anki.` : `已推送 ${res.added} 张卡片到 Anki。`);
+                  }}
+                >
+                  {isEn ? "Push to Anki" : "推送到 Anki"}
+                </SaoActionBtn>
+              </div>
+            )}
+          </SaoHoloPanel>
+
+          {/* Post-Match Session Report & Feedback */}
+          <SaoHoloPanel className="space-y-3 p-5">
+            <SaoSectionTitle
+              title={isEn ? "Post-Match Session Report & Feedback" : "游戏结束后战报与震动反馈"}
+              subtitle={isEn ? "Show a study summary popup after exiting a bound game" : "退出绑定游戏后自动弹出本局刷题战报总结"}
+            />
+            <div className="flex flex-wrap items-center gap-4 text-xs">
+              <label className="flex cursor-pointer items-center gap-2">
+                <input
+                  type="checkbox"
+                  checked={feedback.sessionReportEnabled}
+                  onChange={(e) => {
+                    const next = { ...feedback, sessionReportEnabled: e.target.checked };
+                    setFeedback(next);
+                    void saveFeedbackSettings(next);
+                  }}
+                />
+                <span>{isEn ? "Enable post-match summary popup" : "开启退出游戏后的战报总结弹窗"}</span>
+              </label>
+              <label className="flex cursor-pointer items-center gap-2">
+                <input
+                  type="checkbox"
+                  checked={feedback.gamepadRumbleEnabled}
+                  onChange={(e) => {
+                    const next = { ...feedback, gamepadRumbleEnabled: e.target.checked };
+                    setFeedback(next);
+                    void saveFeedbackSettings(next);
+                  }}
+                />
+                <span>{isEn ? "Enable gamepad haptic rumble" : "开启手柄答题震动反馈"}</span>
+              </label>
+              <label className="flex items-center gap-2">
+                <span style={{ color: "var(--sao-text-sub)" }}>{isEn ? "Min cards for report:" : "触发战报最少题数:"}</span>
+                <SaoInput
+                  type="number"
+                  min={1}
+                  max={50}
+                  value={feedback.minCardsForReport}
+                  onChange={(e) => {
+                    const next = { ...feedback, minCardsForReport: Math.max(1, Number(e.target.value) || 3) };
+                    setFeedback(next);
+                    void saveFeedbackSettings(next);
+                  }}
+                  className="w-20 font-mono"
+                />
+              </label>
             </div>
           </SaoHoloPanel>
         </div>

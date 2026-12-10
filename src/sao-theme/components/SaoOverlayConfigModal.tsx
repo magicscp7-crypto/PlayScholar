@@ -1,10 +1,18 @@
+import { useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
-import type {
-  OverlayStudyMode,
-  OverlayThemeId,
-  SessionGoalValue,
-  StudyOrderMode,
+import {
+  loadOverlayCurriculumPrefs,
+  saveOverlayCurriculumPrefs,
+  type OverlayCurriculumPrefs,
+  type OverlayStudyMode,
+  type OverlayThemeId,
+  type SessionGoalValue,
+  type StudyOrderMode,
 } from "../../shared/ipc/overlay";
+import {
+  loadDynamicQuizSettings,
+  saveDynamicQuizSettings,
+} from "../../shared/ipc/dynamic";
 import type { OverlayStyleMode } from "../../shared/preferences/theme";
 import type { DeckRecord } from "../../shared/types";
 import { playSaoClick } from "../sound";
@@ -46,15 +54,110 @@ export function SaoOverlayConfigModal({
   onResetPosition,
   onClose,
 }: SaoOverlayConfigModalProps) {
-  const { i18n } = useTranslation();
+  const { t, i18n } = useTranslation();
   const isEn = i18n.language.toLowerCase().startsWith("en");
+  const [currPrefs, setCurrPrefs] = useState<OverlayCurriculumPrefs>(() => loadOverlayCurriculumPrefs());
+  const [mixedRatio, setMixedRatio] = useState<number>(() => loadDynamicQuizSettings().mixedStaticPerDynamic);
+
+  const updateCurrPrefs = (patch: Partial<OverlayCurriculumPrefs>) => {
+    const next = { ...currPrefs, ...patch };
+    setCurrPrefs(next);
+    void saveOverlayCurriculumPrefs(next);
+  };
+
+  const sortedDecks = useMemo(() => {
+    const earliestByCourse = new Map<string, string>();
+    for (const d of decks) {
+      const key = d.courseId || d.id;
+      const prev = earliestByCourse.get(key);
+      if (!prev || d.createdAt < prev) {
+        earliestByCourse.set(key, d.createdAt);
+      }
+    }
+    return [...decks].sort((a, b) => {
+      const courseA = a.courseId || a.id;
+      const courseB = b.courseId || b.id;
+      if (courseA !== courseB) {
+        const dateA = earliestByCourse.get(courseA) ?? a.createdAt;
+        const dateB = earliestByCourse.get(courseB) ?? b.createdAt;
+        const dateCmp = dateA.localeCompare(dateB);
+        if (dateCmp !== 0) return dateCmp;
+        return courseA.localeCompare(courseB);
+      }
+      const kindRankA = a.deckKind === "learn" ? 1 : 0;
+      const kindRankB = b.deckKind === "learn" ? 1 : 0;
+      if (kindRankA !== kindRankB) return kindRankA - kindRankB;
+      const createdCmp = a.createdAt.localeCompare(b.createdAt);
+      if (createdCmp !== 0) return createdCmp;
+      return a.id.localeCompare(b.id);
+    });
+  }, [decks]);
 
   const toggleDeck = (id: string) => {
     playSaoClick();
-    if (overlayDeckIds.includes(id)) {
-      onChangeDeckIds(overlayDeckIds.filter((x) => x !== id));
-    } else {
-      onChangeDeckIds([...overlayDeckIds, id]);
+    const exists = overlayDeckIds.includes(id);
+    const next = exists ? overlayDeckIds.filter((x) => x !== id) : [...overlayDeckIds, id];
+    onChangeDeckIds(next);
+
+    const selectedDecks = decks.filter((d) => next.includes(d.id));
+    if (selectedDecks.length === 0) return;
+
+    const hasLearn = selectedDecks.some((d) => d.deckKind === "learn");
+    const hasReview = selectedDecks.some((d) => d.deckKind !== "learn");
+
+    if (hasLearn && !hasReview) {
+      if (overlayStudyMode !== "learn") onChangeStudyMode("learn");
+    } else if (hasReview && !hasLearn) {
+      if (overlayStudyMode === "learn") onChangeStudyMode("static");
+    } else if (hasLearn && hasReview) {
+      if (overlayStudyMode === "static" || overlayStudyMode === "learn") {
+        onChangeStudyMode("mixed");
+      }
+    }
+  };
+
+  const handleStudyModeChange = (mode: OverlayStudyMode) => {
+    onChangeStudyMode(mode);
+    if (overlayDeckIds.length === 0) return;
+
+    const selectedDecks = decks.filter((d) => overlayDeckIds.includes(d.id));
+    if (selectedDecks.length === 0) return;
+
+    if (mode === "learn") {
+      const hasLearnSelected = selectedDecks.some((d) => d.deckKind === "learn");
+      if (!hasLearnSelected) {
+        const mappedLearnIds = Array.from(
+          new Set(
+            selectedDecks
+              .map(
+                (revDeck) =>
+                  decks.find(
+                    (l) => l.courseId && l.courseId === revDeck.courseId && l.deckKind === "learn",
+                  )?.id,
+              )
+              .filter((x): x is string => Boolean(x)),
+          ),
+        );
+        onChangeDeckIds(mappedLearnIds);
+      }
+    } else if (mode === "static" || mode === "dynamic") {
+      const allLearnSelected = selectedDecks.every((d) => d.deckKind === "learn");
+      if (allLearnSelected) {
+        const mappedReviewIds = Array.from(
+          new Set(
+            selectedDecks
+              .map(
+                (learnDeck) =>
+                  decks.find(
+                    (r) =>
+                      r.courseId && r.courseId === learnDeck.courseId && r.deckKind !== "learn",
+                  )?.id,
+              )
+              .filter((x): x is string => Boolean(x)),
+          ),
+        );
+        onChangeDeckIds(mappedReviewIds);
+      }
     }
   };
 
@@ -115,12 +218,39 @@ export function SaoOverlayConfigModal({
                 key={val}
                 size="sm"
                 variant={overlayStudyMode === val ? "primary" : "default"}
-                onClick={() => onChangeStudyMode(val)}
+                onClick={() => handleStudyModeChange(val)}
               >
                 {lbl}
               </SaoActionBtn>
             ))}
           </div>
+
+          {overlayStudyMode === "mixed" && (
+            <div className="flex flex-wrap items-center gap-3 pt-1 text-[11px]" style={{ color: "var(--sao-text-sub)" }}>
+              <span>{isEn ? `Static per 1 Dynamic: ${mixedRatio}` : `每 ${mixedRatio} 道静态卡插入 1 道动态变式`}</span>
+              <input
+                type="range"
+                min={1}
+                max={8}
+                value={mixedRatio}
+                onChange={(e) => {
+                  const val = Number(e.target.value);
+                  setMixedRatio(val);
+                  const current = loadDynamicQuizSettings();
+                  void saveDynamicQuizSettings({ ...current, mixedStaticPerDynamic: val });
+                }}
+                className="w-28"
+              />
+              <label className="flex cursor-pointer items-center gap-1.5" style={{ color: "var(--sao-text)" }}>
+                <input
+                  type="checkbox"
+                  checked={currPrefs.includeLearnInMixed}
+                  onChange={(e) => updateCurrPrefs({ includeLearnInMixed: e.target.checked })}
+                />
+                <span>{isEn ? "Include micro-lessons in mixed" : "混排穿插零基础微课"}</span>
+              </label>
+            </div>
+          )}
         </div>
 
         {/* Layout Form Factor */}
@@ -195,31 +325,77 @@ export function SaoOverlayConfigModal({
           </div>
         </div>
 
-        {/* Active Deck Scope */}
+        {/* Active Deck Scope — Distinguishing Review vs Learn (初学 vs 复习) */}
         <div className="space-y-1.5">
           <div className="flex items-center justify-between">
             <span className="text-[11px] font-medium" style={{ color: "var(--sao-text)" }}>
               {isEn ? "Deck Scope (empty = all)" : "生效牌组范围（不选则全部）"}
             </span>
-            {overlayDeckIds.length > 0 && (
+            {overlayDeckIds.length > 0 ? (
               <button
                 type="button"
                 onClick={() => onChangeDeckIds([])}
                 className="text-[11px] underline"
                 style={{ color: "var(--sao-cyan)" }}
               >
-                {isEn ? "All" : "全部"}
+                {isEn ? "Use All" : "全部"}
               </button>
+            ) : (
+              <span className="text-[11px]" style={{ color: "var(--sao-text-muted)" }}>
+                {isEn ? "All active" : "当前全部生效"}
+              </span>
             )}
           </div>
-          <div className="flex max-h-28 flex-wrap gap-1.5 overflow-y-auto">
-            {decks.map((d) => {
+          <div
+            className="max-h-44 space-y-1.5 overflow-y-auto border p-2"
+            style={{ borderColor: "var(--sao-border)", backgroundColor: "var(--sao-panel-elevated)" }}
+          >
+            {sortedDecks.map((d) => {
               const selected = overlayDeckIds.includes(d.id);
+              const isLearn = d.deckKind === "learn";
               return (
-                <button key={d.id} type="button" onClick={() => toggleDeck(d.id)}>
-                  <SaoBadge tone={selected ? "cyan" : "muted"}>
-                    {d.name} ({d.dueCount})
-                  </SaoBadge>
+                <button
+                  key={d.id}
+                  type="button"
+                  onClick={() => toggleDeck(d.id)}
+                  className="flex w-full items-center justify-between gap-2 border px-2.5 py-2 text-left text-xs transition"
+                  style={{
+                    borderColor: selected ? "var(--sao-cyan)" : "var(--sao-border)",
+                    backgroundColor: selected ? "var(--sao-cyan-soft)" : "transparent",
+                  }}
+                >
+                  <span className="flex min-w-0 items-center gap-2">
+                    <span
+                      className="flex h-3.5 w-3.5 shrink-0 items-center justify-center border font-mono text-[10px]"
+                      style={{
+                        borderColor: selected ? "var(--sao-cyan)" : "var(--sao-border)",
+                        backgroundColor: selected ? "var(--sao-cyan)" : "transparent",
+                        color: selected ? "#04101d" : "transparent",
+                      }}
+                    >
+                      ✓
+                    </span>
+                    <SaoBadge tone={isLearn ? "gold" : "cyan"} className="shrink-0">
+                      {isLearn
+                        ? t("overlayConfig.learnBadge", { defaultValue: isEn ? "Learn" : "初学" })
+                        : t("overlayConfig.reviewBadge", { defaultValue: isEn ? "Review" : "复习" })}
+                    </SaoBadge>
+                    <span className="truncate font-medium" style={{ color: "var(--sao-text)" }}>
+                      {d.name}
+                    </span>
+                  </span>
+                  <span className="shrink-0 font-mono text-[11px] tabular-nums" style={{ color: "var(--sao-text-sub)" }}>
+                    {isLearn
+                      ? t("overlayConfig.lessonProgress", {
+                          completed: d.completedLessonCount ?? 0,
+                          total: d.lessonCount ?? 0,
+                          defaultValue: `${d.completedLessonCount ?? 0}/${d.lessonCount ?? 0}`,
+                        })
+                      : t("overlayConfig.dueCount", {
+                          count: d.dueCount,
+                          defaultValue: `${d.dueCount}`,
+                        })}
+                  </span>
                 </button>
               );
             })}

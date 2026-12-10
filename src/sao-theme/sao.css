@@ -67,9 +67,8 @@
   perspective: 1400px;
 }
 
-/* Light Mode — High-Clarity Frosted Titanium Holographic Glass */
-.sao-root[data-sao-variant="aincrad"],
-.sao-overlay-root[data-sao-variant="aincrad"] {
+/* Light Mode — High-Clarity Frosted Titanium Holographic Glass (Main Window Only) */
+.sao-root[data-sao-variant="aincrad"] {
   --sao-bg: #d7e2f0;
   --sao-bg-mid: #edf3fb;
   --sao-glass-top: rgba(255, 255, 255, 0.76);
@@ -184,40 +183,51 @@
   animation: saoOrbitCCW 135s linear infinite;
 }
 
-/* Overlay Root Variables */
+/* Overlay Root Variables — Crystal-Clear Smoked AR Holographic Game HUD */
 .sao-overlay-root {
-  --sao-glass-top: rgba(12, 26, 50, 0.76);
-  --sao-glass-bottom: rgba(5, 12, 26, 0.88);
-  --sao-glass-elevated: rgba(16, 34, 66, 0.68);
-  --sao-panel-elevated: var(--sao-glass-elevated);
-  --sao-rim-top: rgba(186, 240, 255, 0.4);
-  --sao-border: rgba(92, 200, 255, 0.28);
-  --sao-border-strong: rgba(56, 232, 255, 0.56);
-  --sao-text: #eef7ff;
-  --sao-text-sub: #9cc2e3;
-  --sao-text-muted: #6e92b5;
+  --sao-glass-top: rgba(6, 16, 34, 0.22);
+  --sao-glass-bottom: rgba(3, 10, 22, 0.28);
+  --sao-glass-elevated: rgba(8, 22, 44, 0.14);
+  --sao-panel-elevated: rgba(8, 22, 44, 0.14);
+  --sao-rim-top: rgba(186, 240, 255, 0.48);
+  --sao-border: rgba(56, 232, 255, 0.36);
+  --sao-border-strong: rgba(56, 232, 255, 0.68);
+  --sao-text: #f5faff;
+  --sao-text-sub: #c6e2fa;
+  --sao-text-muted: #92b8d8;
   --sao-cyan: #38e8ff;
   --sao-cyan-deep: #0284c7;
   --sao-cyan-soft: rgba(56, 232, 255, 0.16);
   --sao-gold: #ffb020;
   --sao-gold-bright: #ffc857;
-  --sao-gold-soft: rgba(255, 176, 32, 0.16);
+  --sao-gold-soft: rgba(255, 176, 32, 0.18);
   --sao-green: #2ee6a6;
-  --sao-green-soft: rgba(46, 230, 166, 0.16);
+  --sao-green-soft: rgba(46, 230, 166, 0.18);
   --sao-red: #ff5c7c;
-  --sao-red-soft: rgba(255, 92, 124, 0.16);
-  --sao-orb-bg: rgba(10, 22, 44, 0.82);
-  --sao-orb-ring: rgba(125, 224, 255, 0.34);
+  --sao-red-soft: rgba(255, 92, 124, 0.18);
+  --sao-orb-bg: rgba(6, 16, 34, 0.32);
+  --sao-orb-ring: rgba(125, 224, 255, 0.45);
   --sao-ink-on-accent: #03101f;
-  --sao-glint: rgba(165, 243, 252, 0.2);
-  --sao-scanline: rgba(56, 232, 255, 0.035);
-  --sao-shadow-float:
-    0 22px 50px -10px rgba(0, 4, 14, 0.82),
-    0 0 28px -6px rgba(56, 232, 255, 0.28);
-  --sao-glow-cyan: 0 0 18px rgba(56, 232, 255, 0.38);
-  --sao-glow-gold: 0 0 16px rgba(255, 176, 32, 0.38);
+  --sao-glint: rgba(165, 243, 252, 0.1);
+  --sao-scanline: rgba(56, 232, 255, 0.015);
+  --sao-shadow-float: none;
+  --sao-glow-cyan: 0 0 12px rgba(56, 232, 255, 0.35);
+  --sao-glow-gold: 0 0 12px rgba(255, 176, 32, 0.35);
   --sao-ease: cubic-bezier(0.16, 1, 0.3, 1);
   color: var(--sao-text);
+}
+
+.sao-overlay-root .sao-holo-panel {
+  filter: none;
+}
+
+.sao-overlay-root .sao-holo-surface {
+  backdrop-filter: blur(2px);
+  -webkit-backdrop-filter: blur(2px);
+}
+
+.sao-overlay-root .sao-hud-text {
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.96), 0 0 8px rgba(0, 6, 18, 0.85);
 }
 
 /* ============================================================================
