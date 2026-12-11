@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   buildAnthropicPayload,
   callChatCompletion,
+  extractJsonObject,
   isAnthropicNativeEndpoint,
   isUnsupportedTemperatureError,
   parseSseBodyToContent,
@@ -129,5 +130,24 @@ describe("llmClient reasoning model temperature compatibility & Anthropic adapte
     expect(parseSseBodyToContent(anthropicSse, "anthropic")).toBe("Hi Claude");
 
     expect(parseSseBodyToContent('{"choices":[{"message":{"content":"Plain"}}]}', "openai")).toBeNull();
+  });
+
+  it("extracts JSON object safely even when bodyMarkdown contains inner ```mermaid code fences", () => {
+    const raw = [
+      "```json",
+      "{",
+      '  "steps": [',
+      "    {",
+      '      "stepType": "teach",',
+      '      "bodyMarkdown": "Overview:\\n```mermaid\\ngraph TD\\nA-->B\\n```"',
+      "    }",
+      "  ]",
+      "}",
+      "```",
+    ].join("\n");
+
+    const parsed = extractJsonObject(raw) as { steps: Array<{ bodyMarkdown: string }> };
+    expect(parsed.steps).toHaveLength(1);
+    expect(parsed.steps[0].bodyMarkdown).toContain("```mermaid");
   });
 });

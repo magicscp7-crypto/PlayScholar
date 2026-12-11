@@ -27,27 +27,61 @@ export function sanitizeClozeQuestion(
   return { text: out, fixed: false };
 }
 
-export function extractJsonObject(raw: string): unknown {
-  const fenced = raw.match(/```(?:json)?\s*([\s\S]*?)```/i);
-  const candidate = (fenced ? fenced[1] : raw).trim();
-  const start = candidate.indexOf("{");
-  const end = candidate.lastIndexOf("}");
-  if (start === -1 || end === -1 || end <= start) {
-    throw new Error("AI response did not contain a valid JSON object.");
-  }
-  const slice = candidate.slice(start, end + 1);
+function tryParseJsonSlice(slice: string): { ok: true; value: unknown } | { ok: false; error: unknown } {
   try {
-    return JSON.parse(slice);
+    return { ok: true, value: JSON.parse(slice) };
   } catch (firstErr) {
     const sanitized = slice
       .replace(/(?<!\\)\\([[\]{}_*])/g, "$1")
       .replace(/,\s*([}\]])/g, "$1");
     try {
-      return JSON.parse(sanitized);
+      return { ok: true, value: JSON.parse(sanitized) };
     } catch {
-      throw firstErr;
+      return { ok: false, error: firstErr };
     }
   }
+}
+
+export function extractJsonObject(raw: string): unknown {
+  const trimmed = raw.trim();
+
+  // Candidate 1: strip outer ```json ... ``` wrapper greedily (safe when JSON strings contain inner ```mermaid blocks)
+  const candidates: string[] = [];
+  const outerFence = trimmed.match(/^```(?:json)?\s*([\s\S]*)\s*```$/i);
+  if (outerFence) {
+    candidates.push(outerFence[1].trim());
+  }
+
+  // Candidate 2: raw string directly (handles prose before/after JSON and inner ``` code blocks)
+  candidates.push(trimmed);
+
+  // Candidate 3: explicit ```json ... ``` block (greedy up to last ```)
+  const jsonFenceStart = trimmed.search(/```json\b/i);
+  if (jsonFenceStart !== -1) {
+    const afterHeader = trimmed.slice(jsonFenceStart).replace(/^```json\b\s*/i, "");
+    const lastFence = afterHeader.lastIndexOf("```");
+    candidates.push((lastFence !== -1 ? afterHeader.slice(0, lastFence) : afterHeader).trim());
+  }
+
+  let lastParseErr: unknown = null;
+  for (const candidate of candidates) {
+    const start = candidate.indexOf("{");
+    const end = candidate.lastIndexOf("}");
+    if (start === -1 || end === -1 || end <= start) continue;
+    const res = tryParseJsonSlice(candidate.slice(start, end + 1));
+    if (res.ok) return res.value;
+    lastParseErr = res.error;
+  }
+
+  if (lastParseErr) {
+    throw lastParseErr;
+  }
+  const preview = trimmed.replace(/\s+/g, " ").slice(0, 140);
+  throw new Error(
+    preview
+      ? `AI response did not contain a valid JSON object. (Preview: ${preview})`
+      : "AI response did not contain a valid JSON object.",
+  );
 }
 
 /**
@@ -185,7 +219,7 @@ export function buildAnthropicPayload(params: {
 
   const payload: Record<string, unknown> = {
     model: params.model,
-    max_tokens: thinkingEnabled ? 8192 : 4096,
+    max_tokens: thinkingEnabled ? 16384 : 8192,
     messages: anthropicMessages,
   };
 
