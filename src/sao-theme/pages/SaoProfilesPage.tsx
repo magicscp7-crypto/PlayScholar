@@ -141,6 +141,105 @@ const DEFAULT_HOTKEYS: ProfileHotkeys = {
   choices: ["1", "2", "3", "4"],
 };
 
+const SAO_KEYMAP_TEMPLATES: Array<{
+  id: string;
+  zh: string;
+  en: string;
+  usesWheel: boolean;
+  hotkeys: ProfileHotkeys;
+}> = [
+  {
+    id: "wheel_x2",
+    zh: "滚轮切项 + 侧键确认",
+    en: "Wheel + MouseX2",
+    usesWheel: true,
+    hotkeys: {
+      choices: ["", "", "", ""],
+      prevOption: "MouseWheelUp",
+      nextOption: "MouseWheelDown",
+      flip: "MouseX2",
+      replayVoice: "MouseX1",
+      peekSource: "Alt+P",
+      flagReview: "Alt+F",
+      undo: "Ctrl+Alt+Z",
+      toggleLock: "Ctrl+Shift+L",
+      panic: "Alt+Backquote",
+    },
+  },
+  {
+    id: "side_only",
+    zh: "纯鼠标侧键流",
+    en: "Side Buttons Only",
+    usesWheel: false,
+    hotkeys: {
+      choices: ["", "", "", ""],
+      prevOption: "",
+      nextOption: "MouseX2",
+      flip: "MouseX1",
+      replayVoice: "MouseMiddle",
+      peekSource: "Alt+P",
+      flagReview: "Alt+F",
+      undo: "Ctrl+Alt+Z",
+      toggleLock: "Ctrl+Shift+L",
+      panic: "Alt+Backquote",
+    },
+  },
+  {
+    id: "wheel_mid",
+    zh: "滚轮切项 + 中键确认",
+    en: "Wheel + Middle Click",
+    usesWheel: true,
+    hotkeys: {
+      choices: ["", "", "", ""],
+      prevOption: "MouseWheelUp",
+      nextOption: "MouseWheelDown",
+      flip: "MouseMiddle",
+      replayVoice: "MouseX1",
+      peekSource: "Alt+P",
+      flagReview: "MouseX2",
+      undo: "Ctrl+Alt+Z",
+      toggleLock: "Ctrl+Shift+L",
+      panic: "Alt+Backquote",
+    },
+  },
+  {
+    id: "alt_num",
+    zh: "Alt + 1/2/3/4 键盘流",
+    en: "Alt + 1/2/3/4",
+    usesWheel: false,
+    hotkeys: {
+      choices: ["Alt+1", "Alt+2", "Alt+3", "Alt+4"],
+      prevOption: "Alt+Q",
+      nextOption: "Alt+E",
+      flip: "Alt+Space",
+      replayVoice: "Alt+R",
+      peekSource: "Alt+P",
+      flagReview: "Alt+F",
+      undo: "Ctrl+Alt+Z",
+      toggleLock: "Ctrl+Shift+L",
+      panic: "Alt+Backquote",
+    },
+  },
+  {
+    id: "alt_qwer",
+    zh: "Alt + Q/W/E/R 左手流",
+    en: "Alt + Q/W/E/R",
+    usesWheel: false,
+    hotkeys: {
+      choices: ["Alt+Q", "Alt+W", "Alt+E", "Alt+R"],
+      prevOption: "Alt+A",
+      nextOption: "Alt+D",
+      flip: "Alt+Space",
+      replayVoice: "Alt+V",
+      peekSource: "Alt+G",
+      flagReview: "Alt+F",
+      undo: "Ctrl+Alt+Z",
+      toggleLock: "Ctrl+Shift+L",
+      panic: "Alt+Backquote",
+    },
+  },
+];
+
 export function SaoProfilesPage({
   profiles,
   overlay,
@@ -961,6 +1060,48 @@ export function SaoProfilesPage({
 
                 {controlTab === "kbm" ? (
                   <div className="space-y-4">
+                    {/* 1-Click Keyboard & Mouse Keymap Presets */}
+                    <div className="sao-glass-tile space-y-2 p-3">
+                      <div className="text-[11px] font-semibold" style={{ color: "var(--sao-cyan)" }}>
+                        {isEn ? "1-Click Keybind Presets" : "键鼠键位一键预设方案"}
+                      </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {SAO_KEYMAP_TEMPLATES.map((tpl) => {
+                          const label = t(`profilesPage.keymapTemplates.${tpl.id}`, {
+                            defaultValue: isEn ? tpl.en : tpl.zh,
+                          });
+                          return (
+                            <SaoActionBtn
+                              key={tpl.id}
+                              size="sm"
+                              onClick={async () => {
+                                setDraft((d) =>
+                                  d
+                                    ? {
+                                        ...d,
+                                        hotkeys: structuredClone(tpl.hotkeys),
+                                      }
+                                    : d,
+                                );
+                                if (tpl.usesWheel && !overlay.wheelModeEnabled) {
+                                  const nextOv = await setWheelModeEnabled(true).catch(() => null);
+                                  if (nextOv) onOverlayChanged(nextOv);
+                                }
+                                setNotice(
+                                  isEn
+                                    ? `Applied preset "${label}" (remember to Save)`
+                                    : `已套用键位预设「${label}」（请点击右上角保存修改）`,
+                                );
+                                window.setTimeout(() => setNotice(null), 3200);
+                              }}
+                            >
+                              {label}
+                            </SaoActionBtn>
+                          );
+                        })}
+                      </div>
+                    </div>
+
                     <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
                       {(
                         [

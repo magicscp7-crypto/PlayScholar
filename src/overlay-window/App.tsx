@@ -2172,13 +2172,13 @@ export function OverlayApp() {
       if (!currentCard || !nextConfirmAction) return;
       if (Date.now() - revealedAtRef.current < REVEAL_ADVANCE_GUARD_MS) return;
 
-      if (isTeachStep && runTeachConfirmAction(nextConfirmAction)) {
-        return;
-      }
-
-      // In Holographic HUD mode, options are always displayed directly without multi-step
-      // hidden-option/option-support phantom stages, so Confirm acts immediately on first press.
+      // In Holographic HUD mode, teach steps & options are already rendered in full without
+      // multi-step hidden phantom stages, so Confirm acts immediately on the very first press.
       if (resolveOverlayUiStyle(themeSettings) === "sao") {
+        if (isTeachStep && currentCurrMeta) {
+          void handleCompleteTeachStep(currentCurrMeta);
+          return;
+        }
         if (!revealed) {
           if (currentCard.cardType === "mcq") {
             handleChooseOption(focusedIndex);
@@ -2193,6 +2193,10 @@ export function OverlayApp() {
           const grades: Grade[] = [Rating.Again, Rating.Hard, Rating.Good, Rating.Easy];
           void commitReview(currentCard, grades[focusedIndex] ?? Rating.Good, false);
         }
+        return;
+      }
+
+      if (isTeachStep && runTeachConfirmAction(nextConfirmAction)) {
         return;
       }
 

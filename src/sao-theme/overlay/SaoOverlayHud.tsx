@@ -399,7 +399,7 @@ export function SaoOverlayHud({
                 <div className="space-y-1.5">
                   {optionOrder.map((origIdx, dispIdx) => {
                     const optText = (displayedOptions ?? currentCard.options)?.[origIdx] ?? "";
-                    const isSelected = selectedOption === dispIdx;
+                    const isSelected = selectedOption === origIdx;
                     const isFocused = !revealed && focusedIndex === dispIdx;
                     const isCorrect = currentCard.correctOptionIndex === origIdx;
                     let borderColor = "var(--sao-border)";
