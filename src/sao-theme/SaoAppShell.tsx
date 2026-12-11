@@ -1,6 +1,11 @@
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
+  subscribeAiStreamProgress,
+  type AiStreamLiveState,
+} from "../shared/ai/llmClient";
+import {
+  isValidBridgeClipboardJson,
   registerManualBridgeHandler,
   type ManualBridgeRequest,
 } from "../main-window/pipeline/manualBridge";
@@ -14,6 +19,11 @@ import type {
   StudyOrderMode,
 } from "../shared/ipc/overlay";
 import type { OverlayStyleMode, ThemeSettings } from "../shared/preferences/theme";
+import {
+  loadManualBridgePrefs,
+  saveManualBridgePrefs,
+  type ManualBridgePrefs,
+} from "../shared/preferences/manualBridgePrefs";
 import type {
   CardRecord,
   CourseRecord,
@@ -114,10 +124,39 @@ export function SaoAppShell(props: SaoAppShellProps) {
   const [bridgeInput, setBridgeInput] = useState("");
   const [bridgeError, setBridgeError] = useState<string | null>(null);
   const [bridgeCopied, setBridgeCopied] = useState(false);
+  const [bridgeAutoStatus, setBridgeAutoStatus] = useState<string | null>(null);
+  const [bridgePrefs, setBridgePrefs] = useState<ManualBridgePrefs>(() => loadManualBridgePrefs());
+  const [streamLive, setStreamLive] = useState<AiStreamLiveState | null>(null);
+  const [streamElapsedSec, setStreamElapsedSec] = useState(0);
+  const lastCopiedPromptRef = useRef<string>("");
+
+  useEffect(() => subscribeAiStreamProgress(setStreamLive), []);
+
+  useEffect(() => {
+    if (!streamLive?.active) {
+      setStreamElapsedSec(0);
+      return;
+    }
+    const tick = () => setStreamElapsedSec(Math.max(0, Math.floor((Date.now() - streamLive.startedAt) / 1000)));
+    tick();
+    const id = window.setInterval(tick, 1000);
+    return () => window.clearInterval(id);
+  }, [streamLive?.active, streamLive?.startedAt]);
   const bridgeResolveRef = useRef<{
     resolve: (val: string) => void;
     reject: (err: Error) => void;
   } | null>(null);
+
+  useEffect(() => {
+    const onPrefs = () => setBridgePrefs(loadManualBridgePrefs());
+    window.addEventListener("playscholar:manual-bridge-prefs", onPrefs);
+    return () => window.removeEventListener("playscholar:manual-bridge-prefs", onPrefs);
+  }, []);
+
+  const updateBridgePrefs = (patch: Partial<ManualBridgePrefs>) => {
+    const saved = saveManualBridgePrefs({ ...loadManualBridgePrefs(), ...patch });
+    setBridgePrefs(saved);
+  };
 
   useEffect(() => {
     registerManualBridgeHandler((req) => {
@@ -127,6 +166,7 @@ export function SaoAppShell(props: SaoAppShellProps) {
         setBridgeInput("");
         setBridgeError(null);
         setBridgeCopied(false);
+        setBridgeAutoStatus(null);
       });
     });
     return () => {
@@ -137,6 +177,58 @@ export function SaoAppShell(props: SaoAppShellProps) {
       }
     };
   }, []);
+
+  // Auto-copy prompt whenever a new batch opens (including immediately after advancing from previous batch)
+  useEffect(() => {
+    if (!bridgeReq) return;
+    const latestPrefs = loadManualBridgePrefs();
+    setBridgePrefs(latestPrefs);
+    if (!latestPrefs.autoCopyPrompt) return;
+    void navigator.clipboard
+      ?.writeText(bridgeReq.promptText)
+      .then(() => {
+        lastCopiedPromptRef.current = bridgeReq.promptText;
+        setBridgeCopied(true);
+        setBridgeAutoStatus(
+          isEn
+            ? "Prompt auto-copied to clipboard — paste into your AI now!"
+            : "已自动复制本批提示词，直接切去外部 AI 粘贴即可！",
+        );
+      })
+      .catch(() => {});
+  }, [bridgeReq, isEn]);
+
+  // Auto-read clipboard JSON when user switches back to PlayScholar window
+  useEffect(() => {
+    if (!bridgeReq || !bridgePrefs.autoReadClipboardJson) return;
+    const tryAutoFill = () => {
+      if (bridgeInput.trim().length > 0) return;
+      void navigator.clipboard
+        ?.readText()
+        .then((clip) => {
+          const trimmed = (clip ?? "").trim();
+          if (
+            isValidBridgeClipboardJson(
+              trimmed,
+              bridgeReq.promptText,
+              lastCopiedPromptRef.current,
+              bridgeReq.validate,
+            )
+          ) {
+            setBridgeInput(trimmed);
+            setBridgeError(null);
+            setBridgeAutoStatus(
+              isEn
+                ? "Auto-filled JSON from clipboard — click Submit!"
+                : "已自动填入剪贴板 JSON，核对后直接点提交即可！",
+            );
+          }
+        })
+        .catch(() => {});
+    };
+    window.addEventListener("focus", tryAutoFill);
+    return () => window.removeEventListener("focus", tryAutoFill);
+  }, [bridgeReq, bridgePrefs.autoReadClipboardJson, bridgeInput, isEn]);
 
   const handleBridgeCancel = () => {
     const pending = bridgeResolveRef.current;
@@ -402,14 +494,78 @@ export function SaoAppShell(props: SaoAppShellProps) {
           confirmLabel={isEn ? "Validate & Submit JSON" : "校验并提交 JSON"}
         >
           <div className="space-y-3">
+            {/* Courseware & Page Range Guidance Banner */}
+            {(() => {
+              const detectedPages = Array.from(
+                bridgeReq.promptText.matchAll(/===\s*第\s*(\d+)\s*页/g),
+              ).map((m) => Number(m[1]));
+              const fallbackRange =
+                detectedPages.length > 0
+                  ? Math.min(...detectedPages) === Math.max(...detectedPages)
+                    ? `第 ${Math.min(...detectedPages)} 页`
+                    : `第 ${Math.min(...detectedPages)}–${Math.max(...detectedPages)} 页`
+                  : undefined;
+              const pageRange = bridgeReq.pageRange || fallbackRange;
+              const sourceFile = bridgeReq.sourceFile;
+              if (!sourceFile && !pageRange && !bridgeReq.hasImages) return null;
+              return (
+                <div
+                  className="sao-glass-tile flex flex-wrap items-center gap-x-4 gap-y-1.5 border-l-2 p-3 text-xs"
+                  style={{ borderColor: "var(--sao-gold-bright)" }}
+                >
+                  {sourceFile && (
+                    <div className="flex items-center gap-1.5">
+                      <span style={{ color: "var(--sao-text-sub)" }}>
+                        {isEn ? "Upload courseware:" : "请上传课件:"}
+                      </span>
+                      <SaoBadge tone="gold">{sourceFile}</SaoBadge>
+                    </div>
+                  )}
+                  {pageRange && (
+                    <div className="flex items-center gap-1.5">
+                      <span style={{ color: "var(--sao-text-sub)" }}>
+                        {isEn ? "Page range:" : "当前页码范围:"}
+                      </span>
+                      <SaoBadge tone="cyan">{pageRange}</SaoBadge>
+                    </div>
+                  )}
+                  {bridgeReq.hasImages && (
+                    <span className="text-[11px]" style={{ color: "var(--sao-text-muted)" }}>
+                      {isEn
+                        ? "This batch includes slide visuals — attach the PDF/images when sending to AI."
+                        : "本批含图表/原页图，发送提示词时请同步附上对应 PDF 课件。"}
+                    </span>
+                  )}
+                </div>
+              );
+            })()}
+
+            {/* Auto-Copy & Auto-Read Clipboard Toggles + Status Banner */}
+            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+              <div className="flex flex-wrap items-center gap-3">
+                <label className="flex cursor-pointer items-center gap-1.5" style={{ color: "var(--sao-text)" }}>
+                  <input
+                    type="checkbox"
+                    checked={bridgePrefs.autoCopyPrompt}
+                    onChange={(e) => updateBridgePrefs({ autoCopyPrompt: e.target.checked })}
+                  />
+                  <span>{isEn ? "Auto-copy prompt" : "进入下批自动复制提示词"}</span>
+                </label>
+                <label className="flex cursor-pointer items-center gap-1.5" style={{ color: "var(--sao-text)" }}>
+                  <input
+                    type="checkbox"
+                    checked={bridgePrefs.autoReadClipboardJson}
+                    onChange={(e) => updateBridgePrefs({ autoReadClipboardJson: e.target.checked })}
+                  />
+                  <span>{isEn ? "Auto-read clipboard JSON" : "切回自动填入剪贴板 JSON"}</span>
+                </label>
+              </div>
+              {bridgeAutoStatus && <SaoBadge tone="green">✓ {bridgeAutoStatus}</SaoBadge>}
+            </div>
+
             <div className="flex items-center justify-between gap-2">
               <span className="text-xs font-semibold" style={{ color: "var(--sao-cyan)" }}>
                 {isEn ? "1. Copy Prompt" : "1. 复制提示词"}
-                {bridgeReq.hasImages && (
-                  <span className="ml-2 text-[11px]" style={{ color: "var(--sao-gold-bright)" }}>
-                    {isEn ? "(Contains slide images)" : "（本批含课件图片）"}
-                  </span>
-                )}
               </span>
               <SaoActionBtn
                 size="sm"
@@ -417,7 +573,11 @@ export function SaoAppShell(props: SaoAppShellProps) {
                 onClick={async () => {
                   try {
                     await navigator.clipboard.writeText(bridgeReq.promptText);
+                    lastCopiedPromptRef.current = bridgeReq.promptText;
                     setBridgeCopied(true);
+                    setBridgeAutoStatus(
+                      isEn ? "Prompt copied!" : "已复制本批提示词！",
+                    );
                     window.setTimeout(() => setBridgeCopied(false), 2000);
                   } catch {
                     setBridgeError(isEn ? "Clipboard copy failed" : "复制失败，请手动全选复制");
@@ -500,6 +660,26 @@ export function SaoAppShell(props: SaoAppShellProps) {
                 </SaoActionBtn>
               </div>
             )}
+          </div>
+        </div>
+      )}
+
+      {/* Live SSE Streaming Progress Pill */}
+      {streamLive?.active && (
+        <div
+          role="status"
+          className="sao-holo-panel fixed right-5 bottom-5 z-50 px-4 py-2.5 font-mono text-xs"
+          style={{ color: "var(--sao-cyan)" }}
+        >
+          <span className="sao-corner sao-corner--tl" aria-hidden="true" />
+          <span className="sao-corner sao-corner--br" aria-hidden="true" />
+          <div className="flex items-center gap-2">
+            <span className="inline-block h-2 w-2 animate-pulse rounded-full" style={{ backgroundColor: "var(--sao-green)" }} />
+            <span>
+              {isEn
+                ? `Streaming · ${streamLive.model} · ${streamLive.chars.toLocaleString()} chars${streamLive.reasoningChars > 0 ? ` (+${streamLive.reasoningChars.toLocaleString()} thought)` : ""} · ${streamElapsedSec}s`
+                : `⚡ 流式生成中 · ${streamLive.model} · 已接收 ${streamLive.chars.toLocaleString()} 字${streamLive.reasoningChars > 0 ? `（含思考 ${streamLive.reasoningChars.toLocaleString()} 字）` : ""} · ${streamElapsedSec}s`}
+            </span>
           </div>
         </div>
       )}

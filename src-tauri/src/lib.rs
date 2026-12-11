@@ -407,6 +407,7 @@ pub fn run() {
             db::curriculum::retrofit_deck_into_curriculum,
             parser::convert_pptx_to_pdf_native,
             ai_proxy::proxy_http_json,
+            ai_proxy::proxy_http_stream,
             tts::synthesize_edge_tts,
             tts::save_voice_reference_audio,
             tts::delete_voice_reference_audio,

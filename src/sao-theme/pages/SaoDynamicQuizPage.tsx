@@ -23,6 +23,7 @@ import {
   SaoBadge,
   SaoHealthBar,
   SaoHoloPanel,
+  SaoPaginationBar,
   SaoSectionTitle,
   SaoSelect,
   SaoTabs,
@@ -53,6 +54,10 @@ export function SaoDynamicQuizPage({
   const [attempts, setAttempts] = useState<DynamicAttemptRecord[]>([]);
   const [selectedOpt, setSelectedOpt] = useState<number | null>(null);
   const [submitted, setSubmitted] = useState(false);
+  const [unitsPage, setUnitsPage] = useState(1);
+  const [attemptsPage, setAttemptsPage] = useState(1);
+  const UNITS_PER_PAGE = 10;
+  const ATTEMPTS_PER_PAGE = 8;
 
   const [generating, setGenerating] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
@@ -351,50 +356,69 @@ export function SaoDynamicQuizPage({
               {isEn ? "No knowledge units yet. Audit courseware slides first." : "暂无知识单元，请先在「课件核对」完成知识点盘点。"}
             </div>
           ) : (
-            <div className="space-y-2">
-              {units.slice(0, 80).map((u) => (
-                <div
-                  key={u.kpId}
-                  className="flex flex-wrap items-center justify-between gap-3 border p-3 text-xs"
-                  style={{ borderColor: "var(--sao-border)", backgroundColor: "var(--sao-panel-elevated)" }}
-                >
-                  <div className="min-w-0 flex-1 space-y-1">
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <SaoBadge tone={u.priorityTier === "S" ? "red" : u.priorityTier === "A" ? "gold" : "cyan"}>
-                        {u.priorityTier || "B"}
-                      </SaoBadge>
-                      <SaoBadge
-                        tone={
-                          u.masteryLevel === "mastered"
-                            ? "green"
-                            : u.masteryLevel === "fragile"
-                              ? "red"
-                              : "muted"
-                        }
+            (() => {
+              const totalUnitPages = Math.max(1, Math.ceil(units.length / UNITS_PER_PAGE));
+              const safeUnitPage = Math.min(unitsPage, totalUnitPages);
+              const pagedUnits = units.slice(
+                (safeUnitPage - 1) * UNITS_PER_PAGE,
+                safeUnitPage * UNITS_PER_PAGE,
+              );
+              return (
+                <div className="space-y-3">
+                  <div className="space-y-2">
+                    {pagedUnits.map((u) => (
+                      <div
+                        key={u.kpId}
+                        className="flex flex-wrap items-center justify-between gap-3 border p-3 text-xs"
+                        style={{ borderColor: "var(--sao-border)", backgroundColor: "var(--sao-panel-elevated)" }}
                       >
-                        {u.masteryLevel} · {Math.round(u.masteryScore * 100)}%
-                      </SaoBadge>
-                      <span className="font-semibold" style={{ color: "var(--sao-text)" }}>
-                        {u.title}
-                      </span>
-                    </div>
-                    <p className="line-clamp-2 text-[11px]" style={{ color: "var(--sao-text-sub)" }}>
-                      {u.summary}
-                    </p>
+                        <div className="min-w-0 flex-1 space-y-1">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <SaoBadge tone={u.priorityTier === "S" ? "red" : u.priorityTier === "A" ? "gold" : "cyan"}>
+                              {u.priorityTier || "B"}
+                            </SaoBadge>
+                            <SaoBadge
+                              tone={
+                                u.masteryLevel === "mastered"
+                                  ? "green"
+                                  : u.masteryLevel === "fragile"
+                                    ? "red"
+                                    : "muted"
+                              }
+                            >
+                              {u.masteryLevel} · {Math.round(u.masteryScore * 100)}%
+                            </SaoBadge>
+                            <span className="font-semibold" style={{ color: "var(--sao-text)" }}>
+                              {u.title}
+                            </span>
+                          </div>
+                          <p className="line-clamp-2 text-[11px]" style={{ color: "var(--sao-text-sub)" }}>
+                            {u.summary}
+                          </p>
+                        </div>
+                        <SaoActionBtn
+                          size="sm"
+                          variant={u.suspended ? "primary" : "default"}
+                          onClick={async () => {
+                            await toggleKpMasterySuspended(u.deckId, u.kpId, !u.suspended);
+                            await refresh();
+                          }}
+                        >
+                          {u.suspended ? (isEn ? "Resume" : "恢复出题") : isEn ? "Suspend" : "暂停出题"}
+                        </SaoActionBtn>
+                      </div>
+                    ))}
                   </div>
-                  <SaoActionBtn
-                    size="sm"
-                    variant={u.suspended ? "primary" : "default"}
-                    onClick={async () => {
-                      await toggleKpMasterySuspended(u.deckId, u.kpId, !u.suspended);
-                      await refresh();
-                    }}
-                  >
-                    {u.suspended ? (isEn ? "Resume" : "恢复出题") : isEn ? "Suspend" : "暂停出题"}
-                  </SaoActionBtn>
+                  <SaoPaginationBar
+                    page={safeUnitPage}
+                    totalPages={totalUnitPages}
+                    totalItems={units.length}
+                    onPageChange={setUnitsPage}
+                    isEn={isEn}
+                  />
                 </div>
-              ))}
-            </div>
+              );
+            })()
           )}
         </SaoHoloPanel>
       )}
@@ -410,38 +434,57 @@ export function SaoDynamicQuizPage({
               {isEn ? "No dynamic quiz attempts recorded yet." : "暂无动态变式答题记录。"}
             </div>
           ) : (
-            <div className="space-y-2">
-              {attempts.map((a) => (
-                <div
-                  key={a.id}
-                  className="space-y-1.5 border p-3 text-xs"
-                  style={{
-                    borderColor: a.isCorrect ? "var(--sao-border)" : "var(--sao-red)",
-                    backgroundColor: "var(--sao-panel-elevated)",
-                  }}
-                >
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex items-center gap-1.5">
-                      <SaoBadge tone={a.isCorrect ? "green" : "red"}>
-                        {a.isCorrect ? (isEn ? "Correct" : "正确") : isEn ? "Wrong" : "答错"}
-                      </SaoBadge>
-                      <SaoBadge tone="cyan">{a.probeAngle}</SaoBadge>
-                    </div>
-                    <span className="font-mono text-[10px]" style={{ color: "var(--sao-text-muted)" }}>
-                      {new Date(a.answeredAt).toLocaleString()}
-                    </span>
+            (() => {
+              const totalAttemptPages = Math.max(1, Math.ceil(attempts.length / ATTEMPTS_PER_PAGE));
+              const safeAttemptPage = Math.min(attemptsPage, totalAttemptPages);
+              const pagedAttempts = attempts.slice(
+                (safeAttemptPage - 1) * ATTEMPTS_PER_PAGE,
+                safeAttemptPage * ATTEMPTS_PER_PAGE,
+              );
+              return (
+                <div className="space-y-3">
+                  <div className="space-y-2">
+                    {pagedAttempts.map((a) => (
+                      <div
+                        key={a.id}
+                        className="space-y-1.5 border p-3 text-xs"
+                        style={{
+                          borderColor: a.isCorrect ? "var(--sao-border)" : "var(--sao-red)",
+                          backgroundColor: "var(--sao-panel-elevated)",
+                        }}
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex items-center gap-1.5">
+                            <SaoBadge tone={a.isCorrect ? "green" : "red"}>
+                              {a.isCorrect ? (isEn ? "Correct" : "正确") : isEn ? "Wrong" : "答错"}
+                            </SaoBadge>
+                            <SaoBadge tone="cyan">{a.probeAngle}</SaoBadge>
+                          </div>
+                          <span className="font-mono text-[10px]" style={{ color: "var(--sao-text-muted)" }}>
+                            {new Date(a.answeredAt).toLocaleString()}
+                          </span>
+                        </div>
+                        <div className="font-medium" style={{ color: "var(--sao-text)" }}>
+                          <RichText text={a.question} />
+                        </div>
+                        {a.explanation && (
+                          <div className="text-[11px]" style={{ color: "var(--sao-text-sub)" }}>
+                            <RichText text={a.explanation} />
+                          </div>
+                        )}
+                      </div>
+                    ))}
                   </div>
-                  <div className="font-medium" style={{ color: "var(--sao-text)" }}>
-                    <RichText text={a.question} />
-                  </div>
-                  {a.explanation && (
-                    <div className="text-[11px]" style={{ color: "var(--sao-text-sub)" }}>
-                      <RichText text={a.explanation} />
-                    </div>
-                  )}
+                  <SaoPaginationBar
+                    page={safeAttemptPage}
+                    totalPages={totalAttemptPages}
+                    totalItems={attempts.length}
+                    onPageChange={setAttemptsPage}
+                    isEn={isEn}
+                  />
                 </div>
-              ))}
-            </div>
+              );
+            })()
           )}
         </SaoHoloPanel>
       )}

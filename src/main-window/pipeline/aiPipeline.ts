@@ -10,6 +10,7 @@ import type {
   SaveKnowledgePointInput,
 } from "../../shared/ipc/documents";
 import { getPageImageDataUrl } from "../../shared/ipc/documents";
+import type { CardGenMode } from "../../shared/preferences/manualBridgePrefs";
 import {
   getStudyLangMeta,
   loadStudyLanguagePrefs,
@@ -58,12 +59,12 @@ const Stage2Schema = z.object({
   cards: z.array(
     z.object({
       knowledgePointId: z.string(),
-      pageNumber: z.number(),
-      clozeQuestion: z.string().min(1),
-      clozeAnswer: z.string().min(1),
-      mcqQuestion: z.string().min(1),
-      mcqOptions: z.array(z.string()).length(4),
-      mcqCorrectIndex: z.number().int().min(0).max(3),
+      pageNumber: z.coerce.number(),
+      clozeQuestion: z.string().optional().default(""),
+      clozeAnswer: z.string().optional().default(""),
+      mcqQuestion: z.string().optional().default(""),
+      mcqOptions: z.array(z.string()).optional().default([]),
+      mcqCorrectIndex: z.coerce.number().int().min(0).max(3).optional().default(0),
       explanation: z.string().default(""),
       commonMistake: z.string().default(""),
       speechQuestion: z.string().default(""),
@@ -72,6 +73,35 @@ const Stage2Schema = z.object({
       appliedClozeAnswer: z.string().optional().default(""),
     }),
   ),
+});
+
+const ExpressOneShotSchema = z.object({
+  pages: z
+    .array(
+      z.object({
+        pageNumber: z.coerce.number(),
+        pageRole: z.enum(["content", "cover", "toc", "blank"]).default("content"),
+      }),
+    )
+    .optional()
+    .default([]),
+  items: z
+    .array(
+      z.object({
+        pageNumber: z.coerce.number(),
+        title: z.string().min(1),
+        category: z.string().default("concept"),
+        summary: z.string().default(""),
+        clozeQuestion: z.string().optional().default(""),
+        clozeAnswer: z.string().optional().default(""),
+        mcqQuestion: z.string().optional().default(""),
+        mcqOptions: z.array(z.string()).optional().default([]),
+        mcqCorrectIndex: z.coerce.number().int().min(0).max(3).optional().default(0),
+        explanation: z.string().default(""),
+        commonMistake: z.string().default(""),
+      }),
+    )
+    .default([]),
 });
 
 const ReverseAuditSchema = z.object({
@@ -214,11 +244,20 @@ function resolveVisionConfig(settings: AiSettings) {
 /**
  * Stage 1: Zero-omission page-by-page knowledge point inventory for a chunk of pages.
  */
+function formatPageRangeLabel(pageNumbers: number[]): string | undefined {
+  const valid = pageNumbers.filter((n) => Number.isFinite(n) && n > 0);
+  if (valid.length === 0) return undefined;
+  const minP = Math.min(...valid);
+  const maxP = Math.max(...valid);
+  return minP === maxP ? `第 ${minP} 页` : `第 ${minP}–${maxP} 页`;
+}
+
 export async function runStage1ChunkAudit(
   settings: AiSettings,
   pages: DocumentPageRecord[],
   forceVision = false,
   bridgeTitle?: string,
+  bridgeSourceFile?: string,
 ): Promise<{
   pageUpdates: PageAuditUpdateInput[];
   knowledgePoints: SaveKnowledgePointInput[];
@@ -289,6 +328,8 @@ export async function runStage1ChunkAudit(
         ...cfg,
         reasoningEffort: useVision ? undefined : settings.textReasoningEffort,
         bridgeTitle,
+        bridgeSourceFile,
+        bridgePageRange: formatPageRangeLabel(pages.map((p) => p.pageNumber)),
         validateBridgeResponse: (text) => {
           Stage1Schema.parse(extractJsonObject(text));
         },
@@ -341,6 +382,7 @@ export async function runIndependentReverseAudit(
   pages: DocumentPageRecord[],
   existingPoints: KnowledgePointRecord[],
   bridgeTitle?: string,
+  bridgeSourceFile?: string,
 ): Promise<SaveKnowledgePointInput[]> {
   const systemPrompt = `你是独立的「课程覆盖率反向审计员」。
 你的唯一任务是对照原始课件逐页文本，审查已提取的知识点清单，找出被遗漏的实质性考点！
@@ -384,6 +426,8 @@ export async function runIndependentReverseAudit(
     model: settings.textModel,
     reasoningEffort: settings.textReasoningEffort,
     bridgeTitle,
+    bridgeSourceFile,
+    bridgePageRange: formatPageRangeLabel(pages.map((p) => p.pageNumber)),
     validateBridgeResponse: (text) => {
       ReverseAuditSchema.parse(extractJsonObject(text));
     },
@@ -417,6 +461,7 @@ export async function runExamEvidenceRanking(
   points: KnowledgePointRecord[],
   examContext: DeckExamContext,
   bridgeTitle?: string,
+  bridgeSourceFile?: string,
 ): Promise<KpPriorityUpdateInput[]> {
   const hasEvidence = Boolean(
     examContext.teacherNotes.trim() || examContext.pastExams.trim(),
@@ -465,6 +510,8 @@ export async function runExamEvidenceRanking(
     model: settings.textModel,
     reasoningEffort: settings.textReasoningEffort,
     bridgeTitle,
+    bridgeSourceFile,
+    bridgePageRange: formatPageRangeLabel(points.map((p) => p.pageNumber)),
     validateBridgeResponse: (text) => {
       EvidenceRankingSchema.parse(extractJsonObject(text));
     },
@@ -527,6 +574,7 @@ export async function runStage2DualCardGeneration(
   examContext?: DeckExamContext,
   bridgeTitle?: string,
   langPrefs?: StudyLanguagePrefs,
+  cardGenMode: CardGenMode = "dual",
 ): Promise<Stage2Result> {
   const effectiveLangPrefs = langPrefs ?? loadStudyLanguagePrefs();
   const languageRuleBlock = buildLanguageFormatInstruction(effectiveLangPrefs);
@@ -534,7 +582,49 @@ export async function runStage2DualCardGeneration(
     ? `\n参考历年真题/作业出题风格（尽量贴近真实考试难度与陷阱）：\n${examContext.pastExams.trim().slice(0, 1200)}\n`
     : "";
 
-  const systemPrompt = `你是大学高分应试出题专家。请为给定的每个知识点同时生成高质量应试记忆卡：
+  const systemPrompt =
+    cardGenMode === "mcq_only"
+      ? `你是大学高分应试出题专家。请为给定的每个知识点生成 1 道高质量「4选1 场景辨析选择题（MCQ）」：
+1. mcqOptions 必须为 4 个互不相同、长度相近、贴近真实考试陷阱的干扰项，严禁送分水题；
+2. explanation + commonMistake 给出精准解析与常见陷阱；
+3. 仅生成选择题，不需要生成挖空卡（节省输出篇幅）。
+重要：输入的每一个 knowledgePointId 都必须产出对应条目，严禁漏题！${languageRuleBlock}${pastExamHint}
+
+严格只输出以下 JSON：
+{
+  "cards": [
+    {
+      "knowledgePointId": "传入的id",
+      "pageNumber": 1,
+      "mcqQuestion": "考试场景易混淆辨析选择题题干",
+      "mcqOptions": ["选项A", "选项B", "选项C", "选项D"],
+      "mcqCorrectIndex": 0,
+      "explanation": "一句话精准解析",
+      "commonMistake": "常见错误或易混淆点提醒"
+    }
+  ]
+}`
+      : cardGenMode === "cloze_only"
+        ? `你是大学高分应试出题专家。请为给定的每个知识点生成 1 张高质量「概念/条件挖空卡（Cloze）」：
+1. clozeQuestion 必须包含 {{c1::关键答案}}，优先挖核心定义、公式适用条件、例外与易漏细节，公式用 $...$；
+2. explanation + commonMistake 给出精准解析与常见陷阱；
+3. 仅生成挖空卡，不需要生成选择题。
+重要：输入的每一个 knowledgePointId 都必须产出对应条目，严禁漏题！${languageRuleBlock}${pastExamHint}
+
+严格只输出以下 JSON：
+{
+  "cards": [
+    {
+      "knowledgePointId": "传入的id",
+      "pageNumber": 1,
+      "clozeQuestion": "包含 {{c1::答案}} 的挖空题干",
+      "clozeAnswer": "答案关键词",
+      "explanation": "一句话精准解析",
+      "commonMistake": "常见错误或易混淆点提醒"
+    }
+  ]
+}`
+        : `你是大学高分应试出题专家。请为给定的每个知识点同时生成高质量应试记忆卡：
 1. 「概念/条件挖空卡」（clozeQuestion 必须包含 {{c1::关键答案}}，优先挖核心定义、公式适用条件、例外与易漏细节，公式用 $...$）；
 2. 「4选1 易混淆辨析选择题」（mcqOptions 必须 4 个互不相同、长度相近、贴近真实考试陷阱的干扰项，严禁出送分水题）；
 3. 「精准解析 + 常见易错点」（explanation + commonMistake）；
@@ -583,6 +673,8 @@ export async function runStage2DualCardGeneration(
           apiKey: settings.textApiKey,
           model: settings.textModel,
           bridgeTitle,
+          bridgeSourceFile: sourceTitle,
+          bridgePageRange: formatPageRangeLabel(batchPoints.map((p) => p.pageNumber)),
           validateBridgeResponse: (text) => {
             Stage2Schema.parse(extractJsonObject(text));
           },
@@ -634,62 +726,69 @@ export async function runStage2DualCardGeneration(
     const importance = kp?.importance ?? 1;
     coveredKpIds.push(item.knowledgePointId);
 
-    // Quality Gate: Cloze syntax & LaTeX delimiter check
-    const clozeCheck = sanitizeClozeQuestion(item.clozeQuestion, item.clozeAnswer);
-    if (clozeCheck.fixed) qualityFixes++;
-
-    // Quality Gate: MCQ 4 distinct non-empty options
-    const seenOpts = new Set<string>();
-    const cleanOptions = item.mcqOptions.map((opt, idx) => {
-      let trimmed = balanceInlineLatex(opt.trim() || `选项 ${String.fromCharCode(65 + idx)}`);
-      if (seenOpts.has(trimmed.toLowerCase())) {
-        trimmed = `${trimmed} (${idx + 1})`;
-        qualityFixes++;
-      }
-      seenOpts.add(trimmed.toLowerCase());
-      return trimmed;
-    });
-
     const baseExp = balanceInlineLatex(item.explanation.trim());
     const mistake = item.commonMistake?.trim();
     const cleanExplanation = mistake ? `${baseExp}｜易错点：${balanceInlineLatex(mistake)}` : baseExp;
-    const cleanMcqQuestion = balanceInlineLatex(item.mcqQuestion.trim());
 
-    // Track 1: Cloze card
-    out.push({
-      knowledgePointId: item.knowledgePointId,
-      deckId,
-      documentId,
-      cardType: "cloze",
-      pageNumber: item.pageNumber,
-      sourceTitle,
-      question: clozeCheck.text,
-      clozeAnswer: item.clozeAnswer.trim(),
-      explanation: cleanExplanation,
-      speechQuestion: item.speechQuestion || clozeCheck.text,
-      speechAnswer: item.speechAnswer || item.clozeAnswer,
-      importance,
-    });
+    // Track 1: Cloze card (dual or cloze_only)
+    if (cardGenMode !== "mcq_only" && (item.clozeQuestion.trim() || item.clozeAnswer.trim())) {
+      const clozeCheck = sanitizeClozeQuestion(item.clozeQuestion, item.clozeAnswer);
+      if (clozeCheck.fixed) qualityFixes++;
+      out.push({
+        knowledgePointId: item.knowledgePointId,
+        deckId,
+        documentId,
+        cardType: "cloze",
+        pageNumber: item.pageNumber,
+        sourceTitle,
+        question: clozeCheck.text,
+        clozeAnswer: item.clozeAnswer.trim(),
+        explanation: cleanExplanation,
+        speechQuestion: item.speechQuestion || clozeCheck.text,
+        speechAnswer: item.speechAnswer || item.clozeAnswer,
+        importance,
+      });
+    }
 
-    // Track 2: 4-Choice MCQ card (shares knowledgePointId for Sibling Burying!)
-    out.push({
-      knowledgePointId: item.knowledgePointId,
-      deckId,
-      documentId,
-      cardType: "mcq",
-      pageNumber: item.pageNumber,
-      sourceTitle,
-      question: cleanMcqQuestion,
-      options: cleanOptions,
-      correctOptionIndex: item.mcqCorrectIndex,
-      explanation: cleanExplanation,
-      speechQuestion: item.speechQuestion || cleanMcqQuestion,
-      speechAnswer: item.speechAnswer || cleanOptions[item.mcqCorrectIndex] || "",
-      importance,
-    });
+    // Track 2: 4-Choice MCQ card (dual or mcq_only)
+    if (cardGenMode !== "cloze_only" && item.mcqQuestion.trim() && item.mcqOptions.length >= 2) {
+      const seenOpts = new Set<string>();
+      const padded = [
+        item.mcqOptions[0] ?? "",
+        item.mcqOptions[1] ?? "",
+        item.mcqOptions[2] ?? "",
+        item.mcqOptions[3] ?? "",
+      ];
+      const cleanOptions = padded.map((opt, idx) => {
+        let trimmed = balanceInlineLatex(opt.trim() || `选项 ${String.fromCharCode(65 + idx)}`);
+        if (seenOpts.has(trimmed.toLowerCase())) {
+          trimmed = `${trimmed} (${idx + 1})`;
+          qualityFixes++;
+        }
+        seenOpts.add(trimmed.toLowerCase());
+        return trimmed;
+      });
+      const cleanMcqQuestion = balanceInlineLatex(item.mcqQuestion.trim());
+      out.push({
+        knowledgePointId: item.knowledgePointId,
+        deckId,
+        documentId,
+        cardType: "mcq",
+        pageNumber: item.pageNumber,
+        sourceTitle,
+        question: cleanMcqQuestion,
+        options: cleanOptions,
+        correctOptionIndex: Math.min(3, Math.max(0, item.mcqCorrectIndex)),
+        explanation: cleanExplanation,
+        speechQuestion: item.speechQuestion || cleanMcqQuestion,
+        speechAnswer: item.speechAnswer || cleanOptions[item.mcqCorrectIndex] || "",
+        importance,
+      });
+    }
 
-    // Track 3 (Bonus for S/A-tier high-yield KPs): Applied / Condition Cloze card
+    // Track 3 (Bonus for S/A-tier high-yield KPs in dual mode)
     if (
+      cardGenMode === "dual" &&
       (kp?.priorityTier === "S" || kp?.priorityTier === "A") &&
       item.appliedClozeQuestion?.trim() &&
       item.appliedClozeAnswer?.trim()
@@ -725,4 +824,151 @@ export async function runStage2DualCardGeneration(
     missingKpIds,
     qualityFixes,
   };
+}
+
+/**
+ * Emergency Express 1-Step Pipeline: extracts KPs and generates study cards from raw slides
+ * in a SINGLE AI call per batch (dramatically reduces Manual Bridge rounds).
+ */
+export async function runExpressOneShotPipeline(params: {
+  settings: AiSettings;
+  deckId: string;
+  documentId: string;
+  sourceTitle: string;
+  pages: DocumentPageRecord[];
+  examContext?: DeckExamContext;
+  cardGenMode?: CardGenMode;
+  bridgeTitle?: string;
+  langPrefs?: StudyLanguagePrefs;
+}): Promise<{
+  pageUpdates: PageAuditUpdateInput[];
+  knowledgePoints: SaveKnowledgePointInput[];
+  cards: UpsertCardInput[];
+}> {
+  const mode = params.cardGenMode ?? "dual";
+  const effectiveLangPrefs = params.langPrefs ?? loadStudyLanguagePrefs();
+  const languageRuleBlock = buildLanguageFormatInstruction(effectiveLangPrefs);
+  const examNote = params.examContext?.teacherNotes?.trim()
+    ? `\n【老师重点/考纲】\n${params.examContext.teacherNotes.trim().slice(0, 800)}\n`
+    : "";
+
+  const cardRule =
+    mode === "mcq_only"
+      ? "每个考点只生成 1 道高质量 4 选 1 场景选择题（mcqQuestion + 4 个 mcqOptions + mcqCorrectIndex + explanation + commonMistake）。"
+      : mode === "cloze_only"
+        ? "每个考点只生成 1 张核心挖空卡（clozeQuestion 含 {{c1::...}} + clozeAnswer + explanation）。"
+        : "每个考点同时生成 1 张挖空卡（clozeQuestion/clozeAnswer）+ 1 道 4 选 1 场景选择题（mcqQuestion/mcqOptions/mcqCorrectIndex）+ explanation。";
+
+  const systemPrompt = `你是大学高分应试速通专家。请阅读以下课件页面，一步完成「逐页考点提取 + 直接制卡」：
+- 覆盖每一页实质内容（封面/目录/空白页只需在 pages 中标明 pageRole）；
+- ${cardRule}${languageRuleBlock}${examNote}
+
+严格只输出以下 JSON：
+{
+  "pages": [{ "pageNumber": 1, "pageRole": "content" }],
+  "items": [
+    {
+      "pageNumber": 1,
+      "title": "考点标题",
+      "category": "concept",
+      "summary": "一句话要点",
+      "clozeQuestion": "（非仅选择题时必填）含 {{c1::答案}} 的句子",
+      "clozeAnswer": "（非仅选择题时必填）答案",
+      "mcqQuestion": "（非仅填空时必填）场景选择题题干",
+      "mcqOptions": ["选项A", "选项B", "选项C", "选项D"],
+      "mcqCorrectIndex": 0,
+      "explanation": "解析",
+      "commonMistake": "易错陷阱"
+    }
+  ]
+}`;
+
+  const joined = params.pages
+    .map((p) => `=== 第 ${p.pageNumber} 页 ===\n${p.rawText}`)
+    .join("\n\n");
+
+  const raw = await callChatCompletion({
+    baseUrl: params.settings.textBaseUrl,
+    apiKey: params.settings.textApiKey,
+    model: params.settings.textModel,
+    reasoningEffort: params.settings.textReasoningEffort,
+    bridgeTitle: params.bridgeTitle,
+    bridgeSourceFile: params.sourceTitle,
+    bridgePageRange: formatPageRangeLabel(params.pages.map((p) => p.pageNumber)),
+    validateBridgeResponse: (text) => {
+      ExpressOneShotSchema.parse(extractJsonObject(text));
+    },
+    messages: [
+      { role: "system", content: systemPrompt },
+      {
+        role: "user",
+        content: `请一步提取并制卡以下 ${params.pages.length} 页课件（${params.sourceTitle}），严格输出 JSON：\n\n${joined}`,
+      },
+    ],
+  });
+
+  const parsed = ExpressOneShotSchema.parse(extractJsonObject(raw));
+  const roleMap = new Map(parsed.pages.map((p) => [p.pageNumber, p.pageRole]));
+  const pageUpdates: PageAuditUpdateInput[] = params.pages.map((p) => ({
+    pageNumber: p.pageNumber,
+    pageRole: roleMap.get(p.pageNumber) ?? "content",
+    audited: true,
+  }));
+
+  const knowledgePoints: SaveKnowledgePointInput[] = [];
+  const cards: UpsertCardInput[] = [];
+
+  for (const item of parsed.items) {
+    knowledgePoints.push({
+      pageNumber: item.pageNumber,
+      category: item.category || "concept",
+      title: item.title.trim(),
+      summary: item.summary.trim(),
+      sourceExcerpt: "",
+      groundingStatus: "verified",
+      groundingScore: 0.9,
+    });
+
+    const baseExp = balanceInlineLatex(item.explanation.trim());
+    const mistake = item.commonMistake?.trim();
+    const cleanExp = mistake ? `${baseExp}｜易错点：${balanceInlineLatex(mistake)}` : baseExp;
+
+    if (mode !== "mcq_only" && (item.clozeQuestion.trim() || item.clozeAnswer.trim())) {
+      const clozeCheck = sanitizeClozeQuestion(item.clozeQuestion, item.clozeAnswer);
+      cards.push({
+        deckId: params.deckId,
+        documentId: params.documentId,
+        cardType: "cloze",
+        pageNumber: item.pageNumber,
+        sourceTitle: params.sourceTitle,
+        question: clozeCheck.text,
+        clozeAnswer: item.clozeAnswer.trim(),
+        explanation: cleanExp,
+        importance: 2,
+      });
+    }
+
+    if (mode !== "cloze_only" && item.mcqQuestion.trim() && item.mcqOptions.length >= 2) {
+      const padded = [
+        item.mcqOptions[0] ?? "",
+        item.mcqOptions[1] ?? "",
+        item.mcqOptions[2] ?? "",
+        item.mcqOptions[3] ?? "",
+      ].map((opt, idx) => balanceInlineLatex(opt.trim() || `选项 ${String.fromCharCode(65 + idx)}`));
+      cards.push({
+        deckId: params.deckId,
+        documentId: params.documentId,
+        cardType: "mcq",
+        pageNumber: item.pageNumber,
+        sourceTitle: params.sourceTitle,
+        question: balanceInlineLatex(item.mcqQuestion.trim()),
+        options: padded,
+        correctOptionIndex: Math.min(3, Math.max(0, item.mcqCorrectIndex)),
+        explanation: cleanExp,
+        importance: 2,
+      });
+    }
+  }
+
+  return { pageUpdates, knowledgePoints, cards };
 }

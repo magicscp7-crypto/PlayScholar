@@ -12,9 +12,15 @@ import {
   X,
 } from "lucide-react";
 import {
+  isValidBridgeClipboardJson,
   registerManualBridgeHandler,
   type ManualBridgeRequest,
 } from "../pipeline/manualBridge";
+import {
+  loadManualBridgePrefs,
+  saveManualBridgePrefs,
+  type ManualBridgePrefs,
+} from "../../shared/preferences/manualBridgePrefs";
 
 interface PendingBridgeRequest {
   req: ManualBridgeRequest;
@@ -39,8 +45,16 @@ export function ManualBridgeModal() {
   const [showPreview, setShowPreview] = useState(false);
   const [responseText, setResponseText] = useState("");
   const [validationError, setValidationError] = useState<string | null>(null);
+  const [autoStatus, setAutoStatus] = useState<string | null>(null);
+  const [bridgePrefs, setBridgePrefs] = useState<ManualBridgePrefs>(() => loadManualBridgePrefs());
+  const lastCopiedPromptRef = useRef<string>("");
   const queueRef = useRef<PendingBridgeRequest[]>([]);
   queueRef.current = queue;
+
+  const updateBridgePrefs = (patch: Partial<ManualBridgePrefs>) => {
+    const saved = saveManualBridgePrefs({ ...loadManualBridgePrefs(), ...patch });
+    setBridgePrefs(saved);
+  };
 
   useEffect(() => {
     registerManualBridgeHandler((req) => {
@@ -65,12 +79,53 @@ export function ManualBridgeModal() {
     setShowPreview(false);
     setResponseText("");
     setValidationError(null);
+    setAutoStatus(null);
+    const latest = loadManualBridgePrefs();
+    setBridgePrefs(latest);
+    if (latest.autoCopyPrompt) {
+      void navigator.clipboard
+        ?.writeText(active.req.promptText)
+        .then(() => {
+          lastCopiedPromptRef.current = active.req.promptText;
+          setCopied(true);
+          setAutoStatus("已自动复制本批提示词");
+        })
+        .catch(() => {});
+    }
   }, [active]);
+
+  useEffect(() => {
+    if (!active || !bridgePrefs.autoReadClipboardJson) return;
+    const onFocus = () => {
+      if (responseText.trim().length > 0) return;
+      void navigator.clipboard
+        ?.readText()
+        .then((clip) => {
+          const trimmed = (clip ?? "").trim();
+          if (
+            isValidBridgeClipboardJson(
+              trimmed,
+              active.req.promptText,
+              lastCopiedPromptRef.current,
+              active.req.validate,
+            )
+          ) {
+            setResponseText(trimmed);
+            setValidationError(null);
+            setAutoStatus("已自动填入剪贴板 JSON");
+          }
+        })
+        .catch(() => {});
+    };
+    window.addEventListener("focus", onFocus);
+    return () => window.removeEventListener("focus", onFocus);
+  }, [active, bridgePrefs.autoReadClipboardJson, responseText]);
 
   const handleCopyPrompt = useCallback(async () => {
     if (!active) return;
     try {
       await navigator.clipboard?.writeText(active.req.promptText);
+      lastCopiedPromptRef.current = active.req.promptText;
       setCopied(true);
     } catch {
       setCopied(false);
@@ -178,6 +233,49 @@ export function ManualBridgeModal() {
             <p className="mt-1 text-xs" style={{ color: "var(--ps-text-secondary)" }}>
               {t("manualBridge.instructions")}
             </p>
+            {(active.req.sourceFile || active.req.pageRange) && (
+              <div
+                className="mt-2 flex flex-wrap items-center gap-2 rounded-md border px-2.5 py-1.5 text-xs"
+                style={{
+                  borderColor: "var(--ps-hairline-strong)",
+                  backgroundColor: "var(--ps-raised)",
+                }}
+              >
+                {active.req.sourceFile && (
+                  <span className="font-medium" style={{ color: "var(--ps-text)" }}>
+                    请上传课件：<code className="font-mono">{active.req.sourceFile}</code>
+                  </span>
+                )}
+                {active.req.pageRange && (
+                  <span className="font-medium" style={{ color: "var(--ps-accent)" }}>
+                    当前页码：{active.req.pageRange}
+                  </span>
+                )}
+              </div>
+            )}
+            <div className="mt-2 flex flex-wrap items-center gap-3 text-[11px]" style={{ color: "var(--ps-text-secondary)" }}>
+              <label className="flex cursor-pointer items-center gap-1.5">
+                <input
+                  type="checkbox"
+                  checked={bridgePrefs.autoCopyPrompt}
+                  onChange={(e) => updateBridgePrefs({ autoCopyPrompt: e.target.checked })}
+                />
+                <span>进入下批自动复制提示词</span>
+              </label>
+              <label className="flex cursor-pointer items-center gap-1.5">
+                <input
+                  type="checkbox"
+                  checked={bridgePrefs.autoReadClipboardJson}
+                  onChange={(e) => updateBridgePrefs({ autoReadClipboardJson: e.target.checked })}
+                />
+                <span>切回自动填入剪贴板 JSON</span>
+              </label>
+              {autoStatus && (
+                <span className="font-medium" style={{ color: "var(--ps-positive)" }}>
+                  ✓ {autoStatus}
+                </span>
+              )}
+            </div>
             {/第\s*\d+\/\d+\s*批/.test(active.req.title) && (
               <p
                 className="mt-1 flex items-center gap-1 text-[11px] font-medium"

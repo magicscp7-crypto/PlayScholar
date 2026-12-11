@@ -24,6 +24,7 @@ import {
 } from "lucide-react";
 import { AiModelConfigWizard } from "../components/AiModelConfigWizard";
 import type { ProviderPresetMeta } from "../../shared/ai/aiConfigPresets";
+import { loadAiStreamEnabled, saveAiStreamEnabled } from "../../shared/ai/llmClient";
 import { getFallbackAppVersion, type AppRuntimeInfo } from "../../shared/updater/appUpdater";
 import {
   CUSTOM_TTS_PRESETS,
@@ -267,6 +268,7 @@ export function SettingsPage({
   const isEn = i18n.language.toLowerCase().startsWith("en");
   const [activeTab, setActiveTab] = useState<SettingsTabId>("appearance");
   const [savedAiSnapshot, setSavedAiSnapshot] = useState<string>("");
+  const [streamEnabled, setStreamEnabled] = useState<boolean>(() => loadAiStreamEnabled());
 
   useEffect(() => {
     if (!scrollToSection) return;
@@ -2379,6 +2381,29 @@ export function SettingsPage({
                   {settings.chunkSize} p
                 </span>
               </div>
+            </div>
+
+            {/* SSE Streaming Output Toggle */}
+            <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[var(--ps-hairline)] pt-4">
+              <div className="space-y-0.5">
+                <div className="text-sm font-medium text-[var(--ps-ink)]">
+                  {isEn ? "SSE Streaming Output (Recommended)" : "启用流式输出（SSE，默认开启）"}
+                </div>
+                <p className="text-xs text-[var(--ps-ink-muted)]">
+                  {isEn
+                    ? "Prevents gateway timeouts on long batch/reasoning outputs and displays live character progress. Auto-falls back to non-streaming if unsupported."
+                    : "兼容所有 OpenAI / Claude 接口，防长输出超时并实时显示接收字数；若服务端不支持流式会自动回退非流式。"}
+                </p>
+              </div>
+              <label className="inline-flex cursor-pointer items-center gap-2 text-xs font-medium text-[var(--ps-ink)]">
+                <input
+                  type="checkbox"
+                  checked={streamEnabled}
+                  onChange={(e) => setStreamEnabled(saveAiStreamEnabled(e.target.checked))}
+                  className="h-4 w-4 accent-[var(--ps-accent)]"
+                />
+                <span>{streamEnabled ? (isEn ? "ON" : "已开启") : isEn ? "OFF" : "已关闭"}</span>
+              </label>
             </div>
 
             {/* Local MCP Server Integration */}

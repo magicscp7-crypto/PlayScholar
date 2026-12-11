@@ -1260,3 +1260,303 @@ ${languageRuleBlock}
     parse: (raw) => parseRescueResponse(raw, params.step),
   });
 }
+
+export interface BatchLessonTarget {
+  lesson: CurriculumLessonRecord;
+  moduleTitle: string;
+  points: KnowledgePointRecord[];
+  pages: DocumentPageRecord[];
+}
+
+const BatchLessonsResponseSchema = z.object({
+  lessons: z
+    .array(
+      z.object({
+        lessonId: z.string().optional().default(""),
+        title: z.string().optional().default(""),
+        steps: z.array(z.unknown()).min(1),
+      }),
+    )
+    .min(1),
+});
+
+/**
+ * Parses a batched multi-lesson JSON response `{ lessons: [{ lessonId, steps }] }`
+ * into a map of `lessonId -> SaveStepInput[]`.
+ */
+export function parseBatchLessonsResponse(
+  rawText: string,
+  deckId: string,
+  targets: BatchLessonTarget[],
+): Map<string, SaveStepInput[]> {
+  const parsed = BatchLessonsResponseSchema.parse(extractJsonObject(rawText));
+  const result = new Map<string, SaveStepInput[]>();
+  const targetById = new Map(targets.map((t) => [t.lesson.id, t]));
+  const usedIds = new Set<string>();
+
+  for (let i = 0; i < parsed.lessons.length; i++) {
+    const item = parsed.lessons[i];
+    let target = item.lessonId ? targetById.get(item.lessonId) : undefined;
+    if (!target && item.title) {
+      const lower = item.title.trim().toLowerCase();
+      target = targets.find(
+        (t) => !usedIds.has(t.lesson.id) && t.lesson.title.trim().toLowerCase() === lower,
+      );
+    }
+    if (!target) {
+      target = targets[i] && !usedIds.has(targets[i].lesson.id)
+        ? targets[i]
+        : targets.find((t) => !usedIds.has(t.lesson.id));
+    }
+    if (!target) continue;
+
+    usedIds.add(target.lesson.id);
+    const kpLookup = new Map(target.points.map((kp) => [kp.id, kp]));
+    const steps = parseLessonStepsResponse(JSON.stringify({ steps: item.steps }), {
+      deckId,
+      groundingMode: target.points.length > 0 ? "courseware_grounded" : "topic",
+      documentId: target.lesson.documentId,
+      defaultPageNumber: target.lesson.pageStart ?? target.points[0]?.pageNumber ?? 1,
+      sourceTitle: target.lesson.title,
+      kpLookup,
+    });
+    if (steps.length > 0) {
+      result.set(target.lesson.id, steps);
+    }
+  }
+
+  if (result.size === 0) {
+    throw new Error("批量微课 JSON 未能解析出有效步骤，请检查 lessons 数组格式。");
+  }
+  return result;
+}
+
+/**
+ * Generates steps for multiple micro-lessons in a SINGLE AI call (or single Manual Bridge paste).
+ * Dramatically speeds up generating a whole module or multiple lessons at once.
+ */
+export async function runBatchLessonsGenerator(params: {
+  settings: AiSettings;
+  deckId: string;
+  topic: string;
+  targets: BatchLessonTarget[];
+  track?: CurriculumTrack;
+  langPrefs?: StudyLanguagePrefs;
+  bridgeTitle?: string;
+  allowManualBridge?: boolean;
+}): Promise<Map<string, SaveStepInput[]>> {
+  if (params.targets.length === 0) return new Map();
+
+  // If only 1 lesson, reuse the dedicated single-lesson generator for maximum depth
+  if (params.targets.length === 1) {
+    const only = params.targets[0];
+    const steps =
+      only.points.length > 0
+        ? await runCoursewareLessonGenerator({
+            settings: params.settings,
+            deckId: params.deckId,
+            lesson: only.lesson,
+            points: only.points,
+            pages: only.pages,
+            track: params.track,
+            langPrefs: params.langPrefs,
+            bridgeTitle: params.bridgeTitle,
+            allowManualBridge: params.allowManualBridge,
+          })
+        : await runTopicLessonGenerator({
+            settings: params.settings,
+            deckId: params.deckId,
+            topic: params.topic,
+            moduleTitle: only.moduleTitle,
+            lesson: only.lesson,
+            track: params.track ?? "intuition",
+            scale: "standard",
+            langPrefs: params.langPrefs,
+            bridgeTitle: params.bridgeTitle,
+            allowManualBridge: params.allowManualBridge,
+          });
+    return new Map([[only.lesson.id, steps]]);
+  }
+
+  const effectiveLangPrefs = params.langPrefs ?? loadStudyLanguagePrefs();
+  const languageRuleBlock = buildTeachLanguageRule(effectiveLangPrefs);
+  const track = params.track ?? "intuition";
+
+  const lessonsPayload = params.targets.map((t) => {
+    const targetPages = new Set<number>(t.points.map((p) => p.pageNumber));
+    if (t.lesson.pageStart != null && t.lesson.pageEnd != null) {
+      for (let p = t.lesson.pageStart; p <= t.lesson.pageEnd; p++) targetPages.add(p);
+    }
+    const pageSnippets = t.pages
+      .filter((pg) => targetPages.size === 0 || targetPages.has(pg.pageNumber))
+      .sort((a, b) => a.pageNumber - b.pageNumber)
+      .slice(0, 6)
+      .map((pg) => ({
+        pageNumber: pg.pageNumber,
+        rawText: pg.rawText.slice(0, 750),
+      }));
+
+    return {
+      lessonId: t.lesson.id,
+      moduleTitle: t.moduleTitle,
+      title: t.lesson.title,
+      subtitle: t.lesson.subtitle,
+      lessonKind: t.lesson.lessonKind,
+      pageRange:
+        t.lesson.pageStart != null
+          ? `P.${t.lesson.pageStart}${t.lesson.pageEnd && t.lesson.pageEnd !== t.lesson.pageStart ? `-${t.lesson.pageEnd}` : ""}`
+          : "",
+      knowledgePoints: t.points.slice(0, 8).map((kp) => ({
+        id: kp.id,
+        pageNumber: kp.pageNumber,
+        priorityTier: kp.priorityTier || "B",
+        title: kp.title,
+        summary: kp.summary,
+        sourceExcerpt: kp.sourceExcerpt.slice(0, 260),
+      })),
+      pageSnippets,
+    };
+  });
+
+  const systemPrompt = `你是 PlayScholar 的批量微课引擎。请一次性为下方给定的 **${params.targets.length} 节微课** 分别生成精炼高质的学习步骤！
+
+教学路线风格：${TRACK_GUIDANCE[track]}
+
+【批量微课生成规则】
+1. 必须严格按原 \`lessonId\` 为每一节微课输出对应的 \`steps\` 数组，**严禁漏掉任何一节微课**。
+2. 每节标准微课 (\`standard\`) 生成 **3–4 个紧凑步骤**：\`teach\` (含 Beat 1 类比铺垫 + Beat 2 核心要点) -> \`check_card\` (4选1选择题或挖空) -> \`boss_card\` (综合辨析题)。
+3. 模块全景串联课 (\`module_synthesis\`) 生成 **1 个 \`teach\`**（含紧凑对比表）+ **1–2 个 \`boss_card\`**。
+4. 若某节课提供了 \`knowledgePoints\` 与 \`pageSnippets\`，核心结论必须忠于课件原文并标注 \`[P.n]\`；禁止在字段开头输出 \`💡\`、\`📌\`、\`🔑\` 等前缀。
+${TEACH_MICRO_CARD_BUDGET_RULE}
+- 数学公式使用 \`$...$\` 并成对闭合；挖空题必须含 \`{{c1::答案}}\`；选择题 \`options\` 必须为 4 个互不相同选项。
+${languageRuleBlock}
+
+严格只输出以下 JSON：
+{
+  "lessons": [
+    {
+      "lessonId": "原样复制输入中的 lessonId",
+      "title": "微课标题",
+      "steps": [
+        {
+          "stepType": "teach | check_card | boss_card",
+          "cognitiveTier": "C1 | C2 | C3 | C4 | C5",
+          "knowledgePointId": "对应kp id（可选）",
+          "pageNumber": 1,
+          "title": "Short step title",
+          "hook": "1 crisp pain-point sentence",
+          "analogy": "1 crisp analogy sentence",
+          "microPrompt": "1 short 2-choice prediction question?",
+          "microOptions": ["Option A", "Option B"],
+          "microAnswerIdx": 0,
+          "microBridge": "1 short bridge sentence",
+          "bodyMarkdown": "[P.n] - Short bullet 1\\n- Short bullet 2",
+          "workedExample": "[P.n] 1-2 line compact trace",
+          "keyTakeaway": "1-line rule",
+          "speechScript": "自然口语讲解稿",
+          "card": null
+        }
+      ]
+    }
+  ]
+}
+注意：\`stepType\` 为 \`"teach"\` 时 \`card\` 设为 \`null\`；为 \`"check_card"\` 或 \`"boss_card"\` 时 \`card\` 必须提供完整 \`cardType/question/options/correctOptionIndex/clozeAnswer/explanation\`。`;
+
+  return callAndParseJson({
+    settings: params.settings,
+    bridgeTitle:
+      params.bridgeTitle ??
+      `⚡ 批量微课打包生成（${params.targets.length} 节 · ${params.targets[0].moduleTitle}）`,
+    allowManualBridge: params.allowManualBridge,
+    messages: [
+      { role: "system", content: systemPrompt },
+      {
+        role: "user",
+        content: `课程主题：${params.topic}\n\n请一次性为以下 ${params.targets.length} 节微课生成 JSON：\n${JSON.stringify(lessonsPayload, null, 2)}`,
+      },
+    ],
+    parse: (raw) => parseBatchLessonsResponse(raw, params.deckId, params.targets),
+  });
+}
+
+/**
+ * Zero-AI instant shortcut: builds playable `teach` + `check_card` micro-lesson steps
+ * locally from already-audited courseware knowledge points in < 100ms.
+ */
+export function buildInstantLocalLessonSteps(params: {
+  deckId: string;
+  lesson: CurriculumLessonRecord;
+  points: KnowledgePointRecord[];
+}): SaveStepInput[] {
+  const usable = params.points.filter((kp) => kp.status !== "ignored");
+  const steps: SaveStepInput[] = [];
+
+  if (usable.length === 0) {
+    steps.push({
+      stepType: "teach",
+      cognitiveTier: "C1",
+      groundingMode: "courseware_grounded",
+      title: params.lesson.title,
+      hook: params.lesson.subtitle || `快速掌握「${params.lesson.title}」核心概念。`,
+      bodyMarkdown: `- 本节微课范围：${params.lesson.title}${params.lesson.pageStart != null ? ` [P.${params.lesson.pageStart}${params.lesson.pageEnd && params.lesson.pageEnd !== params.lesson.pageStart ? `-P.${params.lesson.pageEnd}` : ""}]` : ""}\n- 可随时点击单课重新用 AI 深度精讲。`,
+      keyTakeaway: params.lesson.title,
+      speechScript: params.lesson.title,
+      documentId: params.lesson.documentId,
+      pageNumber: params.lesson.pageStart ?? 1,
+    });
+    return steps;
+  }
+
+  for (let i = 0; i < usable.length; i++) {
+    const kp = usable[i];
+    const pageTag = kp.pageNumber > 0 ? `[P.${kp.pageNumber}] ` : "";
+    const summaryText = (kp.summary || kp.sourceExcerpt || kp.title).trim();
+    const excerptText = (kp.sourceExcerpt || "").trim();
+
+    steps.push({
+      stepType: "teach",
+      cognitiveTier: i === 0 ? "C1" : "C2",
+      groundingMode: "courseware_grounded",
+      title: kp.title,
+      hook: `${pageTag}核心考点：${kp.title}`,
+      bodyMarkdown: `${pageTag}${summaryText}`,
+      workedExample: excerptText && excerptText !== summaryText ? `${pageTag}${excerptText.slice(0, 260)}` : "",
+      keyTakeaway: `${pageTag}${kp.title}`,
+      speechScript: `${kp.title}。${summaryText.slice(0, 160)}`,
+      knowledgePointId: kp.id,
+      documentId: kp.documentId || params.lesson.documentId,
+      pageNumber: kp.pageNumber || params.lesson.pageStart || 1,
+    });
+
+    const isLast = i === usable.length - 1;
+    const clozeQuestion = `${pageTag}根据课件，核心概念 {{c1::${kp.title}}} 的关键要点是：\n${summaryText.slice(0, 220)}`;
+    steps.push({
+      stepType: isLast && usable.length >= 2 ? "boss_card" : "check_card",
+      cognitiveTier: isLast && usable.length >= 2 ? "C3" : "C2",
+      groundingMode: "courseware_grounded",
+      title: `${isLast && usable.length >= 2 ? "综合检验" : "随堂快测"} · ${kp.title}`,
+      knowledgePointId: kp.id,
+      documentId: kp.documentId || params.lesson.documentId,
+      pageNumber: kp.pageNumber || params.lesson.pageStart || 1,
+      card: {
+        deckId: params.deckId,
+        documentId: kp.documentId || params.lesson.documentId,
+        knowledgePointId: kp.id,
+        sourceTitle: params.lesson.title,
+        pageNumber: kp.pageNumber || params.lesson.pageStart || 1,
+        cardType: "cloze",
+        question: clozeQuestion,
+        clozeAnswer: kp.title,
+        options: null,
+        correctOptionIndex: null,
+        explanation: `${pageTag}${summaryText}`,
+        speechQuestion: `请回忆课件第 ${kp.pageNumber || 1} 页的核心概念：${summaryText.slice(0, 80)}`,
+        speechAnswer: kp.title,
+        importance: kp.priorityTier === "S" ? 3 : kp.priorityTier === "A" ? 2 : 1,
+        cognitiveTier: isLast && usable.length >= 2 ? "C3" : "C2",
+      },
+    });
+  }
+
+  return steps;
+}

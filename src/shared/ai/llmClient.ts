@@ -210,6 +210,118 @@ export function buildAnthropicPayload(params: {
   return payload;
 }
 
+const AI_STREAM_PREF_KEY = "playscholar_ai_stream_enabled";
+
+export interface AiStreamLiveState {
+  active: boolean;
+  model: string;
+  chars: number;
+  reasoningChars: number;
+  startedAt: number;
+}
+
+type StreamListener = (state: AiStreamLiveState | null) => void;
+const streamListeners = new Set<StreamListener>();
+let currentStreamState: AiStreamLiveState | null = null;
+
+function emitStreamState(next: AiStreamLiveState | null): void {
+  currentStreamState = next;
+  for (const listener of streamListeners) {
+    try {
+      listener(next);
+    } catch {
+      // ignore listener errors
+    }
+  }
+}
+
+export function subscribeAiStreamProgress(listener: StreamListener): () => void {
+  streamListeners.add(listener);
+  listener(currentStreamState);
+  return () => {
+    streamListeners.delete(listener);
+  };
+}
+
+export function loadAiStreamEnabled(): boolean {
+  try {
+    const raw = typeof localStorage !== "undefined" ? localStorage.getItem(AI_STREAM_PREF_KEY) : null;
+    if (raw === null) return true; // Default ON
+    return raw !== "false";
+  } catch {
+    return true;
+  }
+}
+
+export function saveAiStreamEnabled(enabled: boolean): boolean {
+  try {
+    if (typeof localStorage !== "undefined") {
+      localStorage.setItem(AI_STREAM_PREF_KEY, enabled ? "true" : "false");
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return enabled;
+}
+
+/**
+ * Parses an SSE response body (`data: ...` lines) into assembled assistant text.
+ * Returns `null` if the body is not SSE (e.g., plain JSON response from a server that ignored `stream: true`).
+ */
+export function parseSseBodyToContent(
+  rawBody: string,
+  provider: "openai" | "anthropic",
+): string | null {
+  const trimmed = rawBody.trim();
+  if (!trimmed) return null;
+  if (trimmed.startsWith("{") && !trimmed.includes("\ndata:") && !trimmed.startsWith("data:")) {
+    return null;
+  }
+
+  let sawDataLine = false;
+  const parts: string[] = [];
+
+  for (const rawLine of rawBody.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line.startsWith("data:")) continue;
+    sawDataLine = true;
+    const data = line.slice(5).trim();
+    if (!data || data === "[DONE]") continue;
+
+    try {
+      const parsed = JSON.parse(data) as Record<string, unknown>;
+      if (provider === "anthropic") {
+        if (parsed.type === "content_block_delta") {
+          const delta = parsed.delta as { text?: string } | undefined;
+          if (typeof delta?.text === "string") {
+            parts.push(delta.text);
+          }
+        }
+      } else {
+        const choices = parsed.choices as
+          | Array<{ delta?: { content?: string }; message?: { content?: string } }>
+          | undefined;
+        const deltaContent = choices?.[0]?.delta?.content;
+        if (typeof deltaContent === "string") {
+          parts.push(deltaContent);
+        } else if (typeof choices?.[0]?.message?.content === "string") {
+          parts.push(choices[0].message.content);
+        }
+      }
+    } catch {
+      // Ignore partial or non-JSON keepalive lines
+    }
+  }
+
+  if (!sawDataLine) return null;
+  return parts.join("");
+}
+
+function isUnsupportedStreamError(status: number, body: string): boolean {
+  if (status < 400 || status >= 500) return false;
+  return /stream|streaming|sse|not\s*supported/i.test(body);
+}
+
 async function postJsonHttp(
   url: string,
   headers: Record<string, string>,
@@ -236,6 +348,110 @@ async function postJsonHttp(
   return { status: resp.status, ok: resp.ok, body: text };
 }
 
+async function postStreamHttp(
+  url: string,
+  headers: Record<string, string>,
+  body: string,
+  model: string,
+): Promise<{ status: number; ok: boolean; body: string }> {
+  const streamId = `s_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+  const startedAt = Date.now();
+  emitStreamState({ active: true, model, chars: 0, reasoningChars: 0, startedAt });
+
+  try {
+    if (typeof window !== "undefined" && "__TAURI_INTERNALS__" in window) {
+      const [{ invoke }, { listen }] = await Promise.all([
+        import("@tauri-apps/api/core"),
+        import("@tauri-apps/api/event"),
+      ]);
+      const unlisten = await listen<{ streamId: string; chars: number; reasoningChars: number }>(
+        "ai-stream-progress",
+        (ev) => {
+          if (ev.payload?.streamId !== streamId) return;
+          emitStreamState({
+            active: true,
+            model,
+            chars: ev.payload.chars ?? 0,
+            reasoningChars: ev.payload.reasoningChars ?? 0,
+            startedAt,
+          });
+        },
+      );
+      try {
+        return await invoke<{ status: number; ok: boolean; body: string }>("proxy_http_stream", {
+          req: {
+            url,
+            method: "POST",
+            headers,
+            body,
+          },
+          streamId,
+        });
+      } finally {
+        unlisten();
+      }
+    }
+
+    const resp = await fetch(url, {
+      method: "POST",
+      headers,
+      body,
+    });
+    if (!resp.ok || !resp.body) {
+      const text = await resp.text().catch(() => "");
+      return { status: resp.status, ok: resp.ok, body: text };
+    }
+
+    const reader = resp.body.getReader();
+    const decoder = new TextDecoder();
+    let fullBody = "";
+    let chars = 0;
+    let reasoningChars = 0;
+    let lineBuf = "";
+
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      const chunkText = decoder.decode(value, { stream: true });
+      fullBody += chunkText;
+      lineBuf += chunkText;
+      let nl = lineBuf.indexOf("\n");
+      while (nl !== -1) {
+        const line = lineBuf.slice(0, nl).trim();
+        lineBuf = lineBuf.slice(nl + 1);
+        if (line.startsWith("data:")) {
+          const data = line.slice(5).trim();
+          if (data && data !== "[DONE]") {
+            try {
+              const obj = JSON.parse(data) as Record<string, unknown>;
+              const choices = obj.choices as
+                | Array<{ delta?: { content?: string; reasoning_content?: string } }>
+                | undefined;
+              const c = choices?.[0]?.delta?.content;
+              const r = choices?.[0]?.delta?.reasoning_content;
+              if (typeof c === "string") chars += c.length;
+              if (typeof r === "string") reasoningChars += r.length;
+              if (obj.type === "content_block_delta") {
+                const delta = obj.delta as { text?: string; thinking?: string } | undefined;
+                if (typeof delta?.text === "string") chars += delta.text.length;
+                if (typeof delta?.thinking === "string") reasoningChars += delta.thinking.length;
+              }
+            } catch {
+              // ignore non-JSON SSE lines
+            }
+          }
+        }
+        nl = lineBuf.indexOf("\n");
+      }
+      emitStreamState({ active: true, model, chars, reasoningChars, startedAt });
+    }
+    fullBody += decoder.decode();
+    return { status: resp.status, ok: resp.ok, body: fullBody };
+  } finally {
+    emitStreamState(null);
+  }
+}
+
 export async function callChatCompletion(params: {
   baseUrl: string;
   apiKey: string;
@@ -245,6 +461,8 @@ export async function callChatCompletion(params: {
   reasoningEffort?: ReasoningEffort;
   allowManualBridge?: boolean;
   bridgeTitle?: string;
+  bridgeSourceFile?: string;
+  bridgePageRange?: string;
   validateBridgeResponse?: (raw: string) => void;
 }): Promise<string> {
   const isManual =
@@ -258,6 +476,8 @@ export async function callChatCompletion(params: {
       title: params.bridgeTitle ?? "手动桥接 AI 调用（桌面端 / 网页端）",
       promptText,
       hasImages,
+      sourceFile: params.bridgeSourceFile,
+      pageRange: params.bridgePageRange,
       validate: params.validateBridgeResponse,
     });
   }
@@ -282,14 +502,38 @@ export async function callChatCompletion(params: {
       reasoningEffort: params.reasoningEffort,
     });
 
-    let res = await postJsonHttp(url, headers, JSON.stringify(payload));
+    const useStream = loadAiStreamEnabled();
+    const sendAnthropic = (p: Record<string, unknown>, stream: boolean) =>
+      stream
+        ? postStreamHttp(url, headers, JSON.stringify({ ...p, stream: true }), params.model)
+        : postJsonHttp(url, headers, JSON.stringify(p));
+
+    let res = await sendAnthropic(payload, useStream);
     if (!res.ok && "temperature" in payload && isUnsupportedTemperatureError(res.status, res.body)) {
       const retryPayload = { ...payload };
       delete retryPayload.temperature;
-      res = await postJsonHttp(url, headers, JSON.stringify(retryPayload));
+      res = await sendAnthropic(retryPayload, useStream);
+    }
+    // Auto-fallback to non-streaming if endpoint rejects stream: true
+    if (useStream && !res.ok && isUnsupportedStreamError(res.status, res.body)) {
+      const fallbackPayload = { ...payload };
+      delete fallbackPayload.stream;
+      res = await postJsonHttp(url, headers, JSON.stringify(fallbackPayload));
     }
     if (!res.ok) {
       throw new Error(`HTTP ${res.status}: ${res.body.slice(0, 240)}`);
+    }
+
+    if (useStream) {
+      const streamedText = parseSseBodyToContent(res.body, "anthropic");
+      if (streamedText && streamedText.trim()) {
+        return streamedText.trim();
+      }
+      // If SSE returned empty content, fallback once to non-streaming
+      if (streamedText !== null) {
+        const fbRes = await postJsonHttp(url, headers, JSON.stringify(payload));
+        if (fbRes.ok) res = fbRes;
+      }
     }
 
     const data = JSON.parse(res.body) as {
@@ -341,17 +585,42 @@ export async function callChatCompletion(params: {
     }
   }
 
-  let res = await postJsonHttp(url, headers, JSON.stringify(payload));
+  const useStream = loadAiStreamEnabled();
+  const sendOpenAi = (p: Record<string, unknown>, stream: boolean) =>
+    stream
+      ? postStreamHttp(url, headers, JSON.stringify({ ...p, stream: true }), params.model)
+      : postJsonHttp(url, headers, JSON.stringify(p));
+
+  let activePayload = payload;
+  let res = await sendOpenAi(activePayload, useStream);
 
   // Automatic fallback: if a reasoning model rejects `temperature` with HTTP 400, strip and retry once
-  if (!res.ok && "temperature" in payload && isUnsupportedTemperatureError(res.status, res.body)) {
-    const retryPayload = { ...payload };
+  if (!res.ok && "temperature" in activePayload && isUnsupportedTemperatureError(res.status, res.body)) {
+    const retryPayload = { ...activePayload };
     delete retryPayload.temperature;
-    res = await postJsonHttp(url, headers, JSON.stringify(retryPayload));
+    activePayload = retryPayload;
+    res = await sendOpenAi(activePayload, useStream);
+  }
+
+  // Automatic fallback: if the provider rejects `stream: true`, seamlessly retry non-streaming
+  if (useStream && !res.ok && isUnsupportedStreamError(res.status, res.body)) {
+    res = await postJsonHttp(url, headers, JSON.stringify(activePayload));
   }
 
   if (!res.ok) {
     throw new Error(`HTTP ${res.status}: ${res.body.slice(0, 240)}`);
+  }
+
+  if (useStream) {
+    const streamedContent = parseSseBodyToContent(res.body, "openai");
+    if (streamedContent && streamedContent.trim()) {
+      return streamedContent;
+    }
+    // If SSE stream was recognized but yielded empty content, fallback once to non-streaming
+    if (streamedContent !== null) {
+      const fbRes = await postJsonHttp(url, headers, JSON.stringify(activePayload));
+      if (fbRes.ok) res = fbRes;
+    }
   }
 
   const data = JSON.parse(res.body) as {

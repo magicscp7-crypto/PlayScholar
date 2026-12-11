@@ -10,6 +10,7 @@ import {
   SaoActionBtn,
   SaoBadge,
   SaoHoloPanel,
+  SaoPaginationBar,
   SaoSectionTitle,
   SaoSelect,
 } from "../components/SaoPrimitives";
@@ -32,6 +33,8 @@ export function SaoPostMatchPage({
   const isEn = i18n.language.toLowerCase().startsWith("en");
 
   const [deckFilter, setDeckFilter] = useState("all");
+  const [page, setPage] = useState(1);
+  const PAGE_SIZE = 6;
   const [revealed, setRevealed] = useState<Record<string, boolean>>({});
   const [previewImg, setPreviewImg] = useState<{ title: string; url: string } | null>(null);
 
@@ -39,6 +42,10 @@ export function SaoPostMatchPage({
     if (deckFilter === "all") return flaggedCards;
     return flaggedCards.filter((c) => c.deckId === deckFilter);
   }, [flaggedCards, deckFilter]);
+
+  const totalPages = Math.max(1, Math.ceil(visibleCards.length / PAGE_SIZE));
+  const safePage = Math.min(page, totalPages);
+  const pagedCards = visibleCards.slice((safePage - 1) * PAGE_SIZE, safePage * PAGE_SIZE);
 
   const handlePeekSource = async (card: CardRecord) => {
     if (!card.documentId || !card.pageNumber) return;
@@ -93,7 +100,7 @@ export function SaoPostMatchPage({
         </SaoHoloPanel>
       ) : (
         <div className="space-y-3">
-          {visibleCards.map((card) => {
+          {pagedCards.map((card) => {
             const deck = decks.find((d) => d.id === card.deckId);
             const open = Boolean(revealed[card.id]);
             return (
@@ -182,6 +189,16 @@ export function SaoPostMatchPage({
               </SaoHoloPanel>
             );
           })}
+          <SaoHoloPanel className="px-4 py-2">
+            <SaoPaginationBar
+              page={safePage}
+              totalPages={totalPages}
+              totalItems={visibleCards.length}
+              onPageChange={setPage}
+              isEn={isEn}
+              compact
+            />
+          </SaoHoloPanel>
         </div>
       )}
 

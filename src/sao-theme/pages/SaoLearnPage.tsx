@@ -1,10 +1,13 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
+  buildInstantLocalLessonSteps,
+  runBatchLessonsGenerator,
   runCoursewareCurriculumPlanner,
   runCoursewareLessonGenerator,
   runTopicLessonGenerator,
   runTopicSyllabusGenerator,
+  type BatchLessonTarget,
 } from "../../main-window/pipeline/curriculumPipeline";
 import { RichText } from "../../shared/components/RichText";
 import {
@@ -27,7 +30,9 @@ import { createCourse } from "../../shared/ipc/db";
 import {
   getAiSettings,
   listDocumentPages,
+  listDocuments,
   listKnowledgePoints,
+  type DocumentRecord,
 } from "../../shared/ipc/documents";
 import type {
   CourseRecord,
@@ -46,6 +51,7 @@ import {
   SaoHealthBar,
   SaoHoloPanel,
   SaoInput,
+  SaoPaginationBar,
   SaoSectionTitle,
   SaoSelect,
 } from "../components/SaoPrimitives";
@@ -93,6 +99,9 @@ export function SaoLearnPage({
   const [revealed, setRevealed] = useState(false);
 
   const [busyMsg, setBusyMsg] = useState<string | null>(null);
+  const [batchProgress, setBatchProgress] = useState<{ done: number; total: number } | null>(null);
+  const [lessonsPerBatch, setLessonsPerBatch] = useState<number>(4);
+  const batchAbortRef = useRef(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
@@ -103,6 +112,36 @@ export function SaoLearnPage({
   const [track, setTrack] = useState<CurriculumTrack>("intuition");
   const [scale, setScale] = useState<CurriculumScale>("standard");
   const [sourceDeckId, setSourceDeckId] = useState(decks[0]?.id ?? "");
+  const [builderDocs, setBuilderDocs] = useState<DocumentRecord[]>([]);
+  const [selectedDocId, setSelectedDocId] = useState<string>("all");
+  const [activeModIdx, setActiveModIdx] = useState(0);
+  const [lessonPage, setLessonPage] = useState(1);
+  const LESSONS_PER_PAGE = 6;
+
+  useEffect(() => {
+    if (!showBuilder || builderMode !== "courseware") return;
+    const targetId = sourceDeckId || effectiveDeckId;
+    const deckObj = decks.find((d) => d.id === targetId);
+    const courseDeckIds = new Set<string>([targetId]);
+    if (deckObj?.courseId) {
+      for (const d of decks) {
+        if (d.courseId === deckObj.courseId) courseDeckIds.add(d.id);
+      }
+    }
+    void listDocuments()
+      .then((allDocs) => {
+        const matched = allDocs.filter(
+          (doc) =>
+            courseDeckIds.has(doc.deckId) ||
+            (deckObj?.courseId && doc.courseId === deckObj.courseId),
+        );
+        setBuilderDocs(matched);
+        setSelectedDocId((prev) =>
+          prev === "all" || matched.some((d) => d.id === prev) ? prev : "all",
+        );
+      })
+      .catch(() => setBuilderDocs([]));
+  }, [showBuilder, builderMode, sourceDeckId, effectiveDeckId, decks]);
 
   const flash = (msg: string) => {
     setNotice(msg);
@@ -160,25 +199,39 @@ export function SaoLearnPage({
       const effTrack: CurriculumTrack = meta.track ?? "intuition";
       const effScale: CurriculumScale = meta.scale ?? "standard";
 
-      // Check if courseware KPs exist for this deck or lesson
-      const allKps = await listKnowledgePoints(effectiveDeckId);
+      // Check if courseware KPs exist for this lesson's document
       let generatedSteps;
-      if (lesson.documentId && allKps.length > 0) {
-        const pages = await listDocumentPages(lesson.documentId);
+      if (lesson.documentId) {
+        const [allKps, pages] = await Promise.all([
+          listKnowledgePoints(lesson.documentId).catch(() => []),
+          listDocumentPages(lesson.documentId).catch(() => []),
+        ]);
         const lessonKps = allKps.filter(
           (kp) =>
-            kp.documentId === lesson.documentId &&
+            kp.status !== "ignored" &&
             (lesson.pageStart == null || kp.pageNumber >= lesson.pageStart) &&
             (lesson.pageEnd == null || kp.pageNumber <= lesson.pageEnd),
         );
-        generatedSteps = await runCoursewareLessonGenerator({
-          settings,
-          deckId: effectiveDeckId,
-          lesson,
-          points: lessonKps.length > 0 ? lessonKps : allKps.slice(0, 6),
-          pages,
-          track: effTrack,
-        });
+        if (allKps.length > 0) {
+          generatedSteps = await runCoursewareLessonGenerator({
+            settings,
+            deckId: effectiveDeckId,
+            lesson,
+            points: lessonKps.length > 0 ? lessonKps : allKps.slice(0, 6),
+            pages,
+            track: effTrack,
+          });
+        } else {
+          generatedSteps = await runTopicLessonGenerator({
+            settings,
+            deckId: effectiveDeckId,
+            topic: meta.topic || activeDeck?.name || lesson.title,
+            moduleTitle,
+            lesson,
+            track: effTrack,
+            scale: effScale,
+          });
+        }
       } else {
         generatedSteps = await runTopicLessonGenerator({
           settings,
@@ -201,6 +254,188 @@ export function SaoLearnPage({
       return [];
     } finally {
       setBusyMsg(null);
+    }
+  };
+
+  const handleBatchGenerateLessons = async (
+    scope: "module" | "all",
+    mode: "ai" | "instant",
+    targetModuleId?: string,
+  ) => {
+    if (!effectiveDeckId) return;
+    batchAbortRef.current = false;
+    setErrorMsg(null);
+
+    try {
+      // Always re-read fresh SQLite overview for accurate checkpoint-resume
+      const freshOv = await getCurriculumOverview(effectiveDeckId);
+      if (!freshOv || freshOv.modules.length === 0) return;
+
+      const selectedModules =
+        scope === "module" && targetModuleId
+          ? freshOv.modules.filter((m) => m.id === targetModuleId)
+          : freshOv.modules;
+
+      const pendingItems: Array<{ lesson: CurriculumLessonRecord; moduleId: string; moduleTitle: string }> = [];
+      for (const mod of selectedModules) {
+        for (const lesson of mod.lessons) {
+          if (lesson.stepCount === 0 && lesson.status !== "completed") {
+            pendingItems.push({ lesson, moduleId: mod.id, moduleTitle: mod.title });
+          }
+        }
+      }
+
+      if (pendingItems.length === 0) {
+        flash(isEn ? "All lessons in scope are already generated!" : "范围内所有微课均已生成完毕！");
+        return;
+      }
+
+      setBatchProgress({ done: 0, total: pendingItems.length });
+
+      // Preload document KPs & pages once per unique documentId
+      const docIds = Array.from(
+        new Set(pendingItems.map((it) => it.lesson.documentId).filter((id): id is string => Boolean(id))),
+      );
+      const kpCache = new Map<string, Awaited<ReturnType<typeof listKnowledgePoints>>>();
+      const pageCache = new Map<string, Awaited<ReturnType<typeof listDocumentPages>>>();
+      await Promise.all(
+        docIds.map(async (docId) => {
+          const [kps, pages] = await Promise.all([
+            listKnowledgePoints(docId).catch(() => []),
+            listDocumentPages(docId).catch(() => []),
+          ]);
+          kpCache.set(docId, kps);
+          pageCache.set(docId, pages);
+        }),
+      );
+
+      const meta = parseMeta(freshOv);
+      const buildTarget = (item: {
+        lesson: CurriculumLessonRecord;
+        moduleTitle: string;
+      }): BatchLessonTarget => {
+        const allKps = item.lesson.documentId ? kpCache.get(item.lesson.documentId) ?? [] : [];
+        const allPages = item.lesson.documentId ? pageCache.get(item.lesson.documentId) ?? [] : [];
+        const mappedIds = meta.lessonKpMap?.[item.lesson.id];
+        let lessonKps = allKps.filter((kp) => kp.status !== "ignored");
+        if (mappedIds && mappedIds.length > 0) {
+          const idSet = new Set(mappedIds);
+          const byMap = lessonKps.filter((kp) => idSet.has(kp.id));
+          if (byMap.length > 0) lessonKps = byMap;
+        } else if (item.lesson.pageStart != null || item.lesson.pageEnd != null) {
+          const byPage = lessonKps.filter(
+            (kp) =>
+              (item.lesson.pageStart == null || kp.pageNumber >= item.lesson.pageStart) &&
+              (item.lesson.pageEnd == null || kp.pageNumber <= item.lesson.pageEnd),
+          );
+          if (byPage.length > 0) lessonKps = byPage;
+        }
+        return {
+          lesson: item.lesson,
+          moduleTitle: item.moduleTitle,
+          points: lessonKps,
+          pages: allPages,
+        };
+      };
+
+      // Mode A: Instant zero-AI local build from audited KPs (< 1s)
+      if (mode === "instant") {
+        setBusyMsg(
+          isEn
+            ? `Instant-building ${pendingItems.length} lessons locally...`
+            : `正在极速本地预填 ${pendingItems.length} 节微课（免 AI）...`,
+        );
+        let doneCount = 0;
+        for (const item of pendingItems) {
+          const target = buildTarget(item);
+          const steps = buildInstantLocalLessonSteps({
+            deckId: effectiveDeckId,
+            lesson: target.lesson,
+            points: target.points,
+          });
+          await saveLessonGeneratedContent(target.lesson.id, steps);
+          doneCount += 1;
+          setBatchProgress({ done: doneCount, total: pendingItems.length });
+        }
+        await refreshOverview(effectiveDeckId);
+        onDataChanged();
+        playSaoConfirm();
+        flash(
+          isEn
+            ? `Instant-built ${doneCount} lessons!`
+            : `已免 AI 秒建 ${doneCount} 节微课，可立即开始学习！`,
+        );
+        return;
+      }
+
+      // Mode B: Batched AI generation (packs multiple lessons into 1 AI call / 1 Manual Bridge paste)
+      const settings = await getAiSettings();
+      const effTrack: CurriculumTrack = meta.track ?? "intuition";
+      const topicName = meta.topic || activeDeck?.name || "Course";
+
+      // Build chunks: if lessonsPerBatch >= 99, group whole module as 1 batch; otherwise chunk by lessonsPerBatch
+      const batches: Array<typeof pendingItems> = [];
+      if (lessonsPerBatch >= 99) {
+        const byMod = new Map<string, typeof pendingItems>();
+        for (const it of pendingItems) {
+          const arr = byMod.get(it.moduleId) ?? [];
+          arr.push(it);
+          byMod.set(it.moduleId, arr);
+        }
+        for (const arr of byMod.values()) batches.push(arr);
+      } else {
+        const stepSize = Math.max(1, lessonsPerBatch);
+        for (let i = 0; i < pendingItems.length; i += stepSize) {
+          batches.push(pendingItems.slice(i, i + stepSize));
+        }
+      }
+
+      let doneCount = 0;
+      for (let bIdx = 0; bIdx < batches.length; bIdx++) {
+        if (batchAbortRef.current) break;
+        const batch = batches[bIdx];
+        const targets = batch.map(buildTarget);
+        setBusyMsg(
+          isEn
+            ? `Batch ${bIdx + 1}/${batches.length} · Generating ${batch.length} lessons...`
+            : `第 ${bIdx + 1}/${batches.length} 批 · 正在打包生成 ${batch.length} 节微课...`,
+        );
+        const generatedMap = await runBatchLessonsGenerator({
+          settings,
+          deckId: effectiveDeckId,
+          topic: topicName,
+          targets,
+          track: effTrack,
+          bridgeTitle: `⚡ 批量微课生成（第 ${bIdx + 1}/${batches.length} 批 · 共 ${batch.length} 节）`,
+        });
+
+        for (const [lessonId, steps] of generatedMap.entries()) {
+          if (steps.length > 0) {
+            await saveLessonGeneratedContent(lessonId, steps);
+            doneCount += 1;
+            setBatchProgress({ done: doneCount, total: pendingItems.length });
+          }
+        }
+        await refreshOverview(effectiveDeckId);
+        onDataChanged();
+      }
+
+      playSaoConfirm();
+      flash(
+        batchAbortRef.current
+          ? isEn
+            ? `Stopped after generating ${doneCount} lessons (progress saved).`
+            : `已停止批量生成，已保存 ${doneCount} 节微课进度（下次自动续传）。`
+          : isEn
+            ? `Batch generated ${doneCount} lessons!`
+            : `已批量生成 ${doneCount} 节微课！`,
+      );
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusyMsg(null);
+      setBatchProgress(null);
+      batchAbortRef.current = false;
     }
   };
 
@@ -257,24 +492,47 @@ export function SaoLearnPage({
         if (!targetId) return;
         setBusyMsg(isEn ? "Planning curriculum from audited courseware KPs..." : "正在根据课件知识点规划微课大纲...");
         const settings = await getAiSettings();
-        const kps = await listKnowledgePoints(targetId);
+        const deckObj = decks.find((d) => d.id === targetId);
+        const courseDeckIds = new Set<string>([targetId]);
+        if (deckObj?.courseId) {
+          for (const d of decks) {
+            if (d.courseId === deckObj.courseId) courseDeckIds.add(d.id);
+          }
+        }
+        const allDocs = await listDocuments();
+        const matchedDocs = allDocs.filter(
+          (doc) =>
+            courseDeckIds.has(doc.deckId) ||
+            (deckObj?.courseId && doc.courseId === deckObj.courseId),
+        );
+        const targetDocs =
+          selectedDocId !== "all"
+            ? matchedDocs.filter((d) => d.id === selectedDocId)
+            : matchedDocs;
+        const kpArrays = await Promise.all(
+          targetDocs.map((doc) => listKnowledgePoints(doc.id).catch(() => [])),
+        );
+        const kps = kpArrays.flat().filter((kp) => kp.status !== "ignored");
         if (kps.length === 0) {
           throw new Error(
             isEn
-              ? "No audited knowledge points found in this deck. Please audit slides in Courseware Audit first."
-              : "该牌组尚未盘点课件知识点，请先在「课件核对」完成第 1 步盘点。",
+              ? "No audited knowledge points found in the selected courseware. Please run Step 1 Inventory in Courseware Audit first."
+              : "所选牌组/课件尚未盘点知识点，请先在「覆盖核对表」完成第 1 步盘点。",
           );
         }
-        const deckObj = decks.find((d) => d.id === targetId);
+        const primaryDoc = targetDocs[0];
         const plan = await runCoursewareCurriculumPlanner({
           settings,
           deckId: targetId,
-          documentId: kps[0]?.documentId,
-          sourceTitle: deckObj?.name || "Courseware",
+          documentId: primaryDoc?.id ?? kps[0]?.documentId,
+          sourceTitle:
+            selectedDocId !== "all" && primaryDoc
+              ? primaryDoc.filename
+              : deckObj?.name || primaryDoc?.filename || "Courseware",
           points: kps,
           track,
         });
-        const learnDeck = await ensureCourseLearnDeck(targetId);
+        const learnDeck = await ensureCourseLearnDeck(deckObj?.courseId || targetId);
         const ov = await saveCurriculumOutline(
           learnDeck.id,
           JSON.stringify({ topic: deckObj?.name || "Courseware", track, lessonKpMap: plan.lessonKpMap }),
@@ -282,6 +540,8 @@ export function SaoLearnPage({
           false,
         );
         setShowBuilder(false);
+        setActiveModIdx(0);
+        setLessonPage(1);
         onSelectDeckId(learnDeck.id);
         setOverview(ov);
         onDataChanged();
@@ -412,12 +672,92 @@ export function SaoLearnPage({
         />
 
         {(busyMsg || errorMsg || notice) && (
-          <div className="flex flex-wrap items-center gap-2">
-            {busyMsg && <SaoBadge tone="cyan">{busyMsg}</SaoBadge>}
-            {notice && <SaoBadge tone="green">{notice}</SaoBadge>}
-            {errorMsg && <SaoBadge tone="red">{errorMsg}</SaoBadge>}
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              {busyMsg && <SaoBadge tone="cyan">{busyMsg}</SaoBadge>}
+              {batchProgress && (
+                <SaoBadge tone="gold">
+                  {batchProgress.done} / {batchProgress.total}
+                </SaoBadge>
+              )}
+              {notice && <SaoBadge tone="green">{notice}</SaoBadge>}
+              {errorMsg && <SaoBadge tone="red">{errorMsg}</SaoBadge>}
+            </div>
+            {batchProgress && (
+              <SaoActionBtn
+                size="sm"
+                variant="danger"
+                onClick={() => {
+                  batchAbortRef.current = true;
+                }}
+              >
+                {isEn ? "Stop Batch" : "停止批量生成"}
+              </SaoActionBtn>
+            )}
           </div>
         )}
+
+        {overview && (() => {
+          const pendingTotal = overview.modules.reduce(
+            (acc, m) => acc + m.lessons.filter((l) => l.stepCount === 0 && l.status !== "completed").length,
+            0,
+          );
+          if (pendingTotal === 0) return null;
+          return (
+            <div
+              className="flex flex-wrap items-center justify-between gap-2 border-t pt-3 text-xs"
+              style={{ borderColor: "var(--sao-border)" }}
+            >
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="font-semibold" style={{ color: "var(--sao-cyan)" }}>
+                  {isEn ? `Batch Shortcuts (${pendingTotal} pending):` : `批量 / 快捷生成（剩余 ${pendingTotal} 节未生成）：`}
+                </span>
+                <SaoActionBtn
+                  size="sm"
+                  variant="primary"
+                  disabled={Boolean(busyMsg)}
+                  onClick={() => void handleBatchGenerateLessons("all", "ai")}
+                >
+                  {isEn ? `⚡ Batch AI All (${pendingTotal})` : `⚡ AI 打包生成全部 (${pendingTotal} 节)`}
+                </SaoActionBtn>
+                <SaoActionBtn
+                  size="sm"
+                  variant="gold"
+                  disabled={Boolean(busyMsg)}
+                  onClick={() => void handleBatchGenerateLessons("all", "instant")}
+                  title={
+                    isEn
+                      ? "Build playable lessons locally from audited KPs in <1s without calling AI"
+                      : "直接用已盘点的课件知识点在本地秒建微课，0 次 AI 调用，可随时再单独精讲"
+                  }
+                >
+                  {isEn ? "⚡ Instant Local (No AI)" : "⚡ 极速本地秒建（免 AI）"}
+                </SaoActionBtn>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5 text-[11px]" style={{ color: "var(--sao-text-sub)" }}>
+                <span>{isEn ? "Pack per AI call:" : "每次打包:"}</span>
+                {(
+                  [
+                    [1, isEn ? "1 (Deep)" : "1节精讲"],
+                    [2, isEn ? "2" : "2节"],
+                    [4, isEn ? "4 (Rec)" : "4节(推荐)"],
+                    [99, isEn ? "Whole Mod" : "整模块"],
+                  ] as const
+                ).map(([n, lbl]) => (
+                  <SaoActionBtn
+                    key={n}
+                    size="sm"
+                    variant={lessonsPerBatch === n ? "gold" : "default"}
+                    disabled={Boolean(busyMsg)}
+                    onClick={() => setLessonsPerBatch(n)}
+                  >
+                    {lbl}
+                  </SaoActionBtn>
+                ))}
+              </div>
+            </div>
+          );
+        })()}
 
         {overview && (
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
@@ -585,66 +925,137 @@ export function SaoLearnPage({
               </SaoActionBtn>
             </SaoHoloPanel>
           ) : (
-            overview.modules.map((mod, mIdx) => (
-              <SaoHoloPanel key={mod.id} className="space-y-3 p-5">
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2">
-                    <SaoBadge tone="cyan">M{String(mIdx + 1).padStart(2, "0")}</SaoBadge>
-                    <span className="text-sm font-bold" style={{ color: "var(--sao-text)" }}>
-                      {mod.title}
-                    </span>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <span className="font-mono text-[11px]" style={{ color: "var(--sao-text-sub)" }}>
-                      {mod.lessons.filter((l) => l.status === "completed").length}/{mod.lessons.length}
-                    </span>
-                    <SaoActionBtn size="sm" variant="danger" onClick={() => void handleDeleteModule(mod.id)}>
-                      <SaoTrashSlashIcon className="h-3.5 w-3.5" />
-                    </SaoActionBtn>
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
-                  {mod.lessons.map((lesson) => {
-                    const done = lesson.status === "completed";
-                    const outlineOnly = !done && lesson.stepCount === 0;
-                    return (
-                      <button
-                        key={lesson.id}
-                        type="button"
-                        disabled={Boolean(busyMsg)}
-                        onClick={() => void openLesson(lesson, mod.title)}
-                        className="flex flex-col items-start justify-between border p-3.5 text-left transition hover:border-[var(--sao-gold-bright)]"
-                        style={{
-                          borderColor: done ? "var(--sao-green)" : "var(--sao-border)",
-                          backgroundColor: done ? "var(--sao-green-soft)" : "var(--sao-panel-elevated)",
-                        }}
-                      >
-                        <div className="flex w-full items-center justify-between gap-2">
-                          <span className="truncate text-xs font-bold" style={{ color: "var(--sao-text)" }}>
-                            {lesson.title}
+            (() => {
+              const safeModIdx = Math.min(activeModIdx, Math.max(0, overview.modules.length - 1));
+              const mod = overview.modules[safeModIdx];
+              const totalLessonPages = Math.max(1, Math.ceil(mod.lessons.length / LESSONS_PER_PAGE));
+              const safeLessonPage = Math.min(lessonPage, totalLessonPages);
+              const pagedLessons = mod.lessons.slice(
+                (safeLessonPage - 1) * LESSONS_PER_PAGE,
+                safeLessonPage * LESSONS_PER_PAGE,
+              );
+              return (
+                <div className="space-y-3">
+                  {/* Module Selector Bar (prevents infinite vertical stacking) */}
+                  <div className="flex flex-wrap items-center gap-2">
+                    {overview.modules.map((m, idx) => {
+                      const active = idx === safeModIdx;
+                      const doneCnt = m.lessons.filter((l) => l.status === "completed").length;
+                      return (
+                        <SaoActionBtn
+                          key={m.id}
+                          size="sm"
+                          variant={active ? "gold" : "default"}
+                          onClick={() => {
+                            setActiveModIdx(idx);
+                            setLessonPage(1);
+                          }}
+                        >
+                          <span className="font-mono">M{String(idx + 1).padStart(2, "0")}</span>
+                          <span className="max-w-[140px] truncate">{m.title}</span>
+                          <span className="font-mono text-[10px] opacity-80">
+                            {doneCnt}/{m.lessons.length}
                           </span>
-                          <SaoBadge tone={done ? "green" : outlineOnly ? "muted" : "gold"}>
-                            {done
-                              ? isEn
-                                ? "DONE"
-                                : "已通关"
-                              : outlineOnly
-                                ? isEn
-                                  ? "Generate"
-                                  : "点击生成"
-                                : `L${lesson.orderIndex + 1}`}
-                          </SaoBadge>
-                        </div>
-                        <p className="mt-1.5 line-clamp-2 text-[11px]" style={{ color: "var(--sao-text-sub)" }}>
-                          {lesson.subtitle || (isEn ? "Click to enter lesson" : "点击进入微课节点")}
-                        </p>
-                      </button>
-                    );
-                  })}
+                        </SaoActionBtn>
+                      );
+                    })}
+                  </div>
+
+                  <SaoHoloPanel className="space-y-3 p-5">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <SaoBadge tone="cyan">M{String(safeModIdx + 1).padStart(2, "0")}</SaoBadge>
+                        <span className="text-sm font-bold" style={{ color: "var(--sao-text)" }}>
+                          {mod.title}
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        {(() => {
+                          const modPending = mod.lessons.filter(
+                            (l) => l.stepCount === 0 && l.status !== "completed",
+                          ).length;
+                          if (modPending === 0) return null;
+                          return (
+                            <>
+                              <SaoActionBtn
+                                size="sm"
+                                variant="primary"
+                                disabled={Boolean(busyMsg)}
+                                onClick={() => void handleBatchGenerateLessons("module", "ai", mod.id)}
+                              >
+                                {isEn ? `⚡ Generate Module (${modPending})` : `⚡ 生成本模块 (${modPending} 节)`}
+                              </SaoActionBtn>
+                              <SaoActionBtn
+                                size="sm"
+                                variant="gold"
+                                disabled={Boolean(busyMsg)}
+                                onClick={() => void handleBatchGenerateLessons("module", "instant", mod.id)}
+                              >
+                                {isEn ? "⚡ Instant" : "⚡ 本地秒建"}
+                              </SaoActionBtn>
+                            </>
+                          );
+                        })()}
+                        <span className="font-mono text-[11px]" style={{ color: "var(--sao-text-sub)" }}>
+                          {mod.lessons.filter((l) => l.status === "completed").length}/{mod.lessons.length}
+                        </span>
+                        <SaoActionBtn size="sm" variant="danger" onClick={() => void handleDeleteModule(mod.id)}>
+                          <SaoTrashSlashIcon className="h-3.5 w-3.5" />
+                        </SaoActionBtn>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+                      {pagedLessons.map((lesson) => {
+                        const done = lesson.status === "completed";
+                        const outlineOnly = !done && lesson.stepCount === 0;
+                        return (
+                          <button
+                            key={lesson.id}
+                            type="button"
+                            disabled={Boolean(busyMsg)}
+                            onClick={() => void openLesson(lesson, mod.title)}
+                            className="flex flex-col items-start justify-between border p-3.5 text-left transition hover:border-[var(--sao-gold-bright)]"
+                            style={{
+                              borderColor: done ? "var(--sao-green)" : "var(--sao-border)",
+                              backgroundColor: done ? "var(--sao-green-soft)" : "var(--sao-panel-elevated)",
+                            }}
+                          >
+                            <div className="flex w-full items-center justify-between gap-2">
+                              <span className="truncate text-xs font-bold" style={{ color: "var(--sao-text)" }}>
+                                {lesson.title}
+                              </span>
+                              <SaoBadge tone={done ? "green" : outlineOnly ? "muted" : "gold"}>
+                                {done
+                                  ? isEn
+                                    ? "DONE"
+                                    : "已通关"
+                                  : outlineOnly
+                                    ? isEn
+                                      ? "Generate"
+                                      : "点击生成"
+                                    : `L${lesson.orderIndex + 1}`}
+                              </SaoBadge>
+                            </div>
+                            <p className="mt-1.5 line-clamp-2 text-[11px]" style={{ color: "var(--sao-text-sub)" }}>
+                              {lesson.subtitle || (isEn ? "Click to enter lesson" : "点击进入微课节点")}
+                            </p>
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    <SaoPaginationBar
+                      page={safeLessonPage}
+                      totalPages={totalLessonPages}
+                      totalItems={mod.lessons.length}
+                      onPageChange={setLessonPage}
+                      isEn={isEn}
+                    />
+                  </SaoHoloPanel>
                 </div>
-              </SaoHoloPanel>
-            ))
+              );
+            })()
           )}
         </div>
       )}
@@ -739,20 +1150,46 @@ export function SaoLearnPage({
                   >
                     {decks.map((d) => (
                       <option key={d.id} value={d.id}>
+                        {d.deckKind === "learn" || d.learningMode === "curriculum"
+                          ? (isEn ? "[Learn] " : "[初学] ")
+                          : (isEn ? "[Review] " : "[复习] ")}
                         {d.name} ({d.cardCount})
                       </option>
                     ))}
                   </SaoSelect>
                 </label>
                 {builderMode === "courseware" && (
-                  <label className="block space-y-1">
-                    <span style={{ color: "var(--sao-text-sub)" }}>{isEn ? "Learning Track" : "教学路线"}</span>
-                    <SaoSelect value={track} onChange={(e) => setTrack(e.target.value as CurriculumTrack)} className="w-full">
-                      <option value="intuition">{isEn ? "Intuition & Analogies" : "直觉类比路线"}</option>
-                      <option value="engineering">{isEn ? "Engineering & Practice" : "工程实战路线"}</option>
-                      <option value="math_rigor">{isEn ? "Math & Formal Proofs" : "数学严谨推导"}</option>
-                    </SaoSelect>
-                  </label>
+                  <>
+                    <label className="block space-y-1">
+                      <span style={{ color: "var(--sao-text-sub)" }}>
+                        {isEn ? "Source Courseware" : "选择已盘点课件"}
+                      </span>
+                      <SaoSelect
+                        value={selectedDocId}
+                        onChange={(e) => setSelectedDocId(e.target.value)}
+                        className="w-full"
+                      >
+                        <option value="all">
+                          {isEn
+                            ? `All courseware in deck (${builderDocs.length} files)`
+                            : `该课程全部已盘点课件（共 ${builderDocs.length} 份）`}
+                        </option>
+                        {builderDocs.map((doc) => (
+                          <option key={doc.id} value={doc.id}>
+                            {doc.filename} ({doc.totalPages}P)
+                          </option>
+                        ))}
+                      </SaoSelect>
+                    </label>
+                    <label className="block space-y-1">
+                      <span style={{ color: "var(--sao-text-sub)" }}>{isEn ? "Learning Track" : "教学路线"}</span>
+                      <SaoSelect value={track} onChange={(e) => setTrack(e.target.value as CurriculumTrack)} className="w-full">
+                        <option value="intuition">{isEn ? "Intuition & Analogies" : "直觉类比路线"}</option>
+                        <option value="engineering">{isEn ? "Engineering & Practice" : "工程实战路线"}</option>
+                        <option value="math_rigor">{isEn ? "Math & Formal Proofs" : "数学严谨推导"}</option>
+                      </SaoSelect>
+                    </label>
+                  </>
                 )}
               </div>
             )}

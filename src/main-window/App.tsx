@@ -32,6 +32,10 @@ import { RichText } from "../shared/components/RichText";
 import { PaginationBar, usePagination } from "../shared/components/PaginationBar";
 import { ManualBridgeModal } from "./components/ManualBridgeModal";
 import {
+  subscribeAiStreamProgress,
+  type AiStreamLiveState,
+} from "../shared/ai/llmClient";
+import {
   formatIntervalPreview,
   Rating,
   scheduleCardReview,
@@ -2117,6 +2121,7 @@ function AppWorkspace({ activeTab, setActiveTab }: AppWorkspaceProps) {
         </main>
       </div>
       <ManualBridgeModal />
+      <ClassicStreamProgressPill />
       <OverlayConfigModal
         open={showOverlayConfig}
         decks={decks}
@@ -2304,6 +2309,41 @@ function AppWorkspace({ activeTab, setActiveTab }: AppWorkspaceProps) {
           )}
         </div>
       )}
+    </div>
+  );
+}
+
+function ClassicStreamProgressPill() {
+  const { i18n } = useTranslation();
+  const isEn = i18n.language.toLowerCase().startsWith("en");
+  const [live, setLive] = useState<AiStreamLiveState | null>(null);
+  const [elapsedSec, setElapsedSec] = useState(0);
+
+  useEffect(() => subscribeAiStreamProgress(setLive), []);
+
+  useEffect(() => {
+    if (!live?.active) {
+      setElapsedSec(0);
+      return;
+    }
+    const tick = () => setElapsedSec(Math.max(0, Math.floor((Date.now() - live.startedAt) / 1000)));
+    tick();
+    const id = window.setInterval(tick, 1000);
+    return () => window.clearInterval(id);
+  }, [live?.active, live?.startedAt]);
+
+  if (!live?.active) return null;
+  return (
+    <div
+      role="status"
+      className="fixed right-5 bottom-5 z-50 flex items-center gap-2 rounded-lg border border-[var(--ps-accent)] bg-[var(--ps-surface)] px-3.5 py-2 font-mono text-xs text-[var(--ps-ink)] shadow-lg"
+    >
+      <span className="inline-block h-2 w-2 animate-pulse rounded-full bg-emerald-500" />
+      <span>
+        {isEn
+          ? `Streaming · ${live.model} · ${live.chars.toLocaleString()} chars${live.reasoningChars > 0 ? ` (+${live.reasoningChars.toLocaleString()} thought)` : ""} · ${elapsedSec}s`
+          : `⚡ 流式生成中 · ${live.model} · 已接收 ${live.chars.toLocaleString()} 字${live.reasoningChars > 0 ? `（含思考 ${live.reasoningChars.toLocaleString()} 字）` : ""} · ${elapsedSec}s`}
+      </span>
     </div>
   );
 }

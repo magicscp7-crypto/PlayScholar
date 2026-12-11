@@ -2,6 +2,8 @@ export interface ManualBridgeRequest {
   title: string;
   promptText: string;
   hasImages?: boolean;
+  sourceFile?: string;
+  pageRange?: string;
   validate?: (rawResponse: string) => void;
 }
 
@@ -85,6 +87,53 @@ export function formatMessagesForManualBridge(messages: unknown[]): {
   const promptText = body ? `${body}\n\n---\n\n${CLOSING_REMINDER}` : CLOSING_REMINDER;
 
   return { promptText, hasImages };
+}
+
+/**
+ * Checks whether clipboard text is a genuine external AI JSON response
+ * rather than our own copied prompt (handling Windows CRLF normalization
+ * and rejecting prompt markers / invalid JSON).
+ */
+export function isValidBridgeClipboardJson(
+  clipText: string,
+  currentPrompt: string,
+  lastCopiedPrompt: string,
+  validate?: (rawResponse: string) => void,
+): boolean {
+  const norm = (s: string) => s.replace(/\r\n/g, "\n").trim();
+  const normalizedClip = norm(clipText);
+  if (!normalizedClip) return false;
+  if (normalizedClip === norm(currentPrompt)) return false;
+  if (lastCopiedPrompt && normalizedClip === norm(lastCopiedPrompt)) return false;
+  if (
+    normalizedClip.startsWith("[SYSTEM]") ||
+    normalizedClip.startsWith("[USER]") ||
+    normalizedClip.includes("\n[USER]\n") ||
+    normalizedClip.includes(CLOSING_REMINDER)
+  ) {
+    return false;
+  }
+
+  if (validate) {
+    try {
+      validate(normalizedClip);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  const fenceMatch = normalizedClip.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  const candidate = fenceMatch ? fenceMatch[1].trim() : normalizedClip;
+  const openIdx = candidate.indexOf("{");
+  const closeIdx = candidate.lastIndexOf("}");
+  if (openIdx === -1 || closeIdx <= openIdx) return false;
+  try {
+    JSON.parse(candidate.slice(openIdx, closeIdx + 1));
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /**

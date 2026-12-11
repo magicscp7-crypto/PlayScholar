@@ -304,3 +304,50 @@ export function SaoTabs<T extends string>({
     </div>
   );
 }
+
+export function SaoPaginationBar({
+  page,
+  totalPages,
+  totalItems,
+  onPageChange,
+  isEn = false,
+  compact = false,
+}: {
+  page: number;
+  totalPages: number;
+  totalItems?: number;
+  onPageChange: (nextPage: number) => void;
+  isEn?: boolean;
+  compact?: boolean;
+}) {
+  if (totalPages <= 1) return null;
+  const safePage = Math.max(1, Math.min(page, totalPages));
+  return (
+    <div
+      className={`flex flex-wrap items-center justify-between gap-2 border-t ${compact ? "pt-2" : "pt-3"}`}
+      style={{ borderColor: "var(--sao-border)" }}
+    >
+      <span className="font-mono text-[11px]" style={{ color: "var(--sao-text-sub)" }}>
+        {isEn
+          ? `Page ${safePage} / ${totalPages}${totalItems !== undefined ? ` · ${totalItems} total` : ""}`
+          : `第 ${safePage} / ${totalPages} 页${totalItems !== undefined ? ` · 共 ${totalItems} 条` : ""}`}
+      </span>
+      <div className="flex items-center gap-1.5">
+        <SaoActionBtn
+          size="sm"
+          disabled={safePage <= 1}
+          onClick={() => onPageChange(Math.max(1, safePage - 1))}
+        >
+          {isEn ? "Prev" : "上一页"}
+        </SaoActionBtn>
+        <SaoActionBtn
+          size="sm"
+          disabled={safePage >= totalPages}
+          onClick={() => onPageChange(Math.min(totalPages, safePage + 1))}
+        >
+          {isEn ? "Next" : "下一页"}
+        </SaoActionBtn>
+      </div>
+    </div>
+  );
+}

@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { loadAiStreamEnabled, saveAiStreamEnabled } from "../../shared/ai/llmClient";
 import {
   DEFAULT_AI_SETTINGS,
   getAiSettings,
@@ -134,6 +135,7 @@ export function SaoSettingsPage({
   const [activeTab, setActiveTab] = useState<SaoSettingsTab>("ai");
   const [theme, setTheme] = useState<ThemeSettings>(() => loadThemeSettings());
   const [ai, setAi] = useState<AiSettings>(DEFAULT_AI_SETTINGS);
+  const [streamEnabled, setStreamEnabled] = useState<boolean>(() => loadAiStreamEnabled());
   const [savedAiSnapshot, setSavedAiSnapshot] = useState("");
   const [dyn, setDyn] = useState<DynamicQuizSettings>(() => loadDynamicQuizSettings());
   const [voice, setVoice] = useState<VoiceSettings>(() => loadVoiceSettings());
@@ -610,6 +612,37 @@ export function SaoSettingsPage({
                   </SaoActionBtn>
                 </div>
               </div>
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-3 border-t pt-3 text-xs" style={{ borderColor: "var(--sao-border)" }}>
+              <div className="space-y-0.5">
+                <div className="font-semibold" style={{ color: "var(--sao-text)" }}>
+                  {isEn ? "SSE Streaming Output (Recommended)" : "启用流式输出（SSE，默认开启）"}
+                </div>
+                <div className="text-[11px]" style={{ color: "var(--sao-text-sub)" }}>
+                  {isEn
+                    ? "Prevents gateway timeouts on long batch/reasoning outputs and displays live character progress. Automatically falls back to non-streaming if unsupported."
+                    : "兼容所有 OpenAI / Claude 接口，显著降低长输出/批量微课网关超时风险并实时显示已接收字数；若服务端不支持流式则自动无感回退非流式。"}
+                </div>
+              </div>
+              <SaoActionBtn
+                size="sm"
+                variant={streamEnabled ? "primary" : "default"}
+                onClick={() => {
+                  const next = saveAiStreamEnabled(!streamEnabled);
+                  setStreamEnabled(next);
+                  setStatusNotice(
+                    next
+                      ? isEn
+                        ? "Streaming output enabled."
+                        : "已开启流式输出（SSE）。"
+                      : isEn
+                        ? "Streaming output disabled."
+                        : "已关闭流式输出，改为一次性返回。",
+                  );
+                }}
+              >
+                {streamEnabled ? (isEn ? "Enabled" : "已开启") : isEn ? "Disabled" : "已关闭"}
+              </SaoActionBtn>
             </div>
           </SaoHoloPanel>
 

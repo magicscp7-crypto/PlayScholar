@@ -4,6 +4,7 @@ import {
   callChatCompletion,
   isAnthropicNativeEndpoint,
   isUnsupportedTemperatureError,
+  parseSseBodyToContent,
   shouldOmitTemperature,
 } from "./llmClient";
 
@@ -109,5 +110,24 @@ describe("llmClient reasoning model temperature compatibility & Anthropic adapte
         ],
       },
     ]);
+  });
+
+  it("parses OpenAI and Anthropic SSE streams and returns null for plain JSON", () => {
+    const openaiSse = [
+      'data: {"choices":[{"delta":{"reasoning_content":"think"}}]}',
+      'data: {"choices":[{"delta":{"content":"Hello "}}]}',
+      'data: {"choices":[{"delta":{"content":"World"}}]}',
+      "data: [DONE]",
+    ].join("\n");
+    expect(parseSseBodyToContent(openaiSse, "openai")).toBe("Hello World");
+
+    const anthropicSse = [
+      "event: content_block_delta",
+      'data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"Hi "}}',
+      'data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"Claude"}}',
+    ].join("\n");
+    expect(parseSseBodyToContent(anthropicSse, "anthropic")).toBe("Hi Claude");
+
+    expect(parseSseBodyToContent('{"choices":[{"message":{"content":"Plain"}}]}', "openai")).toBeNull();
   });
 });

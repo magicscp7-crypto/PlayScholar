@@ -27,6 +27,8 @@ vi.mock("../../shared/ai/llmClient", async (importOriginal) => {
 });
 
 import {
+  buildInstantLocalLessonSteps,
+  parseBatchLessonsResponse,
   parseCoursewarePlanResponse,
   parseLessonStepsResponse,
   parseRescueResponse,
@@ -500,5 +502,116 @@ describe("prefetchNextCurriculumLesson", () => {
 
     expect(warnSpy).toHaveBeenCalled();
     warnSpy.mockRestore();
+  });
+});
+
+describe("parseBatchLessonsResponse & buildInstantLocalLessonSteps", () => {
+  it("parses multi-lesson batch JSON and maps by lessonId with positional fallback", () => {
+    const lesson1: CurriculumLessonRecord = {
+      id: "les_1",
+      deckId: "deck_1",
+      moduleId: "mod_1",
+      title: "Lesson One",
+      subtitle: "",
+      orderIndex: 0,
+      prerequisiteLessonId: null,
+      lessonKind: "standard",
+      generationStatus: "outline_only",
+      status: "available",
+      estimatedMinutes: 5,
+      documentId: "doc_1",
+      pageStart: 1,
+      pageEnd: 2,
+      completedAt: null,
+      createdAt: "",
+      stepCount: 0,
+      completedStepCount: 0,
+      cardCount: 0,
+    };
+    const lesson2: CurriculumLessonRecord = {
+      ...lesson1,
+      id: "les_2",
+      title: "Lesson Two",
+      orderIndex: 1,
+      pageStart: 3,
+      pageEnd: 4,
+    };
+
+    const raw = JSON.stringify({
+      lessons: [
+        {
+          lessonId: "les_1",
+          steps: [
+            {
+              stepType: "teach",
+              cognitiveTier: "C1",
+              title: "Intro 1",
+              bodyMarkdown: "[P.1] Core 1",
+              card: null,
+            },
+          ],
+        },
+        {
+          lessonId: "unknown_id_fallback",
+          title: "Lesson Two",
+          steps: [
+            {
+              stepType: "teach",
+              cognitiveTier: "C1",
+              title: "Intro 2",
+              bodyMarkdown: "[P.3] Core 2",
+              card: null,
+            },
+          ],
+        },
+      ],
+    });
+
+    const mapped = parseBatchLessonsResponse(raw, "deck_1", [
+      { lesson: lesson1, moduleTitle: "M1", points: [makeKp("kp1", 1)], pages: [] },
+      { lesson: lesson2, moduleTitle: "M1", points: [makeKp("kp2", 3)], pages: [] },
+    ]);
+
+    expect(mapped.size).toBe(2);
+    expect(mapped.get("les_1")?.[0].title).toBe("Intro 1");
+    expect(mapped.get("les_2")?.[0].title).toBe("Intro 2");
+  });
+
+  it("builds instant zero-AI local teach + check/boss steps from audited KPs", () => {
+    const lesson: CurriculumLessonRecord = {
+      id: "les_instant",
+      deckId: "deck_1",
+      moduleId: "mod_1",
+      title: "Instant Lesson",
+      subtitle: "",
+      orderIndex: 0,
+      prerequisiteLessonId: null,
+      lessonKind: "standard",
+      generationStatus: "outline_only",
+      status: "available",
+      estimatedMinutes: 5,
+      documentId: "doc_1",
+      pageStart: 1,
+      pageEnd: 2,
+      completedAt: null,
+      createdAt: "",
+      stepCount: 0,
+      completedStepCount: 0,
+      cardCount: 0,
+    };
+
+    const steps = buildInstantLocalLessonSteps({
+      deckId: "deck_1",
+      lesson,
+      points: [makeKp("kp1", 1), makeKp("kp2", 2), makeKp("kp3", 3, "ignored")],
+    });
+
+    // 2 active KPs => 2 teach + 1 check_card + 1 boss_card = 4 steps
+    expect(steps).toHaveLength(4);
+    expect(steps[0].stepType).toBe("teach");
+    expect(steps[1].stepType).toBe("check_card");
+    expect(steps[2].stepType).toBe("teach");
+    expect(steps[3].stepType).toBe("boss_card");
+    expect(steps[1].card?.clozeAnswer).toBe("KP kp1");
   });
 });

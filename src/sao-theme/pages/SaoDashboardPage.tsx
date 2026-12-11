@@ -20,6 +20,7 @@ import {
   SaoHealthBar,
   SaoHoloPanel,
   SaoInput,
+  SaoPaginationBar,
   SaoSectionTitle,
 } from "../components/SaoPrimitives";
 
@@ -51,6 +52,8 @@ export function SaoDashboardPage({
   const { i18n } = useTranslation();
   const isEn = i18n.language.toLowerCase().startsWith("en");
   const [search, setSearch] = useState("");
+  const [coursePage, setCoursePage] = useState(1);
+  const COURSES_PER_PAGE = 6;
   const [selectedCourseId, setSelectedCourseId] = useState<string | null>(null);
   const [revealedIds, setRevealedIds] = useState<Record<string, boolean>>({});
   const [gradingId, setGradingId] = useState<string | null>(null);
@@ -196,7 +199,10 @@ export function SaoDashboardPage({
             right={
               <SaoInput
                 value={search}
-                onChange={(e) => setSearch(e.target.value)}
+                onChange={(e) => {
+                  setSearch(e.target.value);
+                  setCoursePage(1);
+                }}
                 placeholder={isEn ? "Filter courses..." : "搜索课程..."}
                 className="w-44"
               />
@@ -208,78 +214,97 @@ export function SaoDashboardPage({
               {isEn ? "No courses yet. Import a deck or courseware to start." : "暂无课程，前往「牌组晶库」或「课件核对」导入内容。"}
             </div>
           ) : (
-            <div className="space-y-2.5">
-              {visibleCourses.slice(0, 8).map((course, idx) => {
-                const expanded = selectedCourseId === course.id;
-                const pct =
-                  course.reviewCardCount > 0
-                    ? Math.round(((course.reviewCardCount - course.reviewDueCount) / course.reviewCardCount) * 100)
-                    : 100;
-                return (
-                  <div
-                    key={course.id}
-                    className="border transition"
-                    style={{
-                      borderColor: expanded ? "var(--sao-gold-bright)" : "var(--sao-border)",
-                      backgroundColor: expanded ? "var(--sao-gold-soft)" : "var(--sao-panel-elevated)",
-                      clipPath: "polygon(10px 0, 100% 0, 100% calc(100% - 10px), calc(100% - 10px) 100%, 0 100%, 0 10px)",
-                    }}
-                  >
-                    <button
-                      type="button"
-                      onClick={() => {
-                        playSaoOpen();
-                        setSelectedCourseId(expanded ? null : course.id);
-                      }}
-                      className="flex w-full items-center justify-between gap-3 px-4 py-3 text-left"
-                    >
-                      <div className="flex min-w-0 items-center gap-3">
-                        <span className="font-mono text-xs font-bold" style={{ color: "var(--sao-cyan)" }}>
-                          F{String(idx + 1).padStart(2, "0")}
-                        </span>
-                        <div className="min-w-0">
-                          <div className="truncate text-xs font-bold" style={{ color: "var(--sao-text)" }}>
-                            {course.name}
-                          </div>
-                          <div className="mt-0.5 font-mono text-[10px]" style={{ color: "var(--sao-text-sub)" }}>
-                            {course.reviewCardCount} {isEn ? "cards" : "卡"} · {course.lessonCount} {isEn ? "lessons" : "微课"}
-                          </div>
-                        </div>
-                      </div>
-
-                      <div className="flex shrink-0 items-center gap-3">
-                        {course.reviewDueCount > 0 && (
-                          <SaoBadge tone="gold">
-                            {course.reviewDueCount} {isEn ? "DUE" : "待刷"}
-                          </SaoBadge>
-                        )}
-                        <div className="hidden w-24 sm:block">
-                          <SaoHealthBar percent={pct} tone={course.reviewDueCount > 0 ? "gold" : "green"} />
-                        </div>
-                      </div>
-                    </button>
-
-                    {expanded && (
+            (() => {
+              const totalCoursePages = Math.max(1, Math.ceil(visibleCourses.length / COURSES_PER_PAGE));
+              const safeCoursePage = Math.min(coursePage, totalCoursePages);
+              const pagedCourses = visibleCourses.slice(
+                (safeCoursePage - 1) * COURSES_PER_PAGE,
+                safeCoursePage * COURSES_PER_PAGE,
+              );
+              return (
+                <div className="space-y-2.5">
+                  {pagedCourses.map((course, idx) => {
+                    const globalIdx = (safeCoursePage - 1) * COURSES_PER_PAGE + idx;
+                    const expanded = selectedCourseId === course.id;
+                    const pct =
+                      course.reviewCardCount > 0
+                        ? Math.round(((course.reviewCardCount - course.reviewDueCount) / course.reviewCardCount) * 100)
+                        : 100;
+                    return (
                       <div
-                        className="flex flex-wrap items-center justify-end gap-2 border-t px-4 py-2.5"
-                        style={{ borderColor: "var(--sao-border)" }}
+                        key={course.id}
+                        className="border transition"
+                        style={{
+                          borderColor: expanded ? "var(--sao-gold-bright)" : "var(--sao-border)",
+                          backgroundColor: expanded ? "var(--sao-gold-soft)" : "var(--sao-panel-elevated)",
+                          clipPath: "polygon(10px 0, 100% 0, 100% calc(100% - 10px), calc(100% - 10px) 100%, 0 100%, 0 10px)",
+                        }}
                       >
-                        <SaoActionBtn size="sm" variant="primary" onClick={() => onStartCourseReview(course)}>
-                          {isEn ? "Raid Due Cards" : "启动悬浮窗复习"}
-                        </SaoActionBtn>
-                        <SaoActionBtn size="sm" variant="gold" onClick={() => onOpenOverlayLearn(course.id)}>
-                          <SaoSwordLearnIcon className="h-3.5 w-3.5" />
-                          <span>{isEn ? "Micro-Lesson" : "悬浮微课学习"}</span>
-                        </SaoActionBtn>
-                        <SaoActionBtn size="sm" onClick={() => onNavigateTab("decks")}>
-                          {isEn ? "Inspect Deck" : "管理卡片"}
-                        </SaoActionBtn>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            playSaoOpen();
+                            setSelectedCourseId(expanded ? null : course.id);
+                          }}
+                          className="flex w-full items-center justify-between gap-3 px-4 py-3 text-left"
+                        >
+                          <div className="flex min-w-0 items-center gap-3">
+                            <span className="font-mono text-xs font-bold" style={{ color: "var(--sao-cyan)" }}>
+                              F{String(globalIdx + 1).padStart(2, "0")}
+                            </span>
+                            <div className="min-w-0">
+                              <div className="truncate text-xs font-bold" style={{ color: "var(--sao-text)" }}>
+                                {course.name}
+                              </div>
+                              <div className="mt-0.5 font-mono text-[10px]" style={{ color: "var(--sao-text-sub)" }}>
+                                {course.reviewCardCount} {isEn ? "cards" : "卡"} · {course.lessonCount} {isEn ? "lessons" : "微课"}
+                              </div>
+                            </div>
+                          </div>
+
+                          <div className="flex shrink-0 items-center gap-3">
+                            {course.reviewDueCount > 0 && (
+                              <SaoBadge tone="gold">
+                                {course.reviewDueCount} {isEn ? "DUE" : "待刷"}
+                              </SaoBadge>
+                            )}
+                            <div className="hidden w-24 sm:block">
+                              <SaoHealthBar percent={pct} tone={course.reviewDueCount > 0 ? "gold" : "green"} />
+                            </div>
+                          </div>
+                        </button>
+
+                        {expanded && (
+                          <div
+                            className="flex flex-wrap items-center justify-end gap-2 border-t px-4 py-2.5"
+                            style={{ borderColor: "var(--sao-border)" }}
+                          >
+                            <SaoActionBtn size="sm" variant="primary" onClick={() => onStartCourseReview(course)}>
+                              {isEn ? "Raid Due Cards" : "启动悬浮窗复习"}
+                            </SaoActionBtn>
+                            <SaoActionBtn size="sm" variant="gold" onClick={() => onOpenOverlayLearn(course.id)}>
+                              <SaoSwordLearnIcon className="h-3.5 w-3.5" />
+                              <span>{isEn ? "Micro-Lesson" : "悬浮微课学习"}</span>
+                            </SaoActionBtn>
+                            <SaoActionBtn size="sm" onClick={() => onNavigateTab("decks")}>
+                              {isEn ? "Inspect Deck" : "管理卡片"}
+                            </SaoActionBtn>
+                          </div>
+                        )}
                       </div>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
+                    );
+                  })}
+                  <SaoPaginationBar
+                    page={safeCoursePage}
+                    totalPages={totalCoursePages}
+                    totalItems={visibleCourses.length}
+                    onPageChange={setCoursePage}
+                    isEn={isEn}
+                    compact
+                  />
+                </div>
+              );
+            })()
           )}
         </SaoHoloPanel>
 

@@ -9,6 +9,7 @@ import {
   SaoBadge,
   SaoHealthBar,
   SaoHoloPanel,
+  SaoPaginationBar,
   SaoSectionTitle,
   SaoSelect,
 } from "../components/SaoPrimitives";
@@ -39,6 +40,8 @@ export function SaoMockExamPage({
   const [answers, setAnswers] = useState<Record<string, number | "knew" | "missed">>({});
   const [secondsLeft, setSecondsLeft] = useState(900);
   const [flaggedIds, setFlaggedIds] = useState<Set<string>>(new Set());
+  const [wrongPage, setWrongPage] = useState(1);
+  const WRONG_PER_PAGE = 5;
 
   const pool = useMemo(() => {
     return cards.filter((c) => {
@@ -328,68 +331,84 @@ export function SaoMockExamPage({
           </SaoHoloPanel>
 
           {/* Wrong-Answer Detailed Debrief */}
-          {scoreInfo.wrongCards.length > 0 && (
-            <SaoHoloPanel className="space-y-3 p-5">
-              <div className="text-xs font-bold" style={{ color: "var(--sao-red)" }}>
-                {isEn
-                  ? `Wrong / Unanswered Review (${scoreInfo.wrongCards.length})`
-                  : `错题与未答逐题解析（共 ${scoreInfo.wrongCards.length} 题）`}
-              </div>
-              <div className="space-y-3">
-                {scoreInfo.wrongCards.map((c, idx) => {
-                  const userAns = answers[c.id];
-                  const isFlagged = flaggedIds.has(c.id) || c.flaggedForReview;
-                  return (
-                    <div
-                      key={c.id}
-                      className="space-y-2 border p-3.5 text-xs"
-                      style={{ borderColor: "var(--sao-red)", backgroundColor: "var(--sao-panel-elevated)" }}
-                    >
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div className="flex items-center gap-2">
-                          <SaoBadge tone="red">#{idx + 1}</SaoBadge>
-                          {c.cardType === "mcq" && (
-                            <SaoBadge tone="muted">
-                              {isEn ? "Your choice: " : "你的选择: "}
-                              {typeof userAns === "number" ? String.fromCharCode(65 + userAns) : isEn ? "None" : "未答"}
-                            </SaoBadge>
-                          )}
-                          {c.cardType === "mcq" && c.correctOptionIndex !== null && (
-                            <SaoBadge tone="green">
-                              {isEn ? "Correct: " : "正确答案: "}
-                              {String.fromCharCode(65 + c.correctOptionIndex)}
-                            </SaoBadge>
-                          )}
+          {scoreInfo.wrongCards.length > 0 && (() => {
+            const totalWrongPages = Math.max(1, Math.ceil(scoreInfo.wrongCards.length / WRONG_PER_PAGE));
+            const safeWrongPage = Math.min(wrongPage, totalWrongPages);
+            const pagedWrong = scoreInfo.wrongCards.slice(
+              (safeWrongPage - 1) * WRONG_PER_PAGE,
+              safeWrongPage * WRONG_PER_PAGE,
+            );
+            return (
+              <SaoHoloPanel className="space-y-3 p-5">
+                <div className="text-xs font-bold" style={{ color: "var(--sao-red)" }}>
+                  {isEn
+                    ? `Wrong / Unanswered Review (${scoreInfo.wrongCards.length})`
+                    : `错题与未答逐题解析（共 ${scoreInfo.wrongCards.length} 题）`}
+                </div>
+                <div className="space-y-3">
+                  {pagedWrong.map((c, idx) => {
+                    const globalIdx = (safeWrongPage - 1) * WRONG_PER_PAGE + idx;
+                    const userAns = answers[c.id];
+                    const isFlagged = flaggedIds.has(c.id) || c.flaggedForReview;
+                    return (
+                      <div
+                        key={c.id}
+                        className="space-y-2 border p-3.5 text-xs"
+                        style={{ borderColor: "var(--sao-red)", backgroundColor: "var(--sao-panel-elevated)" }}
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex items-center gap-2">
+                            <SaoBadge tone="red">#{globalIdx + 1}</SaoBadge>
+                            {c.cardType === "mcq" && (
+                              <SaoBadge tone="muted">
+                                {isEn ? "Your choice: " : "你的选择: "}
+                                {typeof userAns === "number" ? String.fromCharCode(65 + userAns) : isEn ? "None" : "未答"}
+                              </SaoBadge>
+                            )}
+                            {c.cardType === "mcq" && c.correctOptionIndex !== null && (
+                              <SaoBadge tone="green">
+                                {isEn ? "Correct: " : "正确答案: "}
+                                {String.fromCharCode(65 + c.correctOptionIndex)}
+                              </SaoBadge>
+                            )}
+                          </div>
+                          <SaoActionBtn
+                            size="sm"
+                            variant={isFlagged ? "danger" : "default"}
+                            onClick={async () => {
+                              await toggleCardFlag(c.id, true);
+                              setFlaggedIds((prev) => new Set(prev).add(c.id));
+                            }}
+                          >
+                            {isFlagged ? (isEn ? "Flagged" : "已标红") : isEn ? "Flag for Debrief" : "加入标红复盘"}
+                          </SaoActionBtn>
                         </div>
-                        <SaoActionBtn
-                          size="sm"
-                          variant={isFlagged ? "danger" : "default"}
-                          onClick={async () => {
-                            await toggleCardFlag(c.id, true);
-                            setFlaggedIds((prev) => new Set(prev).add(c.id));
-                          }}
-                        >
-                          {isFlagged ? (isEn ? "Flagged" : "已标红") : isEn ? "Flag for Debrief" : "加入标红复盘"}
-                        </SaoActionBtn>
+                        <div className="font-semibold" style={{ color: "var(--sao-text)" }}>
+                          <RichText text={c.question} />
+                        </div>
+                        <div className="border-l-2 pl-2.5" style={{ borderColor: "var(--sao-cyan)", color: "var(--sao-text-sub)" }}>
+                          <RichText
+                            text={
+                              c.cardType === "mcq" && c.options?.length && c.correctOptionIndex !== null
+                                ? `${String.fromCharCode(65 + c.correctOptionIndex)}. ${c.options[c.correctOptionIndex] ?? ""}\n${c.explanation || ""}`
+                                : c.clozeAnswer || c.explanation || ""
+                            }
+                          />
+                        </div>
                       </div>
-                      <div className="font-semibold" style={{ color: "var(--sao-text)" }}>
-                        <RichText text={c.question} />
-                      </div>
-                      <div className="border-l-2 pl-2.5" style={{ borderColor: "var(--sao-cyan)", color: "var(--sao-text-sub)" }}>
-                        <RichText
-                          text={
-                            c.cardType === "mcq" && c.options?.length && c.correctOptionIndex !== null
-                              ? `${String.fromCharCode(65 + c.correctOptionIndex)}. ${c.options[c.correctOptionIndex] ?? ""}\n${c.explanation || ""}`
-                              : c.clozeAnswer || c.explanation || ""
-                          }
-                        />
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            </SaoHoloPanel>
-          )}
+                    );
+                  })}
+                </div>
+                <SaoPaginationBar
+                  page={safeWrongPage}
+                  totalPages={totalWrongPages}
+                  totalItems={scoreInfo.wrongCards.length}
+                  onPageChange={setWrongPage}
+                  isEn={isEn}
+                />
+              </SaoHoloPanel>
+            );
+          })()}
         </div>
       )}
     </div>
