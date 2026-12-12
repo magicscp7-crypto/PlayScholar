@@ -714,12 +714,22 @@ function AppWorkspace({ activeTab, setActiveTab }: AppWorkspaceProps) {
     day: "numeric",
     weekday: "short",
   }).format(new Date());
-  const sortedCourses = [...courses].sort(
-    (a, b) =>
-      b.reviewDueCount - a.reviewDueCount ||
-      b.reviewCardCount - a.reviewCardCount ||
-      b.lessonCount - a.lessonCount,
-  );
+  const totalLessonsCount = courses.reduce((acc, c) => acc + c.lessonCount, 0);
+  const completedLessonsCount = courses.reduce((acc, c) => acc + c.completedLessonCount, 0);
+  const learnCompletionPct =
+    totalLessonsCount > 0 ? Math.round((completedLessonsCount / totalLessonsCount) * 100) : 0;
+
+  const sortedCourses = [...courses].sort((a, b) => {
+    const aPending = Math.max(0, a.lessonCount - a.completedLessonCount);
+    const bPending = Math.max(0, b.lessonCount - b.completedLessonCount);
+    const aActive = a.reviewDueCount + aPending * 5;
+    const bActive = b.reviewDueCount + bPending * 5;
+    return (
+      bActive - aActive ||
+      b.lessonCount - a.lessonCount ||
+      b.reviewCardCount - a.reviewCardCount
+    );
+  });
   const dueCoursesCount = courses.filter((c) => c.reviewDueCount > 0).length;
   const curriculumCoursesCount = courses.filter(
     (c) => Boolean(c.learnDeckId) || c.lessonCount > 0,
@@ -1246,8 +1256,8 @@ function AppWorkspace({ activeTab, setActiveTab }: AppWorkspaceProps) {
                 </div>
               )}
 
-              {/* 1. Connected 4-Column KPI Ledger */}
-              <section className="ps-surface-card grid grid-cols-2 divide-y divide-[var(--ps-hairline)] lg:grid-cols-4 lg:divide-x lg:divide-y-0">
+              {/* 1. Connected 5-Column KPI Ledger (Review + Learn) */}
+              <section className="ps-surface-card grid grid-cols-2 divide-y divide-[var(--ps-hairline)] lg:grid-cols-5 lg:divide-x lg:divide-y-0">
                 {/* Col 1: Due Today */}
                 <div className="px-5 py-4">
                   <div className="text-xs" style={{ color: "var(--ps-text-muted)" }}>
@@ -1267,6 +1277,48 @@ function AppWorkspace({ activeTab, setActiveTab }: AppWorkspaceProps) {
                     </span>
                     <span className="mx-1.5">/</span>
                     <span>{t("mainApp.kpiDueSubDue", { count: progress.dueCount })}</span>
+                  </div>
+                </div>
+
+                {/* Col 2: Learn / Curriculum Progress */}
+                <div
+                  role="button"
+                  tabIndex={0}
+                  onClick={() => setActiveTab("learn")}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" || e.key === " ") setActiveTab("learn");
+                  }}
+                  className="cursor-pointer px-5 py-4 transition hover:bg-[var(--ps-raised)]/50"
+                >
+                  <div className="text-xs" style={{ color: "var(--ps-text-muted)" }}>
+                    {i18n.language.toLowerCase().startsWith("en") ? "Learn Progress" : "初学微课进度"}
+                  </div>
+                  <div className="mt-2 flex items-baseline gap-1.5">
+                    <span className="text-[28px] leading-none font-semibold tabular-nums">
+                      {learnCompletionPct}%
+                    </span>
+                  </div>
+                  <div className="mt-2 text-xs tabular-nums" style={{ color: "var(--ps-text-muted)" }}>
+                    {totalLessonsCount > 0 ? (
+                      <>
+                        <span style={{ color: totalPendingLessons > 0 ? "var(--ps-accent)" : "var(--ps-positive)" }}>
+                          {i18n.language.toLowerCase().startsWith("en")
+                            ? `${completedLessonsCount}/${totalLessonsCount} lessons`
+                            : `已通 ${completedLessonsCount}/${totalLessonsCount} 节`}
+                        </span>
+                        {totalPendingLessons > 0 && (
+                          <span className="ml-1.5">
+                            {i18n.language.toLowerCase().startsWith("en")
+                              ? `(${totalPendingLessons} left)`
+                              : `· 剩 ${totalPendingLessons} 节`}
+                          </span>
+                        )}
+                      </>
+                    ) : (
+                      <span>
+                        {i18n.language.toLowerCase().startsWith("en") ? "Create micro-lessons" : "点击前往新建微课"}
+                      </span>
+                    )}
                   </div>
                 </div>
 
@@ -1775,6 +1827,20 @@ function AppWorkspace({ activeTab, setActiveTab }: AppWorkspaceProps) {
                                   ? t("mainApp.learnStatusEmpty")
                                   : t("mainApp.learnStatusNone")}
                             </span>
+                            {hasLearnLessons && (
+                              <div className="mt-1.5 h-1.5 w-32 overflow-hidden rounded-full bg-[var(--ps-raised)]">
+                                <div
+                                  className="h-full rounded-full transition-all"
+                                  style={{
+                                    width: `${Math.round((course.completedLessonCount / course.lessonCount) * 100)}%`,
+                                    backgroundColor:
+                                      course.completedLessonCount >= course.lessonCount
+                                        ? "var(--ps-positive)"
+                                        : "var(--ps-accent)",
+                                  }}
+                                />
+                              </div>
+                            )}
                           </div>
 
                           <div className="col-span-3">

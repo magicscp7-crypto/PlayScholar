@@ -46,6 +46,21 @@ jobs:
           pnpm test
           cargo test --manifest-path src-tauri/Cargo.toml --bins --tests
 
+      - name: Extract release notes from git tag
+        id: notes
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        run: |
+          $tag = "${{ github.ref_name }}"
+          $msg = (git tag -l --format="%(contents)" $tag | Out-String).Trim()
+          if ([string]::IsNullOrWhiteSpace($msg)) {
+            $msg = "PlayScholar Windows release installer (NSIS / MSI) with signed auto-updater support."
+          }
+          $eof = "RELEASE_NOTES_EOF"
+          "body<<$eof" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          $msg | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          $eof | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+
       - name: Build Tauri Windows installers
         uses: tauri-apps/tauri-action@v0
         if: startsWith(github.ref, 'refs/tags/v')
@@ -56,6 +71,6 @@ jobs:
         with:
           tagName: ${{ github.ref_name }}
           releaseName: "PlayScholar ${{ github.ref_name }}"
-          releaseBody: "PlayScholar Windows release installer (NSIS / MSI) with signed auto-updater support. See README.md for details."
+          releaseBody: ${{ steps.notes.outputs.body }}
           releaseDraft: false
           prerelease: false

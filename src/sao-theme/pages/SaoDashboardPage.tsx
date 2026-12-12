@@ -52,18 +52,56 @@ export function SaoDashboardPage({
   const { i18n } = useTranslation();
   const isEn = i18n.language.toLowerCase().startsWith("en");
   const [search, setSearch] = useState("");
+  const [courseFilter, setCourseFilter] = useState<"all" | "learn" | "due" | "review">("all");
   const [coursePage, setCoursePage] = useState(1);
   const COURSES_PER_PAGE = 6;
   const [selectedCourseId, setSelectedCourseId] = useState<string | null>(null);
   const [revealedIds, setRevealedIds] = useState<Record<string, boolean>>({});
   const [gradingId, setGradingId] = useState<string | null>(null);
 
+  const totalLessons = useMemo(
+    () => courses.reduce((acc, c) => acc + c.lessonCount, 0),
+    [courses],
+  );
+  const completedLessons = useMemo(
+    () => courses.reduce((acc, c) => acc + c.completedLessonCount, 0),
+    [courses],
+  );
+  const pendingLessons = Math.max(0, totalLessons - completedLessons);
+  const learnPct = totalLessons > 0 ? Math.round((completedLessons / totalLessons) * 100) : 0;
+
+  const learnCoursesCount = useMemo(
+    () => courses.filter((c) => Boolean(c.learnDeckId) || c.lessonCount > 0).length,
+    [courses],
+  );
+  const dueCoursesCount = useMemo(
+    () => courses.filter((c) => c.reviewDueCount > 0).length,
+    [courses],
+  );
+  const reviewOnlyCoursesCount = Math.max(0, courses.length - learnCoursesCount);
+
   const visibleCourses = useMemo(() => {
     const q = search.trim().toLowerCase();
     return [...courses]
-      .sort((a, b) => b.reviewDueCount - a.reviewDueCount || b.reviewCardCount - a.reviewCardCount)
-      .filter((c) => !q || c.name.toLowerCase().includes(q) || (c.description || "").toLowerCase().includes(q));
-  }, [courses, search]);
+      .sort((a, b) => {
+        const aPending = Math.max(0, a.lessonCount - a.completedLessonCount);
+        const bPending = Math.max(0, b.lessonCount - b.completedLessonCount);
+        const aActive = a.reviewDueCount + aPending * 5;
+        const bActive = b.reviewDueCount + bPending * 5;
+        return (
+          bActive - aActive ||
+          b.lessonCount - a.lessonCount ||
+          b.reviewCardCount - a.reviewCardCount
+        );
+      })
+      .filter((c) => {
+        const hasLearn = Boolean(c.learnDeckId) || c.lessonCount > 0;
+        if (courseFilter === "learn" && !hasLearn) return false;
+        if (courseFilter === "due" && c.reviewDueCount <= 0) return false;
+        if (courseFilter === "review" && hasLearn) return false;
+        return !q || c.name.toLowerCase().includes(q) || (c.description || "").toLowerCase().includes(q);
+      });
+  }, [courses, search, courseFilter]);
 
   const history =
     progress.dailyHistory.length > 0
@@ -112,8 +150,8 @@ export function SaoDashboardPage({
             </div>
             <p className="text-xs" style={{ color: "var(--sao-text-sub)" }}>
               {isEn
-                ? `${progress.dueCount} due today · ${progress.reviewedToday} reviewed · ${progress.accuracyPct}% accuracy`
-                : `今日待复习 ${progress.dueCount} 张 · 已完成 ${progress.reviewedToday} 次 · 正确率 ${progress.accuracyPct}%`}
+                ? `${progress.dueCount} due today · ${completedLessons}/${totalLessons} micro-lessons · ${progress.reviewedToday} reviewed · ${progress.accuracyPct}% accuracy`
+                : `今日待复习 ${progress.dueCount} 张 · 初学微课 ${completedLessons}/${totalLessons} 节 · 今日已完成 ${progress.reviewedToday} 次 · 正确率 ${progress.accuracyPct}%`}
             </p>
           </div>
 
@@ -139,8 +177,8 @@ export function SaoDashboardPage({
           </div>
         </div>
 
-        {/* 4 Telemetry Gauges */}
-        <div className="mt-5 grid grid-cols-2 gap-3 lg:grid-cols-4">
+        {/* 5 Telemetry Gauges (Dual-Track: Review + Learn) */}
+        <div className="mt-5 grid grid-cols-2 gap-3 lg:grid-cols-5">
           {[
             {
               label: isEn ? "Due Today" : "今日待复习",
@@ -148,6 +186,22 @@ export function SaoDashboardPage({
               sub: isEn ? `${progress.newCards} new` : `含新卡 ${progress.newCards}`,
               tone: "cyan" as const,
               pct: Math.min(100, Math.round((progress.reviewedToday / Math.max(1, progress.reviewedToday + progress.dueCount)) * 100)),
+              onClick: undefined as (() => void) | undefined,
+            },
+            {
+              label: isEn ? "Learn Progress" : "初学微课进度",
+              val: totalLessons > 0 ? `${learnPct}%` : "0%",
+              sub:
+                totalLessons > 0
+                  ? isEn
+                    ? `${completedLessons}/${totalLessons} (${pendingLessons} left)`
+                    : `已通 ${completedLessons}/${totalLessons} 节`
+                  : isEn
+                    ? "Create lessons"
+                    : "去新建微课",
+              tone: pendingLessons > 0 ? ("gold" as const) : ("green" as const),
+              pct: learnPct,
+              onClick: () => onNavigateTab("learn"),
             },
             {
               label: isEn ? "Mastery" : "整体掌握度",
@@ -155,6 +209,7 @@ export function SaoDashboardPage({
               sub: `${progress.masteredCards} / ${progress.totalCards}`,
               tone: "cyan" as const,
               pct: masteryPct,
+              onClick: undefined as (() => void) | undefined,
             },
             {
               label: isEn ? "Accuracy" : "复习正确率",
@@ -162,6 +217,7 @@ export function SaoDashboardPage({
               sub: isEn ? `${progress.totalReviews} reviews` : `累计 ${progress.totalReviews} 次`,
               tone: "green" as const,
               pct: progress.accuracyPct,
+              onClick: undefined as (() => void) | undefined,
             },
             {
               label: isEn ? "Flagged" : "标红难点",
@@ -169,9 +225,16 @@ export function SaoDashboardPage({
               sub: isEn ? `${progress.streakDays}d streak` : `连续 ${progress.streakDays} 天`,
               tone: progress.flaggedCount > 0 ? ("red" as const) : ("cyan" as const),
               pct: Math.min(100, progress.streakDays * 10),
+              onClick: progress.flaggedCount > 0 ? () => onNavigateTab("postMatch") : undefined,
             },
           ].map((m) => (
-            <div key={m.label} className="sao-glass-tile p-3.5">
+            <div
+              key={m.label}
+              onClick={m.onClick}
+              role={m.onClick ? "button" : undefined}
+              tabIndex={m.onClick ? 0 : undefined}
+              className={`sao-glass-tile p-3.5 ${m.onClick ? "cursor-pointer transition hover:border-[var(--sao-gold-bright)]" : ""}`}
+            >
               <div className="text-[11px]" style={{ color: "var(--sao-text-muted)" }}>
                 {m.label}
               </div>
@@ -195,7 +258,7 @@ export function SaoDashboardPage({
         <SaoHoloPanel className="space-y-4 p-5 lg:col-span-7">
           <SaoSectionTitle
             title={isEn ? "Floor / Course Progression" : "课程楼层攻略进度"}
-            subtitle={isEn ? "Select a course bar to unfold tactical actions" : "点击任意课程条目展开快捷战术操作"}
+            subtitle={isEn ? "Dual-track progress for Learn micro-lessons and FSRS Review" : "同步追踪每门课的「初学微课」与「FSRS 复习」双轨进度"}
             right={
               <SaoInput
                 value={search}
@@ -209,9 +272,33 @@ export function SaoDashboardPage({
             }
           />
 
+          {/* Course Track Filter Bar */}
+          <div className="flex flex-wrap items-center gap-1.5">
+            {(
+              [
+                ["all", isEn ? `All (${courses.length})` : `全部 (${courses.length})`],
+                ["learn", isEn ? `Learn (${learnCoursesCount})` : `初学微课 (${learnCoursesCount})`],
+                ["due", isEn ? `Due (${dueCoursesCount})` : `待复习 (${dueCoursesCount})`],
+                ["review", isEn ? `Review Only (${reviewOnlyCoursesCount})` : `纯复习 (${reviewOnlyCoursesCount})`],
+              ] as const
+            ).map(([id, lbl]) => (
+              <SaoActionBtn
+                key={id}
+                size="sm"
+                variant={courseFilter === id ? "gold" : "default"}
+                onClick={() => {
+                  setCourseFilter(id);
+                  setCoursePage(1);
+                }}
+              >
+                {lbl}
+              </SaoActionBtn>
+            ))}
+          </div>
+
           {visibleCourses.length === 0 ? (
             <div className="border border-dashed p-6 text-center text-xs" style={{ borderColor: "var(--sao-border)", color: "var(--sao-text-muted)" }}>
-              {isEn ? "No courses yet. Import a deck or courseware to start." : "暂无课程，前往「牌组晶库」或「课件核对」导入内容。"}
+              {isEn ? "No matching courses." : "当前筛选下暂无课程，可切换筛选或导入新内容。"}
             </div>
           ) : (
             (() => {
@@ -226,10 +313,21 @@ export function SaoDashboardPage({
                   {pagedCourses.map((course, idx) => {
                     const globalIdx = (safeCoursePage - 1) * COURSES_PER_PAGE + idx;
                     const expanded = selectedCourseId === course.id;
-                    const pct =
+                    const hasLearn = course.lessonCount > 0 || Boolean(course.learnDeckId);
+                    const hasReview = course.reviewCardCount > 0;
+                    const coursePendingLessons = Math.max(0, course.lessonCount - course.completedLessonCount);
+                    const courseLearnPct =
+                      course.lessonCount > 0
+                        ? Math.round((course.completedLessonCount / course.lessonCount) * 100)
+                        : 0;
+                    const courseReviewPct =
                       course.reviewCardCount > 0
                         ? Math.round(((course.reviewCardCount - course.reviewDueCount) / course.reviewCardCount) * 100)
-                        : 100;
+                        : 0;
+                    const learnDeck = course.learnDeckId
+                      ? decks.find((d) => d.id === course.learnDeckId)
+                      : undefined;
+
                     return (
                       <div
                         key={course.id}
@@ -246,32 +344,94 @@ export function SaoDashboardPage({
                             playSaoOpen();
                             setSelectedCourseId(expanded ? null : course.id);
                           }}
-                          className="flex w-full items-center justify-between gap-3 px-4 py-3 text-left"
+                          className="w-full space-y-2.5 px-4 py-3 text-left"
                         >
-                          <div className="flex min-w-0 items-center gap-3">
-                            <span className="font-mono text-xs font-bold" style={{ color: "var(--sao-cyan)" }}>
-                              F{String(globalIdx + 1).padStart(2, "0")}
-                            </span>
-                            <div className="min-w-0">
-                              <div className="truncate text-xs font-bold" style={{ color: "var(--sao-text)" }}>
-                                {course.name}
+                          <div className="flex items-center justify-between gap-3">
+                            <div className="flex min-w-0 items-center gap-3">
+                              <span className="font-mono text-xs font-bold" style={{ color: "var(--sao-cyan)" }}>
+                                F{String(globalIdx + 1).padStart(2, "0")}
+                              </span>
+                              <div className="min-w-0">
+                                <div className="truncate text-xs font-bold" style={{ color: "var(--sao-text)" }}>
+                                  {course.name}
+                                </div>
+                                <div className="mt-0.5 font-mono text-[10px]" style={{ color: "var(--sao-text-sub)" }}>
+                                  {hasLearn
+                                    ? isEn
+                                      ? `Learn ${course.completedLessonCount}/${course.lessonCount} lessons${learnDeck && learnDeck.cardCount > 0 ? ` (${learnDeck.cardCount} checks)` : ""}`
+                                      : `初学 ${course.completedLessonCount}/${course.lessonCount} 节${learnDeck && learnDeck.cardCount > 0 ? `（含 ${learnDeck.cardCount} 随堂卡）` : ""}`
+                                    : isEn
+                                      ? "No micro-lessons"
+                                      : "暂无初学微课"}
+                                  {" · "}
+                                  {hasReview
+                                    ? isEn
+                                      ? `Review ${course.reviewCardCount} cards`
+                                      : `复习 ${course.reviewCardCount} 卡`
+                                    : isEn
+                                      ? "No review cards"
+                                      : "暂无复习卡"}
+                                </div>
                               </div>
-                              <div className="mt-0.5 font-mono text-[10px]" style={{ color: "var(--sao-text-sub)" }}>
-                                {course.reviewCardCount} {isEn ? "cards" : "卡"} · {course.lessonCount} {isEn ? "lessons" : "微课"}
-                              </div>
+                            </div>
+
+                            <div className="flex shrink-0 flex-wrap items-center justify-end gap-1.5">
+                              {course.lessonCount > 0 && (
+                                <SaoBadge tone={coursePendingLessons > 0 ? "cyan" : "green"}>
+                                  {coursePendingLessons > 0
+                                    ? isEn
+                                      ? `${coursePendingLessons} LESSONS`
+                                      : `初学剩 ${coursePendingLessons} 节`
+                                    : isEn
+                                      ? "LEARN DONE"
+                                      : "初学已通关"}
+                                </SaoBadge>
+                              )}
+                              {course.reviewDueCount > 0 && (
+                                <SaoBadge tone="gold">
+                                  {isEn ? `${course.reviewDueCount} DUE` : `待复习 ${course.reviewDueCount}`}
+                                </SaoBadge>
+                              )}
                             </div>
                           </div>
 
-                          <div className="flex shrink-0 items-center gap-3">
-                            {course.reviewDueCount > 0 && (
-                              <SaoBadge tone="gold">
-                                {course.reviewDueCount} {isEn ? "DUE" : "待刷"}
-                              </SaoBadge>
-                            )}
-                            <div className="hidden w-24 sm:block">
-                              <SaoHealthBar percent={pct} tone={course.reviewDueCount > 0 ? "gold" : "green"} />
+                          {/* Dual-track progress bars */}
+                          {(course.lessonCount > 0 || hasReview) && (
+                            <div className={`grid gap-2.5 ${course.lessonCount > 0 && hasReview ? "grid-cols-1 sm:grid-cols-2" : "grid-cols-1"}`}>
+                              {course.lessonCount > 0 && (
+                                <div className="space-y-1">
+                                  <div className="flex items-center justify-between font-mono text-[10px]">
+                                    <span style={{ color: "var(--sao-cyan)" }}>
+                                      {isEn ? "Learn Track" : "初学微课进度"}
+                                    </span>
+                                    <span style={{ color: "var(--sao-text-sub)" }}>
+                                      {course.completedLessonCount}/{course.lessonCount} ({courseLearnPct}%)
+                                    </span>
+                                  </div>
+                                  <SaoHealthBar
+                                    percent={courseLearnPct}
+                                    tone={coursePendingLessons > 0 ? "cyan" : "green"}
+                                  />
+                                </div>
+                              )}
+                              {hasReview && (
+                                <div className="space-y-1">
+                                  <div className="flex items-center justify-between font-mono text-[10px]">
+                                    <span style={{ color: "var(--sao-gold-bright)" }}>
+                                      {isEn ? "Review Track" : "FSRS 复习进度"}
+                                    </span>
+                                    <span style={{ color: "var(--sao-text-sub)" }}>
+                                      {course.reviewCardCount - course.reviewDueCount}/{course.reviewCardCount} ({courseReviewPct}%)
+                                    </span>
+                                  </div>
+                                  <SaoHealthBar
+                                    percent={courseReviewPct}
+                                    tone={course.reviewDueCount > 0 ? "gold" : "green"}
+                                  />
+                                </div>
+                              )}
                             </div>
-                          </div>
+                          )}
                         </button>
 
                         {expanded && (
@@ -279,12 +439,17 @@ export function SaoDashboardPage({
                             className="flex flex-wrap items-center justify-end gap-2 border-t px-4 py-2.5"
                             style={{ borderColor: "var(--sao-border)" }}
                           >
-                            <SaoActionBtn size="sm" variant="primary" onClick={() => onStartCourseReview(course)}>
-                              {isEn ? "Raid Due Cards" : "启动悬浮窗复习"}
-                            </SaoActionBtn>
+                            {hasReview && (
+                              <SaoActionBtn size="sm" variant="primary" onClick={() => onStartCourseReview(course)}>
+                                {isEn ? "Raid Due Cards" : "启动悬浮窗复习"}
+                              </SaoActionBtn>
+                            )}
                             <SaoActionBtn size="sm" variant="gold" onClick={() => onOpenOverlayLearn(course.id)}>
                               <SaoSwordLearnIcon className="h-3.5 w-3.5" />
                               <span>{isEn ? "Micro-Lesson" : "悬浮微课学习"}</span>
+                            </SaoActionBtn>
+                            <SaoActionBtn size="sm" onClick={() => onNavigateTab("learn")}>
+                              {isEn ? "Lesson Map" : "进入微课地图"}
                             </SaoActionBtn>
                             <SaoActionBtn size="sm" onClick={() => onNavigateTab("decks")}>
                               {isEn ? "Inspect Deck" : "管理卡片"}

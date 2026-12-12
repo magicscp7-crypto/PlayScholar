@@ -201,16 +201,18 @@ export function stripStepPrefix(raw: string): string {
 }
 
 const TEACH_MICRO_CARD_BUDGET_RULE = `
-【微卡字数硬性预算（必须直接装进 420px 悬浮窗且不出现滚动条）】
-- \`title\`: <= 10 words EN（<= 12 字中文）
-- \`hook\`: **1 句凝练话**（<= 25 words EN + \`\\n（<= 35 字中文）\`），**严禁**自带 \`💡\` 或 \`助学铺垫：\` 前缀！
-- \`analogy\`: **1 句凝练类比**（<= 25 words EN + \`\\n（<= 35 字中文）\`），若 \`hook\` 已点明直觉则可留空 \`""\`
-- \`microPrompt\`: **1 句短问**（<= 20 words EN + \`\\n（<= 30 字中文）\`）
-- \`microOptions\`: 恰好 2 个超短选项，每项 <= 10 words EN（<= 14 字中文）
-- \`microBridge\`: **1 句短过渡**（<= 18 words EN（<= 25 字中文））
-- \`bodyMarkdown\`: **最多 2–3 条短 bullet**（总计 <= 65 words EN），**严禁**自带 \`📌\`、\`课件核心：\` 或 \`核心原理：\` 前缀！（仅 \`module_synthesis\` 允许 1 张 <= 5 行的紧凑表格 + 1 个 <= 5 节点的 Mermaid 图）
-- \`workedExample\`: **1 条 1–2 行紧凑推演**（<= 35 words EN + \`\\n（<= 40 字中文）\`）
-- \`keyTakeaway\`: **1 句有力单行口诀**（<= 20 words EN（<= 25 字中文）），**严禁**自带 \`🔑\` 前缀！`;
+【微卡可读性与排版规范（紧凑清晰、禁止电报体硬砍字）】
+- \`title\`: <= 10 words EN（自然简明中文，不生造缩略词）
+- \`hook\`: **1 句通顺痛点引入**（<= 25 words EN + \`\\n（自然通顺的完整中文，约 20–45 字）\`），**严禁**自带 \`💡\` 或 \`助学铺垫：\` 前缀！
+- \`analogy\`: **1 句直观类比**（<= 25 words EN + \`\\n（自然完整中文）\`），若 \`hook\` 已够直观则可留空 \`""\`
+- \`microPrompt\`: **1 句短问**（<= 20 words EN + \`\\n（自然完整中文）\`）
+- \`microOptions\`: 恰好 2 个短选项，每项 \`English option（自然中文）\`
+- \`microBridge\`: **1 句清晰过渡**（<= 18 words EN + \`\\n（自然完整中文）\`）
+- \`bodyMarkdown\`: **最多 2–3 条要点**（每条必须以 \`- \` 开头，页码 \`[P.n]\` 放在 \`- \` 之后，**严禁**写成 \`[P.n] - \` 破坏列表渲染！），**必须逐条中英对齐**，例如：
+  \`- [P.16] English point 1 with key terms.\\n  （对应的自然完整中文解释 1，保留关键术语，严禁省略角色/条件）\\n- English point 2.\\n  （对应的自然完整中文解释 2）\`
+  **严禁**把多条英文的中文译文合并塞在最底部一个大括号里！**严禁**自带 \`📌\`、\`课件核心：\` 或 \`核心原理：\` 前缀！（仅 \`module_synthesis\` 允许 1 张 <= 5 行的紧凑表格 + 1 个 <= 5 节点的 Mermaid 图）
+- \`workedExample\`: **1 条 1–2 行紧凑推演**（<= 35 words EN + \`\\n（自然完整中文推演）\`）
+- \`keyTakeaway\`: **1 句完整易记的口诀/总结**（<= 20 words EN + \`\\n（自然完整中文，严禁为了省字数把“独立准备”砍成“独立备”、把“验证闭环”砍成“验闭环”等电报体！）\`），**严禁**自带 \`🔑\` 前缀！`;
 
 function buildTeachLanguageRule(prefs: StudyLanguagePrefs): string {
   const base = buildLanguageFormatInstruction(prefs);
@@ -221,16 +223,18 @@ function buildTeachLanguageRule(prefs: StudyLanguagePrefs): string {
   const isEnZh = prefs.targetLang === "en" && prefs.supportLang === "zh";
   const bilingualOrderDetail = isEnZh
     ? `
-【[Teach] / [Check] / [Boss] 双语先后铁律（目标语 EN 在前，辅助语 ZH 在后，与复习卡完全一致）】
+【[Teach] / [Check] / [Boss] 双语对照与自然中文铁律（目标语 EN 在前，辅助语 ZH 在后）】
 - 当目标语=英文、辅助语=中文时，**每一个字段**（包括 \`title\`、\`hook\`、\`analogy\`、\`microPrompt\`、\`microOptions\`、\`microBridge\`、\`bodyMarkdown\`、\`workedExample\`、\`keyTakeaway\`、以及 \`check_card\`/\`boss_card\` 的题干与选项）都必须 **英文在前、中文译文在后**：
-  - 陈述/讲解字段：\`English text\\n（中文译文）\`（有页码时写 \`[P.n] English text\\n（中文译文）\`）
+  - 单句字段（\`hook\` / \`analogy\` / \`workedExample\` / \`keyTakeaway\`）：\`English sentence\\n（自然通顺的完整中文译文）\`
+  - 多条列表字段（\`bodyMarkdown\`）：**必须逐条一一对应**——每一条 \`- [P.n] English bullet\` 紧跟下一行 \`  （该条的完整中文解释）\`，严禁把全部中文挤在最后一大段里！
+  - 中文质量硬要求：译文必须**主谓完整、语义忠实、读起来像母语老师讲课**；**严禁**机翻电报体（如“独立备”“验闭环”“核验准入”），**严禁**漏译英文中列出的核心角色、条件或对比项！
   - 选项（\`microOptions\` 与 \`options\`）：\`English option（中文译文）\`
   - 挖空（\`cloze\`）：\`[file P.n] English {{c1::term}}\\n中文：... ____ ...\`
-  - \`explanation\`：用简明中文解析并引用英文关键术语。
+  - \`explanation\`：用简明自然的中文解析并引用英文关键术语。
 - **严禁**写成「中文在前 + (English) 在括号里」的倒装格式！`
     : `
 【[Teach] / [Check] / [Boss] 双语先后铁律（目标语=${prefs.targetLang} 在前，辅助语=${prefs.supportLang} 在后）】
-- 每一个 \`[Teach]\`、\`[Check]\`、\`[Boss]\` 字段都必须把**目标语放前面**、**辅助译文放后面**（换行加 \`（...）\` 或同拉丁语系使用 \`||\` 分隔），严禁辅助语反客为主排在前面！`;
+- 每一个 \`[Teach]\`、\`[Check]\`、\`[Boss]\` 字段都必须把**目标语放前面**、**辅助译文放后面**（列表必须逐条对齐，使用自然完整语句，严禁电报体缩略语），严禁辅助语反客为主排在前面！`;
 
   return `${base}${bilingualOrderDetail}`;
 }
@@ -849,7 +853,7 @@ ${languageRuleBlock}
       "microOptions": ["Short option A（短选项A）", "Short option B（短选项B）"],
       "microAnswerIdx": 0,
       "microBridge": "One short bridge sentence (<=18 words EN)\\n（<=25字中文过渡）",
-      "bodyMarkdown": "[P.n] - Short bullet 1\\n- Short bullet 2\\n（<=65 words EN total，无📌/课件核心前缀）",
+      "bodyMarkdown": "- [P.n] English bullet 1\\n  （对应自然完整中文解释 1）\\n- English bullet 2\\n  （对应自然完整中文解释 2）",
       "workedExample": "[P.n] 1-2 line compact trace (<=35 words EN)\\n（<=40字中文推演）",
       "keyTakeaway": "One punchy 1-line rule (<=20 words EN)\\n（<=25字中文口诀）",
       "speechScript": "自然口语化语音讲解脚本",
@@ -1450,7 +1454,7 @@ ${languageRuleBlock}
           "microOptions": ["Option A", "Option B"],
           "microAnswerIdx": 0,
           "microBridge": "1 short bridge sentence",
-          "bodyMarkdown": "[P.n] - Short bullet 1\\n- Short bullet 2",
+          "bodyMarkdown": "- [P.n] English bullet 1\\n  （对应自然完整中文解释 1）\\n- English bullet 2\\n  （对应自然完整中文解释 2）",
           "workedExample": "[P.n] 1-2 line compact trace",
           "keyTakeaway": "1-line rule",
           "speechScript": "自然口语讲解稿",
@@ -1559,4 +1563,91 @@ export function buildInstantLocalLessonSteps(params: {
   }
 
   return steps;
+}
+
+/**
+ * Re-polishes already-generated micro-lesson steps so every English bullet / sentence
+ * is paired 1-to-1 with natural, complete Chinese (fixing telegraphic truncation & misaligned blocks)
+ * without altering step types, page provenance, or correct answers.
+ */
+export async function runPolishLessonBilingual(params: {
+  settings: AiSettings;
+  deckId: string;
+  lesson: CurriculumLessonRecord;
+  existingSteps: CurriculumStepRecord[];
+  langPrefs?: StudyLanguagePrefs;
+  bridgeTitle?: string;
+}): Promise<SaveStepInput[]> {
+  if (params.existingSteps.length === 0) return [];
+  const effectiveLangPrefs = params.langPrefs ?? loadStudyLanguagePrefs();
+  const languageRuleBlock = buildTeachLanguageRule(effectiveLangPrefs);
+
+  const snapshot = params.existingSteps.map((s) => ({
+    stepType: s.stepType,
+    cognitiveTier: s.cognitiveTier,
+    knowledgePointId: s.knowledgePointId ?? undefined,
+    pageNumber: s.pageNumber ?? params.lesson.pageStart ?? 1,
+    title: s.title,
+    hook: s.hook,
+    analogy: s.analogy,
+    microPrompt: s.microPrompt,
+    microOptions: s.microOptions,
+    microAnswerIdx: s.microAnswerIdx,
+    microBridge: s.microBridge,
+    bodyMarkdown: s.bodyMarkdown,
+    workedExample: s.workedExample,
+    keyTakeaway: s.keyTakeaway,
+    speechScript: s.speechScript,
+    card: s.card
+      ? {
+          knowledgePointId: s.card.knowledgePointId ?? undefined,
+          pageNumber: s.card.pageNumber,
+          cardType: s.card.cardType,
+          question: s.card.question,
+          clozeAnswer: s.card.clozeAnswer,
+          options: s.card.options,
+          correctOptionIndex: s.card.correctOptionIndex,
+          explanation: s.card.explanation,
+          speechQuestion: s.card.speechQuestion,
+          speechAnswer: s.card.speechAnswer,
+          importance: s.card.importance,
+        }
+      : null,
+  }));
+
+  const systemPrompt = `你是 PlayScholar 的双语微课润色专家。下方是一节已生成的微课《${params.lesson.title}》的全部步骤，其中部分中英文存在「中文整段堆在底部未逐条对应」「硬砍字成电报体（如“独立备”“验闭环”）」「[P.n] 放在 - 前面破坏列表」或漏译术语的问题。
+
+你的唯一任务：在**完全保留原有知识点、步骤顺序、\`stepType\`、\`cognitiveTier\`、\`pageNumber\`、\`knowledgePointId\` 以及题卡正确答案索引 (\`correctOptionIndex\`)** 的前提下，重写并优化所有文本字段的中英文对照质量！
+
+【核心润色标准】
+1. **\`bodyMarkdown\` 逐条中英对齐**：每条必须以 \`- \` 开头（页码 \`[P.n]\` 紧跟在 \`- \` 之后，严禁写成 \`[P.n] - \`），每一条英文要点正下方紧跟 \`  （该条的完整自然中文解释）\`，彻底拆散原来挤在底部的大括号汇总译文！
+2. **自然通顺中文**：严禁生造电报体缩略词（如“独立备”→“会前独立准备”，“验闭环”→“跟进验证闭环”），保留英文中提到的全部关键术语、角色与条件，读起来像大学助教自然讲解。
+3. **题卡对齐**：选择题的题干与 4 个选项保持「英文在前 + 自然中文译文在后」，挖空题保留 \`{{c1::...}}\` 标记不变。
+${TEACH_MICRO_CARD_BUDGET_RULE}
+${languageRuleBlock}
+
+严格只输出 JSON：\`{ "steps": [ ... ] }\`，数组长度必须与输入完全一致（共 ${snapshot.length} 步）。`;
+
+  return callAndParseJson({
+    settings: params.settings,
+    bridgeTitle: params.bridgeTitle ?? `✨ 优化中英对照 · ${params.lesson.title}`,
+    messages: [
+      { role: "system", content: systemPrompt },
+      {
+        role: "user",
+        content: `请润色优化以下 ${snapshot.length} 个步骤的中英文对照并返回完整 JSON：\n${JSON.stringify({ steps: snapshot }, null, 2)}`,
+      },
+    ],
+    parse: (raw) =>
+      parseLessonStepsResponse(raw, {
+        deckId: params.deckId,
+        groundingMode:
+          params.existingSteps[0]?.groundingMode === "topic"
+            ? "topic"
+            : "courseware_grounded",
+        documentId: params.lesson.documentId,
+        defaultPageNumber: params.lesson.pageStart ?? 1,
+        sourceTitle: params.lesson.title,
+      }),
+  });
 }

@@ -2146,11 +2146,12 @@ export function OverlayApp() {
         return;
       }
       if (currentCard.cardType === "mcq" && revealed && pendingGoodTimer) {
-        const cycleOrder: (Grade | null)[] = [null, Rating.Hard, Rating.Easy];
+        // Keep left-to-right visual button order: 困难 (1) -> 良好 (2) -> 简单 (3)
+        const cycleOrder: (Grade | null)[] = [Rating.Hard, null, Rating.Easy];
         setMcqGradeOverride((prev) => {
           const idx = cycleOrder.indexOf(prev);
           const nextIdx =
-            ((idx === -1 ? 0 : idx) + delta + cycleOrder.length) % cycleOrder.length;
+            ((idx === -1 ? 1 : idx) + delta + cycleOrder.length) % cycleOrder.length;
           const nextVal = cycleOrder[nextIdx];
           setFocusedIndex(nextVal === Rating.Hard ? 1 : nextVal === Rating.Easy ? 3 : 2);
           return nextVal;

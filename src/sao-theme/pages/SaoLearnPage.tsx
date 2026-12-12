@@ -5,6 +5,7 @@ import {
   runBatchLessonsGenerator,
   runCoursewareCurriculumPlanner,
   runCoursewareLessonGenerator,
+  runPolishLessonBilingual,
   runTopicLessonGenerator,
   runTopicSyllabusGenerator,
   type BatchLessonTarget,
@@ -439,6 +440,86 @@ export function SaoLearnPage({
     }
   };
 
+  const handlePolishSingleLesson = async (
+    lesson: CurriculumLessonRecord,
+    existingSteps: CurriculumStepRecord[],
+  ) => {
+    if (!effectiveDeckId || existingSteps.length === 0) return;
+    setBusyMsg(isEn ? `Polishing bilingual layout for "${lesson.title}"...` : `正在优化「${lesson.title}」中英对照排版...`);
+    setErrorMsg(null);
+    try {
+      const settings = await getAiSettings();
+      const polished = await runPolishLessonBilingual({
+        settings,
+        deckId: effectiveDeckId,
+        lesson,
+        existingSteps,
+      });
+      const saved = await saveLessonGeneratedContent(lesson.id, polished);
+      setSteps(saved);
+      await refreshOverview(effectiveDeckId);
+      onDataChanged();
+      playSaoConfirm();
+      flash(isEn ? "Bilingual layout polished!" : "本节中英对照已优化完成！");
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusyMsg(null);
+    }
+  };
+
+  const handlePolishModuleBilingual = async (moduleId: string) => {
+    if (!effectiveDeckId || !overview) return;
+    const mod = overview.modules.find((m) => m.id === moduleId);
+    if (!mod) return;
+    const readyLessons = mod.lessons.filter((l) => l.stepCount > 0);
+    if (readyLessons.length === 0) {
+      flash(isEn ? "No generated lessons to polish in this module." : "该模块暂无已生成微课可优化。");
+      return;
+    }
+    batchAbortRef.current = false;
+    setErrorMsg(null);
+    setBatchProgress({ done: 0, total: readyLessons.length });
+    try {
+      const settings = await getAiSettings();
+      let doneCount = 0;
+      for (const lesson of readyLessons) {
+        if (batchAbortRef.current) break;
+        setBusyMsg(
+          isEn
+            ? `Polishing ${doneCount + 1}/${readyLessons.length}: ${lesson.title}...`
+            : `正在优化中英对照 (${doneCount + 1}/${readyLessons.length})：${lesson.title}...`,
+        );
+        const existingSteps = await getLessonSteps(lesson.id);
+        if (existingSteps.length === 0) continue;
+        const polished = await runPolishLessonBilingual({
+          settings,
+          deckId: effectiveDeckId,
+          lesson,
+          existingSteps,
+          bridgeTitle: `✨ 优化中英对照 (${doneCount + 1}/${readyLessons.length}) · ${lesson.title}`,
+        });
+        await saveLessonGeneratedContent(lesson.id, polished);
+        doneCount += 1;
+        setBatchProgress({ done: doneCount, total: readyLessons.length });
+      }
+      await refreshOverview(effectiveDeckId);
+      onDataChanged();
+      playSaoConfirm();
+      flash(
+        isEn
+          ? `Polished bilingual text for ${doneCount} lessons!`
+          : `已优化本模块 ${doneCount} 节微课的中英对照！`,
+      );
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusyMsg(null);
+      setBatchProgress(null);
+      batchAbortRef.current = false;
+    }
+  };
+
   const openLesson = async (lesson: CurriculumLessonRecord, moduleTitle: string) => {
     playSaoClick();
     setErrorMsg(null);
@@ -802,7 +883,15 @@ export function SaoLearnPage({
               </SaoBadge>
               {currentStep.cognitiveTier && <SaoBadge tone="muted">{currentStep.cognitiveTier}</SaoBadge>}
             </div>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <SaoActionBtn
+                size="sm"
+                variant="primary"
+                disabled={Boolean(busyMsg)}
+                onClick={() => void handlePolishSingleLesson(activeLesson, steps)}
+              >
+                {isEn ? "✨ Polish Bilingual" : "✨ 优化本节中英对照"}
+              </SaoActionBtn>
               <SaoActionBtn
                 size="sm"
                 disabled={Boolean(busyMsg)}
@@ -969,30 +1058,48 @@ export function SaoLearnPage({
                           {mod.title}
                         </span>
                       </div>
-                      <div className="flex items-center gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
                         {(() => {
                           const modPending = mod.lessons.filter(
                             (l) => l.stepCount === 0 && l.status !== "completed",
                           ).length;
-                          if (modPending === 0) return null;
+                          const modReady = mod.lessons.filter((l) => l.stepCount > 0).length;
                           return (
                             <>
-                              <SaoActionBtn
-                                size="sm"
-                                variant="primary"
-                                disabled={Boolean(busyMsg)}
-                                onClick={() => void handleBatchGenerateLessons("module", "ai", mod.id)}
-                              >
-                                {isEn ? `⚡ Generate Module (${modPending})` : `⚡ 生成本模块 (${modPending} 节)`}
-                              </SaoActionBtn>
-                              <SaoActionBtn
-                                size="sm"
-                                variant="gold"
-                                disabled={Boolean(busyMsg)}
-                                onClick={() => void handleBatchGenerateLessons("module", "instant", mod.id)}
-                              >
-                                {isEn ? "⚡ Instant" : "⚡ 本地秒建"}
-                              </SaoActionBtn>
+                              {modReady > 0 && (
+                                <SaoActionBtn
+                                  size="sm"
+                                  disabled={Boolean(busyMsg)}
+                                  onClick={() => void handlePolishModuleBilingual(mod.id)}
+                                  title={
+                                    isEn
+                                      ? "Rewrite existing lessons in this module into clean, bullet-aligned natural bilingual text"
+                                      : "一键优化本模块已有微课的中英逐条对照与自然中文表述"
+                                  }
+                                >
+                                  {isEn ? `✨ Polish Bilingual (${modReady})` : `✨ 优化中英对照 (${modReady} 节)`}
+                                </SaoActionBtn>
+                              )}
+                              {modPending > 0 && (
+                                <>
+                                  <SaoActionBtn
+                                    size="sm"
+                                    variant="primary"
+                                    disabled={Boolean(busyMsg)}
+                                    onClick={() => void handleBatchGenerateLessons("module", "ai", mod.id)}
+                                  >
+                                    {isEn ? `⚡ Generate Module (${modPending})` : `⚡ 生成本模块 (${modPending} 节)`}
+                                  </SaoActionBtn>
+                                  <SaoActionBtn
+                                    size="sm"
+                                    variant="gold"
+                                    disabled={Boolean(busyMsg)}
+                                    onClick={() => void handleBatchGenerateLessons("module", "instant", mod.id)}
+                                  >
+                                    {isEn ? "⚡ Instant" : "⚡ 本地秒建"}
+                                  </SaoActionBtn>
+                                </>
+                              )}
                             </>
                           );
                         })()}
