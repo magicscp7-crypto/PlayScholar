@@ -157,6 +157,7 @@ import {
   type ThemeSettings,
 } from "../shared/preferences/theme";
 import { SaoOverlayHud } from "../sao-theme/overlay/SaoOverlayHud";
+import { VocabOverlayHud } from "./VocabOverlayHud";
 import {
   cardRecordToFsrs,
   computeExamDaysRemaining,
@@ -267,6 +268,18 @@ export function OverlayApp() {
   });
   const [cardFilter, setCardFilter] = useState<CardFilter>("all");
   const [overlayDeckIds, setOverlayDeckIds] = useState<string[]>(loadOverlayDeckIds);
+  const activeVocabDeck = useMemo(() => {
+    if (overlayDeckIds.length === 0) return null;
+    const selected = overlayDeckIds
+      .map((id) => decks.find((d) => d.id === id))
+      .filter((d): d is DeckRecord => Boolean(d));
+    if (selected.length > 0 && selected.every((d) => d.learningMode === "vocab")) {
+      return selected[0];
+    }
+    return null;
+  }, [overlayDeckIds, decks]);
+  const activeVocabDeckRef = useRef<DeckRecord | null>(null);
+  activeVocabDeckRef.current = activeVocabDeck;
   const [orderMode, setOrderMode] = useState<StudyOrderMode>(loadOverlayOrderMode);
   const [overlayStudyMode, setOverlayStudyMode] = useState<OverlayStudyMode>(loadOverlayStudyMode);
   const [curriculumPrefs, setCurriculumPrefs] =
@@ -2278,7 +2291,7 @@ export function OverlayApp() {
     let unlisten: (() => void) | undefined;
 
     void listen<string>("playscholar://hotkey-action", (event) => {
-      if (cancelled) return;
+      if (cancelled || activeVocabDeckRef.current) return;
       switch (event.payload) {
         case "choice0":
           actionRef.current.onChoice(0);
@@ -2462,6 +2475,27 @@ export function OverlayApp() {
     if (wheelBoundInRust || !currentCard || e.deltaY === 0) return;
     // Do not hijack wheel unless user explicitly bound wheel
   };
+
+  // Dedicated Vocab HUD Mode (supports both Editorial and SAO themes)
+  if (activeVocabDeck) {
+    return (
+      <VocabOverlayHud
+        deck={activeVocabDeck}
+        overlay={overlay}
+        isSao={resolveOverlayUiStyle(themeSettings) === "sao"}
+        cardRef={cardRef}
+        effectivelyUnlocked={effectivelyUnlocked}
+        hotkeyHints={{
+          flip: flipLabel,
+          lock: lockLabel,
+          panic: panicLabel,
+          undo: undoLabel,
+          replay: replayLabel,
+          choices: choiceLabels,
+        }}
+      />
+    );
+  }
 
   // Holographic HUD Mode (independent UI component, auto-synced with themeSettings)
   if (resolveOverlayUiStyle(themeSettings) === "sao") {

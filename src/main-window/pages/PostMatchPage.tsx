@@ -27,6 +27,7 @@ import { toggleCardFlag, upsertCard } from "../../shared/ipc/db";
 import { getPageImageDataUrl } from "../../shared/ipc/documents";
 import type { CardRecord, UpsertCardInput } from "../../shared/types";
 import { createOptionOrder } from "../../shared/utils/mcq";
+import { VocabMicroStoryCard } from "../components/VocabMicroStoryCard";
 
 interface PostMatchPageProps {
   flaggedCards: CardRecord[];
@@ -606,6 +607,8 @@ export function PostMatchPage({ flaggedCards, onRefresh }: PostMatchPageProps) {
           </div>
         )}
       </header>
+
+      {!drillActive && <VocabMicroStoryCard flaggedCards={flaggedCards} />}
 
       {drillActive ? (
         <div className="space-y-5">

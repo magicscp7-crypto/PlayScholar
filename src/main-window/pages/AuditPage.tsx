@@ -65,6 +65,16 @@ import {
   saveCurriculumOutline,
   saveLessonGeneratedContent,
 } from "../../shared/ipc/curriculum";
+import {
+  CARD_FORMAT_PRESETS,
+  getCardFormatPresetMeta,
+  loadManualBridgePrefs,
+  saveManualBridgePrefs,
+  selectKpsWithinCardBudget,
+  type CardGenMode,
+  type CardPriorityScope,
+  type ManualBridgePrefs,
+} from "../../shared/preferences/manualBridgePrefs";
 import { parseCoursewareFile } from "../pipeline/coursewareParser";
 import {
   runCoursewareCurriculumPlanner,
@@ -126,6 +136,12 @@ export function AuditPage({
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
   const [showExamContext, setShowExamContext] = useState(false);
+  const [showFormatPreset, setShowFormatPreset] = useState(false);
+  const [bridgePrefs, setBridgePrefs] = useState<ManualBridgePrefs>(() => loadManualBridgePrefs());
+  const updateBridgePrefs = (patch: Partial<ManualBridgePrefs>) => {
+    const saved = saveManualBridgePrefs({ ...bridgePrefs, ...patch });
+    setBridgePrefs(saved);
+  };
   const [examContext, setExamContext] = useState<DeckExamContext>({
     deckId: selectedDeckId || "starter_deck",
     teacherNotes: "",
@@ -199,11 +215,11 @@ export function AuditPage({
   const refreshActiveDoc = useCallback(async (docId: string) => {
     const [p, kps] = await Promise.all([
       listDocumentPages(docId),
-      listKnowledgePoints(docId),
+      listKnowledgePoints(docId, selectedReviewDeck?.id || targetDeckId || undefined),
     ]);
     setPages(p);
     setPoints(kps);
-  }, []);
+  }, [selectedReviewDeck?.id, targetDeckId]);
 
   const refreshDeckCards = useCallback(async () => {
     if (!targetDeckId) {
@@ -727,20 +743,31 @@ export function AuditPage({
 
   const handleRunStage2 = async (onlyUncovered = false) => {
     if (!activeDoc) return;
+    const currentPrefs = loadManualBridgePrefs();
+    const alreadyExistingCards = activePoints.reduce((acc, kp) => acc + kp.cardCount, 0);
     let pool = onlyUncovered
       ? activePoints.filter((kp) => kp.cardCount === 0)
       : activePoints;
 
-    // Respect studyDepth mode (default 'full' keeps 100% of active KPs!)
+    // Respect studyDepth mode if user narrowed it
     if (!onlyUncovered && examContext.studyDepth === "exam") {
       pool = pool.filter((kp) => ["S", "A", "B"].includes(kp.priorityTier || "B"));
     } else if (!onlyUncovered && examContext.studyDepth === "cram") {
       pool = pool.filter((kp) => ["S", "A"].includes(kp.priorityTier || "B"));
     }
 
-    const targetKps = pool;
+    const budgetRes = selectKpsWithinCardBudget(
+      pool,
+      currentPrefs,
+      onlyUncovered ? alreadyExistingCards : 0,
+    );
+    const targetKps = budgetRes.selected;
     if (targetKps.length === 0) {
-      setErrorMessage(t("auditPage.stage2NoMatchingKps"));
+      setErrorMessage(
+        budgetRes.remainingBudget === 0
+          ? `当前课件已达到单份制卡上限（${currentPrefs.maxCardsPerDoc} 张），请在「出题格式与题量控制」中调高上限。`
+          : t("auditPage.stage2NoMatchingKps"),
+      );
       return;
     }
 
@@ -751,7 +778,7 @@ export function AuditPage({
       let totalInserted = 0;
       let totalMissing = 0;
       let totalFixes = 0;
-      const batchSize = 8;
+      const batchSize = Math.max(4, Math.min(30, currentPrefs.kpsPerCardBatch || 12));
       const totalBatches = Math.ceil(targetKps.length / batchSize);
 
       for (let i = 0; i < targetKps.length; i += batchSize) {
@@ -775,6 +802,10 @@ export function AuditPage({
           batch,
           examContext,
           bridgeTitle,
+          undefined,
+          currentPrefs.cardGenMode,
+          currentPrefs.cardFormatPreset,
+          currentPrefs.includeAppliedCloze,
         );
         const count = await importCardsBatch(res.cards);
         totalInserted += count;
@@ -1013,6 +1044,162 @@ export function AuditPage({
           <span>{successMessage}</span>
         </div>
       )}
+
+      {/* Collapsible Card Output Format Preset, Volume Budget & Live Example */}
+      <section className="rounded-xl border border-[var(--ps-hairline-strong)] bg-[var(--ps-card)]">
+        <button
+          type="button"
+          onClick={() => setShowFormatPreset((v) => !v)}
+          className="flex w-full items-center justify-between px-4 py-3 text-left text-xs"
+        >
+          <div className="flex flex-wrap items-center gap-2">
+            <Sparkles className="h-4 w-4 text-[var(--ps-accent)]" />
+            <span className="font-medium text-[var(--ps-text)]">
+              API / 双轨制卡出题格式与题量控制
+            </span>
+            <span className="rounded border border-[var(--ps-hairline)] bg-[var(--ps-raised)] px-1.5 py-0.5 text-[10px] text-[var(--ps-accent)]">
+              {getCardFormatPresetMeta(bridgePrefs.cardFormatPreset).labelZh}
+            </span>
+            <span className="rounded border border-[var(--ps-hairline)] bg-[var(--ps-raised)] px-1.5 py-0.5 text-[10px] text-[var(--ps-text-secondary)]">
+              {bridgePrefs.maxCardsPerDoc > 0 ? `上限 ${bridgePrefs.maxCardsPerDoc} 题` : "题量不限"}
+            </span>
+          </div>
+          <span className="text-[11px] text-[var(--ps-text-muted)]">
+            {showFormatPreset ? "收起" : "展开设置与示例"}
+          </span>
+        </button>
+        {showFormatPreset && (() => {
+          const meta = getCardFormatPresetMeta(bridgePrefs.cardFormatPreset);
+          const ungenAll = activePoints.filter((kp) => kp.cardCount === 0);
+          const existingCards = activePoints.reduce((acc, kp) => acc + kp.cardCount, 0);
+          const est = selectKpsWithinCardBudget(ungenAll, bridgePrefs, existingCards);
+          return (
+            <div className="space-y-4 border-t border-[var(--ps-hairline)] px-4 py-3.5 text-xs">
+              <div className="space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-medium text-[var(--ps-text)]">1. 题量控制与考频筛选</span>
+                  <span className="rounded border border-[var(--ps-hairline)] bg-[var(--ps-accent-soft)] px-2 py-0.5 font-mono text-[11px] text-[var(--ps-accent)]">
+                    预计新出约 {est.estimatedCards} 题（选 {est.selected.length} / 剩 {ungenAll.length} 项）
+                  </span>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-[11px] text-[var(--ps-text-muted)]">题型:</span>
+                  {(
+                    [
+                      ["dual", "双轨（填空+选择）"],
+                      ["mcq_only", "仅选择题"],
+                      ["cloze_only", "仅填空卡"],
+                    ] as [CardGenMode, string][]
+                  ).map(([m, lbl]) => (
+                    <button
+                      key={m}
+                      type="button"
+                      onClick={() => updateBridgePrefs({ cardGenMode: m })}
+                      className={`rounded-md border px-2.5 py-1 text-[11px] font-medium transition ${
+                        bridgePrefs.cardGenMode === m
+                          ? "border-[var(--ps-accent)] bg-[var(--ps-accent-soft)] text-[var(--ps-accent)]"
+                          : "border-[var(--ps-hairline)] bg-[var(--ps-raised)] text-[var(--ps-text-secondary)]"
+                      }`}
+                    >
+                      {lbl}
+                    </button>
+                  ))}
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-[11px] text-[var(--ps-text-muted)]">考频:</span>
+                  {(
+                    [
+                      ["sa", "仅 S+A 高频冲刺"],
+                      ["sab", "S+A+B 重点均衡(推荐)"],
+                      ["all", "全部 S–D"],
+                    ] as [CardPriorityScope, string][]
+                  ).map(([scope, lbl]) => (
+                    <button
+                      key={scope}
+                      type="button"
+                      onClick={() => updateBridgePrefs({ cardPriorityScope: scope })}
+                      className={`rounded-md border px-2.5 py-1 text-[11px] font-medium transition ${
+                        bridgePrefs.cardPriorityScope === scope
+                          ? "border-[var(--ps-accent)] bg-[var(--ps-accent-soft)] text-[var(--ps-accent)]"
+                          : "border-[var(--ps-hairline)] bg-[var(--ps-raised)] text-[var(--ps-text-secondary)]"
+                      }`}
+                    >
+                      {lbl}
+                    </button>
+                  ))}
+                  <span className="ml-2 text-[11px] text-[var(--ps-text-muted)]">单份上限:</span>
+                  {([30, 60, 100, 0] as const).map((cap) => (
+                    <button
+                      key={cap}
+                      type="button"
+                      onClick={() => updateBridgePrefs({ maxCardsPerDoc: cap })}
+                      className={`rounded-md border px-2.5 py-1 text-[11px] font-medium transition ${
+                        bridgePrefs.maxCardsPerDoc === cap
+                          ? "border-[var(--ps-accent)] bg-[var(--ps-accent-soft)] text-[var(--ps-accent)]"
+                          : "border-[var(--ps-hairline)] bg-[var(--ps-raised)] text-[var(--ps-text-secondary)]"
+                      }`}
+                    >
+                      {cap === 0 ? "不限" : `${cap}题`}
+                    </button>
+                  ))}
+                </div>
+                {bridgePrefs.cardGenMode === "dual" && (
+                  <label className="inline-flex cursor-pointer items-center gap-2 text-[11px] text-[var(--ps-text-secondary)]">
+                    <input
+                      type="checkbox"
+                      checked={bridgePrefs.includeAppliedCloze}
+                      onChange={(e) => updateBridgePrefs({ includeAppliedCloze: e.target.checked })}
+                      className="accent-[var(--ps-accent)]"
+                    />
+                    <span>为 S/A 级考点额外加出 1 张「场景应用/反例挖空卡」（默认关闭，控制题量）</span>
+                  </label>
+                )}
+              </div>
+
+              <div className="space-y-2 border-t border-[var(--ps-hairline)] pt-3">
+                <div className="font-medium text-[var(--ps-text)]">2. 出题语言格式与示例</div>
+                <div className="flex flex-wrap gap-2">
+                  {CARD_FORMAT_PRESETS.map((preset) => (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      onClick={() => updateBridgePrefs({ cardFormatPreset: preset.id })}
+                      className={`rounded-lg border px-3 py-1.5 text-xs font-medium transition ${
+                        bridgePrefs.cardFormatPreset === preset.id
+                          ? "border-[var(--ps-accent)] bg-[var(--ps-accent-soft)] text-[var(--ps-accent)]"
+                          : "border-[var(--ps-hairline)] bg-[var(--ps-raised)] text-[var(--ps-text-secondary)] hover:text-[var(--ps-text)]"
+                      }`}
+                    >
+                      {preset.labelZh}
+                    </button>
+                  ))}
+                </div>
+                <p className="text-[11px] text-[var(--ps-text-muted)]">{meta.descZh}</p>
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <div className="space-y-1 rounded-lg border border-[var(--ps-hairline)] bg-[var(--ps-raised)] p-3 text-[11px]">
+                    <div className="font-medium text-[var(--ps-accent)]">填空卡示例（题干 → 答案）</div>
+                    <div className="whitespace-pre-line text-[var(--ps-text)]">{meta.clozeExample.question}</div>
+                    <div className="border-t border-[var(--ps-hairline)] pt-1 font-mono text-[var(--ps-positive)]">
+                      答案：{meta.clozeExample.answer}
+                    </div>
+                  </div>
+                  <div className="space-y-1 rounded-lg border border-[var(--ps-hairline)] bg-[var(--ps-raised)] p-3 text-[11px]">
+                    <div className="font-medium text-[var(--ps-accent)]">选择题示例（题干 → 选项）</div>
+                    <div className="whitespace-pre-line text-[var(--ps-text)]">{meta.mcqExample.question}</div>
+                    <div className="grid grid-cols-2 gap-1 pt-0.5 text-[10px] text-[var(--ps-text-secondary)]">
+                      {meta.mcqExample.options.map((opt, idx) => (
+                        <div key={idx} className="truncate">
+                          {String.fromCharCode(65 + idx)}. {opt}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          );
+        })()}
+      </section>
 
       {/* Collapsible Exam Evidence Context Panel (Teacher Notes + Syllabus + Past Exams + Study Depth) */}
       <section className="rounded-xl border border-[var(--ps-hairline-strong)] bg-[var(--ps-card)]">

@@ -2626,6 +2626,7 @@ mod tests {
                                     curriculum_locked: None,
                                     curriculum_retired: None,
                                     step_order: None,
+                                    vocab_meta_json: None,
                                 }),
                             },
                             SaveStepInput {
@@ -2668,6 +2669,7 @@ mod tests {
                                     curriculum_locked: None,
                                     curriculum_retired: None,
                                     step_order: None,
+                                    vocab_meta_json: None,
                                 }),
                             },
                         ],
@@ -2971,6 +2973,7 @@ mod tests {
                     curriculum_locked: None,
                     curriculum_retired: None,
                     step_order: None,
+                    vocab_meta_json: None,
                 }),
             }],
         )

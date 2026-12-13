@@ -184,9 +184,13 @@ export async function listDocumentPages(documentId: string): Promise<DocumentPag
 
 export async function listKnowledgePoints(
   documentId: string,
+  targetDeckId?: string,
 ): Promise<KnowledgePointRecord[]> {
   if (!isTauriRuntime()) return [];
-  return invoke<KnowledgePointRecord[]>("list_knowledge_points", { documentId });
+  return invoke<KnowledgePointRecord[]>("list_knowledge_points", {
+    documentId,
+    targetDeckId: targetDeckId ?? null,
+  });
 }
 
 export async function saveChunkAuditResult(params: {

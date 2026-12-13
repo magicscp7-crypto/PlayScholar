@@ -13,6 +13,7 @@ import {
   batchDeleteCards,
   batchMoveCards,
   createDeck,
+  createVocabDeck,
   deleteCard,
   deleteDeck,
   importApkgDeck,
@@ -24,6 +25,8 @@ import {
   upsertCard,
 } from "../../shared/ipc/db";
 import type { CardRecord, CardType, DeckRecord } from "../../shared/types";
+import { VocabDeckPanel } from "../../main-window/components/VocabDeckPanel";
+import { DEFAULT_VOCAB_DECK_CONFIG } from "../../shared/vocab/vocabMeta";
 import { SaoPlusCrossIcon, SaoTrashSlashIcon } from "../icons/SaoIcons";
 import { playSaoClick, playSaoConfirm } from "../sound";
 import {
@@ -148,6 +151,21 @@ export function SaoDecksPage({
     onDataChanged();
     playSaoConfirm();
     flash(isEn ? `Created deck "${name}"` : `已新建牌组「${name}」`);
+  };
+
+  const handleCreateVocabDeck = async () => {
+    const name = newDeckName.trim();
+    if (!name) return;
+    const created = await createVocabDeck({
+      name,
+      description: "",
+      vocabConfigJson: JSON.stringify(DEFAULT_VOCAB_DECK_CONFIG),
+    });
+    setNewDeckName("");
+    onSelectDeckId(created.id);
+    onDataChanged();
+    playSaoConfirm();
+    flash(isEn ? `Created vocab deck "${name}"` : `已新建词书「${name}」`);
   };
 
   const handleRenameDeck = async () => {
@@ -420,6 +438,10 @@ export function SaoDecksPage({
               <SaoPlusCrossIcon className="h-3.5 w-3.5" />
               <span>{isEn ? "Create" : "新建"}</span>
             </SaoActionBtn>
+            <SaoActionBtn size="sm" variant="gold" onClick={() => void handleCreateVocabDeck()}>
+              <SaoPlusCrossIcon className="h-3.5 w-3.5" />
+              <span>{isEn ? "New Vocab" : "新建词书"}</span>
+            </SaoActionBtn>
 
             {activeDeck && !renaming && (
               <SaoActionBtn
@@ -511,6 +533,17 @@ export function SaoDecksPage({
           </div>
         )}
       </SaoHoloPanel>
+
+      {/* Vocab Wordbook Panel when a vocab deck is active */}
+      {activeDeck?.learningMode === "vocab" && (
+        <SaoHoloPanel className="p-4">
+          <VocabDeckPanel
+            deck={activeDeck}
+            cards={cards.filter((c) => c.deckId === activeDeck.id)}
+            onRefresh={() => onDataChanged()}
+          />
+        </SaoHoloPanel>
+      )}
 
       {/* Quick Forge Card (Cloze & MCQ) */}
       <SaoHoloPanel className="space-y-3 p-5">

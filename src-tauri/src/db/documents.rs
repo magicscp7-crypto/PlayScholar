@@ -692,15 +692,23 @@ pub fn list_document_pages(
 pub fn list_knowledge_points(
     db: State<'_, DbState>,
     document_id: String,
+    target_deck_id: Option<String>,
 ) -> Result<Vec<KnowledgePointRecord>, String> {
     let conn = db.0.lock().unwrap_or_else(|e| e.into_inner());
+    let scoped_deck = target_deck_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && *s != "all")
+        .map(str::to_string);
     let mut stmt = conn
         .prepare(
             "SELECT
                 kp.id, kp.deck_id, kp.document_id, kp.page_number, kp.category,
                 kp.title, kp.summary, kp.source_excerpt, kp.status,
                 kp.grounding_status, kp.grounding_score, kp.importance,
-                (SELECT COUNT(*) FROM cards c WHERE c.knowledge_point_id = kp.id) AS card_count,
+                (SELECT COUNT(*) FROM cards c
+                  WHERE c.knowledge_point_id = kp.id
+                    AND c.deck_id = COALESCE(?2, kp.deck_id)) AS card_count,
                 kp.priority_tier, kp.priority_reason, kp.exam_evidence
              FROM knowledge_points kp
              WHERE kp.document_id = ?1
@@ -708,7 +716,7 @@ pub fn list_knowledge_points(
         )
         .map_err(|e| e.to_string())?;
     let rows = stmt
-        .query_map(params![&document_id], |r| {
+        .query_map(params![&document_id, &scoped_deck], |r| {
             Ok(KnowledgePointRecord {
                 id: r.get(0)?,
                 deck_id: r.get(1)?,

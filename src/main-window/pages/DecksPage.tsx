@@ -20,6 +20,8 @@ import {
 import { HelpTip } from "../../shared/components/HelpTip";
 import { RichText } from "../../shared/components/RichText";
 import { PaginationBar, usePagination } from "../../shared/components/PaginationBar";
+import { VocabDeckPanel } from "../components/VocabDeckPanel";
+import { DEFAULT_VOCAB_DECK_CONFIG } from "../../shared/vocab/vocabMeta";
 import {
   exportDeckToAnkiTsv,
   exportDeckToCsv,
@@ -42,6 +44,7 @@ import {
 } from "../../shared/ipc/curriculum";
 import {
   createDeck,
+  createVocabDeck,
   deleteCard,
   deleteDeck,
   importApkgDeck,
@@ -107,6 +110,8 @@ export function DecksPage({
   >("all");
   const [confirmDeleteCardId, setConfirmDeleteCardId] = useState<string | null>(null);
   const [newDeckName, setNewDeckName] = useState("");
+  const [newDeckKind, setNewDeckKind] = useState<"review" | "vocab">("review");
+  const [newVocabLang, setNewVocabLang] = useState("en");
   const [showNewDeckBar, setShowNewDeckBar] = useState(false);
   const [showEditor, setShowEditor] = useState(false);
   const [showImporter, setShowImporter] = useState(false);
@@ -441,8 +446,18 @@ export function DecksPage({
   const handleCreateDeck = async () => {
     const name = newDeckName.trim();
     if (!name) return;
-    const created = await createDeck({ name });
+    const created =
+      newDeckKind === "vocab"
+        ? await createVocabDeck({
+            name,
+            vocabConfigJson: JSON.stringify({
+              ...DEFAULT_VOCAB_DECK_CONFIG,
+              targetLang: newVocabLang,
+            }),
+          })
+        : await createDeck({ name });
     setNewDeckName("");
+    setNewDeckKind("review");
     setShowNewDeckBar(false);
     await onRefresh();
     onSelectDeck(created.id);
@@ -784,6 +799,45 @@ export function DecksPage({
                 placeholder={t("decks.deckNamePlaceholder")}
                 className="h-9 w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-[var(--ps-accent)] focus-visible:outline-none"
               />
+            </div>
+            <div className="flex flex-wrap items-center gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setNewDeckKind("review")}
+                className={`rounded-lg border px-2.5 py-1 text-xs font-medium ${
+                  newDeckKind === "review"
+                    ? "border-[var(--ps-accent)] bg-[var(--ps-accent)]/15 text-[var(--ps-accent)]"
+                    : "border-zinc-800 text-zinc-400"
+                }`}
+              >
+                普通复习卡组
+              </button>
+              <button
+                type="button"
+                onClick={() => setNewDeckKind("vocab")}
+                className={`rounded-lg border px-2.5 py-1 text-xs font-medium ${
+                  newDeckKind === "vocab"
+                    ? "border-[var(--ps-accent)] bg-[var(--ps-accent)]/15 text-[var(--ps-accent)]"
+                    : "border-zinc-800 text-zinc-400"
+                }`}
+              >
+                背单词词书 (Vocab)
+              </button>
+              {newDeckKind === "vocab" && (
+                <select
+                  value={newVocabLang}
+                  onChange={(e) => setNewVocabLang(e.target.value)}
+                  className="rounded-lg border border-zinc-800 bg-zinc-950 px-2 py-1 text-xs text-zinc-100"
+                >
+                  <option value="en">英语 (EN)</option>
+                  <option value="ja">日语 (JA)</option>
+                  <option value="ko">韩语 (KO)</option>
+                  <option value="de">德语 (DE)</option>
+                  <option value="fr">法语 (FR)</option>
+                  <option value="es">西语 (ES)</option>
+                  <option value="ru">俄语 (RU)</option>
+                </select>
+              )}
             </div>
             <div className="flex justify-end gap-2 pt-1">
               <button
@@ -1668,7 +1722,13 @@ export function DecksPage({
 
       {/* Card List */}
       <div data-tour="decks-card-list">
-      {reviewDecks.length === 0 ? (
+      {activeDeck?.learningMode === "vocab" ? (
+        <VocabDeckPanel
+          deck={activeDeck}
+          cards={cards.filter((c) => c.deckId === activeDeck.id)}
+          onRefresh={onRefresh}
+        />
+      ) : reviewDecks.length === 0 ? (
         <div className="ps-surface-card border-dashed p-8 text-center text-xs text-[var(--ps-text-muted)]">
           {t("decksPage.noDecksHint")}
         </div>

@@ -6,7 +6,36 @@ export type GamepadChord = "lb_rb" | "back_start";
 export type CardType = "cloze" | "mcq";
 export type CardFilter = "all" | "mcq" | "cloze";
 export type CognitiveTier = "C1" | "C2" | "C3" | "C4" | "C5";
-export type DeckLearningMode = "review" | "curriculum";
+export type DeckLearningMode = "review" | "curriculum" | "vocab";
+export type VocabDrillMode = "mcq" | "flashcard" | "listen" | "context_cloze";
+export type VocabQueueOrder = "interleaved" | "review_first";
+
+export interface VocabDeckConfig {
+  targetLang: string;
+  supportLang: string;
+  dailyNewLimit: number;
+  dailyNewBonusDate?: string | null;
+  dailyNewBonusCount?: number;
+  queueOrder: VocabQueueOrder;
+  defaultDrillMode: VocabDrillMode;
+  autoSpeakExampleOnReveal: boolean;
+  preferredVoice?: string;
+}
+
+export interface VocabCardMeta {
+  word: string;
+  reading?: string;
+  phonetic?: string;
+  pos?: string;
+  meaning: string;
+  detailedMeaning?: string;
+  example?: string;
+  exampleTranslation?: string;
+  confusables?: string;
+  audioFile?: string;
+  exampleAudioFile?: string;
+  frequencyRank?: number;
+}
 export type DeckKind = "review" | "learn";
 export type CurriculumTrack = "intuition" | "engineering" | "math_rigor";
 export type CurriculumScale = "quick" | "standard" | "deep";
@@ -149,6 +178,7 @@ export interface DeckRecord {
   createdAt: string;
   learningMode?: DeckLearningMode;
   curriculumMetaJson?: string;
+  vocabConfigJson?: string;
   unlockedCardCount?: number;
   lessonCount?: number;
   completedLessonCount?: number;
@@ -206,6 +236,7 @@ export interface CardRecord {
   curriculumLocked?: boolean;
   curriculumRetired?: boolean;
   stepOrder?: number;
+  vocabMetaJson?: string;
 }
 
 export interface UpsertCardInput {
@@ -229,6 +260,7 @@ export interface UpsertCardInput {
   curriculumLocked?: boolean;
   curriculumRetired?: boolean;
   stepOrder?: number;
+  vocabMetaJson?: string;
 }
 
 export interface CurriculumLessonRecord {

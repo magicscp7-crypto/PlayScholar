@@ -61,6 +61,7 @@ pub struct DeckRecord {
     pub created_at: String,
     pub learning_mode: String,
     pub curriculum_meta_json: String,
+    pub vocab_config_json: String,
     pub unlocked_card_count: i64,
     pub lesson_count: i64,
     pub completed_lesson_count: i64,
@@ -122,6 +123,7 @@ pub struct CardRecord {
     pub curriculum_locked: bool,
     pub curriculum_retired: bool,
     pub step_order: i64,
+    pub vocab_meta_json: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -152,6 +154,8 @@ pub struct UpsertCardInput {
     pub curriculum_retired: Option<bool>,
     #[serde(default)]
     pub step_order: Option<i64>,
+    #[serde(default)]
+    pub vocab_meta_json: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -221,7 +225,7 @@ pub struct StudyProgressSummary {
     pub daily_history: Vec<DailyReviewPoint>,
 }
 
-fn emit_data_changed(app: &AppHandle) {
+pub(crate) fn emit_data_changed(app: &AppHandle) {
     let _ = app.emit(DATA_CHANGED_EVENT, ());
 }
 
@@ -353,6 +357,40 @@ pub fn init_schema(conn: &Connection) -> Result<(), String> {
             [],
         )
         .map_err(|e| format!("Failed adding learning_steps to cards: {e}"))?;
+    }
+
+    // Idempotent additive migrations for Vocab Mode (decks.vocab_config_json, cards.vocab_meta_json, review_logs.was_new)
+    let table_has_col = |table: &str, col: &str| -> bool {
+        conn.prepare(&format!("PRAGMA table_info({table})"))
+            .and_then(|mut stmt| {
+                let cols: Vec<String> = stmt
+                    .query_map([], |r| r.get::<_, String>(1))?
+                    .filter_map(|r| r.ok())
+                    .collect();
+                Ok(cols.iter().any(|c| c == col))
+            })
+            .unwrap_or(false)
+    };
+    if !table_has_col("decks", "vocab_config_json") {
+        conn.execute(
+            "ALTER TABLE decks ADD COLUMN vocab_config_json TEXT NOT NULL DEFAULT '{}'",
+            [],
+        )
+        .map_err(|e| format!("Failed adding vocab_config_json to decks: {e}"))?;
+    }
+    if !table_has_col("cards", "vocab_meta_json") {
+        conn.execute(
+            "ALTER TABLE cards ADD COLUMN vocab_meta_json TEXT NOT NULL DEFAULT ''",
+            [],
+        )
+        .map_err(|e| format!("Failed adding vocab_meta_json to cards: {e}"))?;
+    }
+    if !table_has_col("review_logs", "was_new") {
+        conn.execute(
+            "ALTER TABLE review_logs ADD COLUMN was_new INTEGER NOT NULL DEFAULT 0",
+            [],
+        )
+        .map_err(|e| format!("Failed adding was_new to review_logs: {e}"))?;
     }
 
     profiles::init_profiles_table(conn)?;
@@ -580,6 +618,7 @@ pub(crate) fn row_to_card(row: &rusqlite::Row<'_>) -> rusqlite::Result<CardRecor
         curriculum_locked: row.get::<_, Option<i64>>(31)?.unwrap_or(0) != 0,
         curriculum_retired: row.get::<_, Option<i64>>(32)?.unwrap_or(0) != 0,
         step_order: row.get::<_, Option<i64>>(33)?.unwrap_or(0),
+        vocab_meta_json: row.get::<_, Option<String>>(34)?.unwrap_or_default(),
     })
 }
 
@@ -589,7 +628,8 @@ pub(crate) const CARD_SELECT_COLS: &str = "
     explanation, speech_question, speech_answer,
     fsrs_state, due_at, stability, difficulty, elapsed_days, scheduled_days,
     reps, lapses, last_review, suspended, flagged_for_review, buried_until, created_at, document_id,
-    importance, learning_steps, lesson_id, cognitive_tier, curriculum_locked, curriculum_retired, step_order
+    importance, learning_steps, lesson_id, cognitive_tier, curriculum_locked, curriculum_retired, step_order,
+    COALESCE(vocab_meta_json, '')
 ";
 
 const DECK_SELECT_EXPR: &str = "
@@ -609,7 +649,8 @@ const DECK_SELECT_EXPR: &str = "
         (SELECT COUNT(*) FROM curriculum_lessons l WHERE l.deck_id = d.id) AS lesson_count,
         (SELECT COUNT(*) FROM curriculum_lessons l WHERE l.deck_id = d.id AND l.status = 'completed') AS completed_lesson_count,
         COALESCE(d.course_id, '') AS course_id,
-        COALESCE(d.deck_kind, 'review') AS deck_kind
+        COALESCE(d.deck_kind, 'review') AS deck_kind,
+        COALESCE(d.vocab_config_json, '{}') AS vocab_config_json
      FROM decks d
 ";
 
@@ -631,6 +672,7 @@ fn row_to_deck(row: &rusqlite::Row<'_>) -> rusqlite::Result<DeckRecord> {
         completed_lesson_count: row.get(13)?,
         course_id: row.get(14)?,
         deck_kind: row.get(15)?,
+        vocab_config_json: row.get::<_, Option<String>>(16)?.unwrap_or_else(|| "{}".to_string()),
     })
 }
 
@@ -891,10 +933,155 @@ pub fn create_deck(
         created_at: now,
         learning_mode: "review".to_string(),
         curriculum_meta_json: "{}".to_string(),
+        vocab_config_json: "{}".to_string(),
         unlocked_card_count: 0,
         lesson_count: 0,
         completed_lesson_count: 0,
     })
+}
+
+#[tauri::command]
+pub fn create_vocab_deck(
+    app: AppHandle,
+    db: State<'_, DbState>,
+    name: String,
+    description: Option<String>,
+    vocab_config_json: Option<String>,
+) -> Result<DeckRecord, String> {
+    let conn = db.0.lock().unwrap_or_else(|e| e.into_inner());
+    let id = generate_id("vdeck");
+    let course_id = curriculum::unique_course_id(&conn, &id)?;
+    let now = Utc::now().to_rfc3339();
+    let desc = description.unwrap_or_default();
+    let cfg_json = vocab_config_json
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "{}".to_string());
+
+    conn.execute(
+        "INSERT INTO courses (id, name, description, exam_date, crunch_mode, created_at)
+         VALUES (?1, ?2, ?3, NULL, 0, ?4)",
+        params![&course_id, &name, &desc, &now],
+    )
+    .map_err(|e| e.to_string())?;
+
+    conn.execute(
+        "INSERT INTO decks (id, name, description, exam_date, crunch_mode, created_at, course_id, deck_kind, learning_mode, vocab_config_json)
+         VALUES (?1, ?2, ?3, NULL, 0, ?4, ?5, 'review', 'vocab', ?6)",
+        params![&id, &name, &desc, &now, &course_id, &cfg_json],
+    )
+    .map_err(|e| e.to_string())?;
+
+    emit_data_changed(&app);
+    Ok(DeckRecord {
+        id,
+        course_id,
+        deck_kind: "review".to_string(),
+        name,
+        description: desc,
+        exam_date: None,
+        crunch_mode: false,
+        card_count: 0,
+        due_count: 0,
+        mastered_count: 0,
+        created_at: now,
+        learning_mode: "vocab".to_string(),
+        curriculum_meta_json: "{}".to_string(),
+        vocab_config_json: cfg_json,
+        unlocked_card_count: 0,
+        lesson_count: 0,
+        completed_lesson_count: 0,
+    })
+}
+
+#[tauri::command]
+pub fn update_vocab_deck_config(
+    app: AppHandle,
+    db: State<'_, DbState>,
+    deck_id: String,
+    vocab_config_json: String,
+) -> Result<DeckRecord, String> {
+    let conn = db.0.lock().unwrap_or_else(|e| e.into_inner());
+    conn.execute(
+        "UPDATE decks SET vocab_config_json = ?1 WHERE id = ?2",
+        params![&vocab_config_json, &deck_id],
+    )
+    .map_err(|e| e.to_string())?;
+    let deck = load_deck_record(&conn, &deck_id)?;
+    emit_data_changed(&app);
+    Ok(deck)
+}
+
+#[tauri::command]
+pub fn get_vocab_daily_new_counts(
+    db: State<'_, DbState>,
+) -> Result<std::collections::HashMap<String, i64>, String> {
+    let conn = db.0.lock().unwrap_or_else(|e| e.into_inner());
+    let (start_utc, end_utc) = local_day_bounds_utc(Local::now().date_naive());
+    let mut stmt = conn
+        .prepare(
+            "SELECT c.deck_id, COUNT(DISTINCT r.card_id)
+             FROM review_logs r
+             INNER JOIN cards c ON c.id = r.card_id
+             WHERE r.was_new = 1 AND r.reviewed_at >= ?1 AND r.reviewed_at < ?2
+             GROUP BY c.deck_id",
+        )
+        .map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map(params![&start_utc, &end_utc], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
+        })
+        .map_err(|e| e.to_string())?;
+    let mut map = std::collections::HashMap::new();
+    for item in rows {
+        let (deck_id, count) = item.map_err(|e| e.to_string())?;
+        map.insert(deck_id, count);
+    }
+    Ok(map)
+}
+
+#[tauri::command]
+pub fn read_vocab_audio_base64(
+    app: AppHandle,
+    deck_id: String,
+    filename: String,
+) -> Result<String, String> {
+    use base64::Engine;
+    let safe_deck = deck_id.trim();
+    let safe_name = filename.trim();
+    if safe_deck.is_empty()
+        || safe_name.is_empty()
+        || safe_deck.contains("..")
+        || safe_deck.contains('/')
+        || safe_deck.contains('\\')
+        || safe_name.contains("..")
+        || safe_name.contains('/')
+        || safe_name.contains('\\')
+    {
+        return Err("Invalid vocab audio path".to_string());
+    }
+    let app_dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| format!("Failed to resolve app_data_dir: {e}"))?;
+    let audio_path = app_dir.join("vocab_audio").join(safe_deck).join(safe_name);
+    if !audio_path.is_file() {
+        return Err("Vocab audio file not found".to_string());
+    }
+    let bytes = fs::read(&audio_path).map_err(|e| format!("Failed reading vocab audio: {e}"))?;
+    let lower = safe_name.to_lowercase();
+    let mime = if lower.ends_with(".ogg") || lower.ends_with(".oga") {
+        "audio/ogg"
+    } else if lower.ends_with(".wav") {
+        "audio/wav"
+    } else if lower.ends_with(".m4a") || lower.ends_with(".mp4") {
+        "audio/mp4"
+    } else if lower.ends_with(".webm") {
+        "audio/webm"
+    } else {
+        "audio/mpeg"
+    };
+    let encoded = base64::engine::general_purpose::STANDARD.encode(&bytes);
+    Ok(format!("data:{mime};base64,{encoded}"))
 }
 
 #[tauri::command]
@@ -1235,8 +1422,9 @@ pub fn upsert_card(
                 explanation = ?10,
                 speech_question = ?11,
                 speech_answer = ?12,
-                importance = COALESCE(?13, importance)
-             WHERE id = ?14",
+                importance = COALESCE(?13, importance),
+                vocab_meta_json = COALESCE(?14, vocab_meta_json)
+             WHERE id = ?15",
             params![
                 &input.deck_id,
                 &input.document_id,
@@ -1251,6 +1439,7 @@ pub fn upsert_card(
                 &speech_q,
                 &speech_a,
                 importance,
+                &input.vocab_meta_json,
                 &id
             ],
         )
@@ -1262,14 +1451,15 @@ pub fn upsert_card(
             .unwrap_or_else(|| input.question.clone());
         let speech_a = input.speech_answer.unwrap_or_default();
         let imp = importance.unwrap_or(1);
+        let vocab_meta = input.vocab_meta_json.unwrap_or_default();
 
         conn.execute(
             "INSERT INTO cards (
                 id, knowledge_point_id, deck_id, document_id, card_type, page_number, source_title,
                 question, cloze_answer, options_json, correct_option_index,
                 explanation, speech_question, speech_answer,
-                fsrs_state, due_at, created_at, importance
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, 0, ?15, ?15, ?16)",
+                fsrs_state, due_at, created_at, importance, vocab_meta_json
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, 0, ?15, ?15, ?16, ?17)",
             params![
                 &id,
                 &kp_id,
@@ -1286,7 +1476,8 @@ pub fn upsert_card(
                 &speech_q,
                 &speech_a,
                 &now,
-                imp
+                imp,
+                &vocab_meta
             ],
         )
         .map_err(|e| e.to_string())?;
@@ -1347,6 +1538,7 @@ pub fn import_cards_batch(
         let curriculum_locked = if item.curriculum_locked.unwrap_or(false) { 1 } else { 0 };
         let curriculum_retired = if item.curriculum_retired.unwrap_or(false) { 1 } else { 0 };
         let step_order = item.step_order.unwrap_or(0);
+        let vocab_meta = item.vocab_meta_json.unwrap_or_default();
 
         // AnkiForge-style FSRS-preserving upsert: if a card already exists for the same
         // (deck_id, knowledge_point_id, card_type), update its content while keeping FSRS history!
@@ -1375,8 +1567,9 @@ pub fn import_cards_batch(
                     explanation = ?8,
                     speech_question = ?9,
                     speech_answer = ?10,
-                    importance = ?11
-                 WHERE id = ?12",
+                    importance = ?11,
+                    vocab_meta_json = CASE WHEN ?12 != '' THEN ?12 ELSE vocab_meta_json END
+                 WHERE id = ?13",
                 params![
                     &item.document_id,
                     page_num,
@@ -1389,6 +1582,7 @@ pub fn import_cards_batch(
                     &speech_q,
                     &speech_a,
                     importance,
+                    &vocab_meta,
                     &ex_id
                 ],
             )
@@ -1403,8 +1597,8 @@ pub fn import_cards_batch(
                     question, cloze_answer, options_json, correct_option_index,
                     explanation, speech_question, speech_answer,
                     fsrs_state, due_at, created_at, importance,
-                    lesson_id, cognitive_tier, curriculum_locked, curriculum_retired, step_order
-                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, 0, ?15, ?15, ?16, ?17, ?18, ?19, ?20, ?21)",
+                    lesson_id, cognitive_tier, curriculum_locked, curriculum_retired, step_order, vocab_meta_json
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, 0, ?15, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22)",
                 params![
                     &id,
                     &kp_id,
@@ -1426,7 +1620,8 @@ pub fn import_cards_batch(
                     &cognitive_tier,
                     curriculum_locked,
                     curriculum_retired,
-                    step_order
+                    step_order,
+                    &vocab_meta
                 ],
             )
             .map_err(|e| e.to_string())?;
@@ -1767,9 +1962,10 @@ fn submit_card_review_inner(
     }
 
     let log_id = generate_id("rev");
+    let was_new = if prev_state.reps == 0 { 1 } else { 0 };
     tx.execute(
-        "INSERT INTO review_logs (id, card_id, rating, state, elapsed_ms, mode, profile_id, reviewed_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        "INSERT INTO review_logs (id, card_id, rating, state, elapsed_ms, mode, profile_id, reviewed_at, was_new)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
         params![
             &log_id,
             &input.card_id,
@@ -1778,7 +1974,8 @@ fn submit_card_review_inner(
             input.elapsed_ms,
             &input.mode,
             &input.profile_id,
-            &input.last_review
+            &input.last_review,
+            was_new
         ],
     )
     .map_err(|e| e.to_string())?;

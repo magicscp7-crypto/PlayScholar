@@ -126,22 +126,7 @@ export function SaoAppShell(props: SaoAppShellProps) {
   const [bridgeCopied, setBridgeCopied] = useState(false);
   const [bridgeAutoStatus, setBridgeAutoStatus] = useState<string | null>(null);
   const [bridgePrefs, setBridgePrefs] = useState<ManualBridgePrefs>(() => loadManualBridgePrefs());
-  const [streamLive, setStreamLive] = useState<AiStreamLiveState | null>(null);
-  const [streamElapsedSec, setStreamElapsedSec] = useState(0);
   const lastCopiedPromptRef = useRef<string>("");
-
-  useEffect(() => subscribeAiStreamProgress(setStreamLive), []);
-
-  useEffect(() => {
-    if (!streamLive?.active) {
-      setStreamElapsedSec(0);
-      return;
-    }
-    const tick = () => setStreamElapsedSec(Math.max(0, Math.floor((Date.now() - streamLive.startedAt) / 1000)));
-    tick();
-    const id = window.setInterval(tick, 1000);
-    return () => window.clearInterval(id);
-  }, [streamLive?.active, streamLive?.startedAt]);
   const bridgeResolveRef = useRef<{
     resolve: (val: string) => void;
     reject: (err: Error) => void;
@@ -616,84 +601,121 @@ export function SaoAppShell(props: SaoAppShellProps) {
         </SaoSystemAlert>
       )}
 
-      {/* Post-Match Game Session Report Toast */}
-      {props.sessionReport && (
-        <div
-          role="status"
-          className="sao-holo-panel sao-holo-panel--gold fixed right-5 bottom-5 z-50 w-80 max-w-[calc(100vw-2rem)]"
-        >
-          <span className="sao-corner sao-corner--tl" aria-hidden="true" />
-          <span className="sao-corner sao-corner--br" aria-hidden="true" />
-          <div className="sao-holo-surface space-y-2 p-3.5 text-xs">
-            <div className="flex items-center justify-between gap-2">
-              <span className="font-semibold" style={{ color: "var(--sao-gold-bright)" }}>
-                {t("mainApp.sessionReport.title")}
-              </span>
-              <button
-                type="button"
-                onClick={props.onDismissSessionReport}
-                className="px-1 text-xs hover:opacity-80"
-                style={{ color: "var(--sao-text-muted)" }}
-              >
-                ✕
-              </button>
-            </div>
-            <p className="leading-relaxed" style={{ color: "var(--sao-text)" }}>
-              {t("mainApp.sessionReport.summary", {
-                game: props.sessionReport.displayName,
-                min: props.sessionReport.durationMin,
-                total: props.sessionReport.reviewedCount,
-                acc: props.sessionReport.accuracyPct,
-              })}
-            </p>
-            {props.sessionReport.wrongCount > 0 && (
-              <div className="flex justify-end">
-                <SaoActionBtn
-                  size="sm"
-                  variant="gold"
-                  onClick={() => {
-                    props.setActiveTab("postMatch");
-                    props.onDismissSessionReport?.();
-                  }}
+      {/* Floating Notification Stack (true fixed container, never affects flex layout) */}
+      <div
+        className="pointer-events-none fixed right-5 bottom-5 z-50 flex flex-col items-end gap-2.5"
+        style={{ position: "fixed" }}
+      >
+        {/* Post-Match Game Session Report Toast */}
+        {props.sessionReport && (
+          <div
+            role="status"
+            className="sao-holo-panel sao-holo-panel--gold pointer-events-auto w-80 max-w-[calc(100vw-2rem)]"
+          >
+            <span className="sao-corner sao-corner--tl" aria-hidden="true" />
+            <span className="sao-corner sao-corner--br" aria-hidden="true" />
+            <div className="sao-holo-surface space-y-2 p-3.5 text-xs">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-semibold" style={{ color: "var(--sao-gold-bright)" }}>
+                  {t("mainApp.sessionReport.title")}
+                </span>
+                <button
+                  type="button"
+                  onClick={props.onDismissSessionReport}
+                  className="px-1 text-xs hover:opacity-80"
+                  style={{ color: "var(--sao-text-muted)" }}
                 >
-                  {t("mainApp.sessionReport.reviewWrong", { wrong: props.sessionReport.wrongCount })}
-                </SaoActionBtn>
+                  ✕
+                </button>
               </div>
-            )}
+              <p className="leading-relaxed" style={{ color: "var(--sao-text)" }}>
+                {t("mainApp.sessionReport.summary", {
+                  game: props.sessionReport.displayName,
+                  min: props.sessionReport.durationMin,
+                  total: props.sessionReport.reviewedCount,
+                  acc: props.sessionReport.accuracyPct,
+                })}
+              </p>
+              {props.sessionReport.wrongCount > 0 && (
+                <div className="flex justify-end">
+                  <SaoActionBtn
+                    size="sm"
+                    variant="gold"
+                    onClick={() => {
+                      props.setActiveTab("postMatch");
+                      props.onDismissSessionReport?.();
+                    }}
+                  >
+                    {t("mainApp.sessionReport.reviewWrong", { wrong: props.sessionReport.wrongCount })}
+                  </SaoActionBtn>
+                </div>
+              )}
+            </div>
           </div>
-        </div>
-      )}
+        )}
 
-      {/* Live SSE Streaming Progress Pill */}
-      {streamLive?.active && (
-        <div
-          role="status"
-          className="sao-holo-panel fixed right-5 bottom-5 z-50 px-4 py-2.5 font-mono text-xs"
-          style={{ color: "var(--sao-cyan)" }}
-        >
-          <span className="sao-corner sao-corner--tl" aria-hidden="true" />
-          <span className="sao-corner sao-corner--br" aria-hidden="true" />
-          <div className="flex items-center gap-2">
-            <span className="inline-block h-2 w-2 animate-pulse rounded-full" style={{ backgroundColor: "var(--sao-green)" }} />
-            <span>
-              {isEn
-                ? `Streaming · ${streamLive.model} · ${streamLive.chars.toLocaleString()} chars${streamLive.reasoningChars > 0 ? ` (+${streamLive.reasoningChars.toLocaleString()} thought)` : ""} · ${streamElapsedSec}s`
-                : `⚡ 流式生成中 · ${streamLive.model} · 已接收 ${streamLive.chars.toLocaleString()} 字${streamLive.reasoningChars > 0 ? `（含思考 ${streamLive.reasoningChars.toLocaleString()} 字）` : ""} · ${streamElapsedSec}s`}
-            </span>
+        {/* Isolated Live SSE Streaming Progress Pill (never re-renders SaoAppShell) */}
+        <SaoStreamProgressToast />
+
+        {/* Status Toast */}
+        {props.updateCheckNotice && (
+          <div
+            role="status"
+            className="sao-holo-panel pointer-events-auto max-w-[calc(100vw-2rem)]"
+          >
+            <div
+              className="sao-holo-surface px-3.5 py-2 font-mono text-xs"
+              style={{ color: "var(--sao-cyan)" }}
+            >
+              {props.updateCheckNotice}
+            </div>
           </div>
-        </div>
-      )}
+        )}
+      </div>
+    </div>
+  );
+}
 
-      {/* Status Toast */}
-      {props.updateCheckNotice && (
-        <div
-          role="status"
-          className="sao-holo-panel fixed right-5 bottom-5 z-50 px-4 py-2.5 font-mono text-xs"
-          style={{ color: "var(--sao-cyan)" }}
-        >
-          {props.updateCheckNotice}
-        </div>
-      )}
+function SaoStreamProgressToast() {
+  const { i18n } = useTranslation();
+  const isEn = i18n.language.toLowerCase().startsWith("en");
+  const [streamLive, setStreamLive] = useState<AiStreamLiveState | null>(null);
+  const [streamElapsedSec, setStreamElapsedSec] = useState(0);
+
+  useEffect(() => subscribeAiStreamProgress(setStreamLive), []);
+
+  useEffect(() => {
+    if (!streamLive?.active) {
+      setStreamElapsedSec(0);
+      return;
+    }
+    const tick = () =>
+      setStreamElapsedSec(Math.max(0, Math.floor((Date.now() - streamLive.startedAt) / 1000)));
+    tick();
+    const id = window.setInterval(tick, 1000);
+    return () => window.clearInterval(id);
+  }, [streamLive?.active, streamLive?.startedAt]);
+
+  if (!streamLive?.active) return null;
+  return (
+    <div
+      role="status"
+      className="pointer-events-auto flex max-w-[calc(100vw-2rem)] items-center gap-2 rounded-lg border px-3.5 py-2 font-mono text-xs shadow-lg backdrop-blur-md"
+      style={{
+        borderColor: "var(--sao-border-strong)",
+        backgroundColor: "var(--sao-glass-dock)",
+        color: "var(--sao-cyan)",
+      }}
+    >
+      <span
+        className="inline-block h-2 w-2 shrink-0 animate-pulse rounded-full"
+        style={{ backgroundColor: "var(--sao-green)" }}
+      />
+      <span className="truncate">
+        {isEn
+          ? `Streaming · ${streamLive.model} · ${streamLive.chars.toLocaleString()} chars${streamLive.reasoningChars > 0 ? ` (+${streamLive.reasoningChars.toLocaleString()} thought)` : ""} · ${streamElapsedSec}s`
+          : `⚡ 流式生成中 · ${streamLive.model} · 已接收 ${streamLive.chars.toLocaleString()} 字${streamLive.reasoningChars > 0 ? `（含思考 ${streamLive.reasoningChars.toLocaleString()} 字）` : ""} · ${streamElapsedSec}s`}
+      </span>
     </div>
   );
 }

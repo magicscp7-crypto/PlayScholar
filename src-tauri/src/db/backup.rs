@@ -1,7 +1,7 @@
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use chrono::Utc;
 use rusqlite::{params, Connection};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::fs::{self, File};
 use std::io::{Cursor, Read, Write};
 use std::path::{Path, PathBuf};
@@ -327,6 +327,390 @@ pub fn import_apkg_deck(
                 &question,
                 &speech_a,
                 &now
+            ],
+        )
+        .map_err(|e| e.to_string())?;
+        imported_count += 1;
+    }
+
+    tx.commit().map_err(|e| e.to_string())?;
+    emit_data_changed(&app);
+
+    Ok(ApkgImportResult {
+        deck_id,
+        imported_count,
+        skipped_count,
+    })
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApkgPreviewResult {
+    pub field_names: Vec<String>,
+    pub sample_rows: Vec<Vec<String>>,
+    pub total_notes: usize,
+    pub has_media: bool,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VocabFieldMapping {
+    pub word_col: usize,
+    pub meaning_col: usize,
+    pub reading_col: Option<usize>,
+    pub phonetic_col: Option<usize>,
+    pub pos_col: Option<usize>,
+    pub example_col: Option<usize>,
+    pub example_translation_col: Option<usize>,
+    pub confusables_col: Option<usize>,
+}
+
+fn extract_sound_filenames(raw: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut rest = raw;
+    while let Some(start) = rest.find("[sound:") {
+        let after = &rest[start + 7..];
+        if let Some(end) = after.find(']') {
+            let fname = after[..end].trim();
+            if !fname.is_empty() {
+                out.push(fname.to_string());
+            }
+            rest = &after[end + 1..];
+        } else {
+            break;
+        }
+    }
+    out
+}
+
+fn strip_sound_tags(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut rest = raw;
+    while let Some(start) = rest.find("[sound:") {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + 7..];
+        if let Some(end) = after.find(']') {
+            rest = &after[end + 1..];
+        } else {
+            rest = "";
+            break;
+        }
+    }
+    out.push_str(rest);
+    out.trim().to_string()
+}
+
+fn sanitize_audio_basename(raw: &str) -> Option<String> {
+    let base = Path::new(raw).file_name()?.to_str()?.trim();
+    if base.is_empty() || base.contains("..") || base.contains('/') || base.contains('\\') {
+        return None;
+    }
+    Some(base.to_string())
+}
+
+fn extract_apkg_field_names(anki_conn: &Connection) -> Vec<String> {
+    let models_json: Option<String> = anki_conn
+        .query_row("SELECT models FROM col LIMIT 1", [], |r| r.get(0))
+        .ok();
+    if let Some(raw) = models_json {
+        if let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) {
+            if let Some(obj) = val.as_object() {
+                // Pick the model with the most fields (typical primary note type in a vocab deck)
+                let mut best: Vec<String> = Vec::new();
+                for (_k, model) in obj {
+                    if let Some(flds) = model.get("flds").and_then(|v| v.as_array()) {
+                        let names: Vec<String> = flds
+                            .iter()
+                            .filter_map(|f| f.get("name").and_then(|n| n.as_str()).map(String::from))
+                            .collect();
+                        if names.len() > best.len() {
+                            best = names;
+                        }
+                    }
+                }
+                if !best.is_empty() {
+                    return best;
+                }
+            }
+        }
+    }
+    Vec::new()
+}
+
+#[tauri::command]
+pub fn preview_apkg_fields(apkg_base64: String) -> Result<ApkgPreviewResult, String> {
+    let clean = apkg_base64
+        .split_once(',')
+        .map(|(_, rest)| rest)
+        .unwrap_or(apkg_base64.as_str());
+    let bytes = BASE64
+        .decode(clean.trim())
+        .map_err(|e| format!("Invalid .apkg base64: {e}"))?;
+
+    let reader = Cursor::new(&bytes);
+    let mut archive = ZipArchive::new(reader).map_err(|e| format!("Invalid .apkg zip: {e}"))?;
+    let has_media = archive.by_name("media").is_ok();
+
+    let db_entry_name = if archive.by_name("collection.anki21").is_ok() {
+        "collection.anki21"
+    } else if archive.by_name("collection.anki2").is_ok() {
+        "collection.anki2"
+    } else {
+        return Err("No collection.anki21 or collection.anki2 found in .apkg".to_string());
+    };
+
+    let mut db_bytes = Vec::new();
+    {
+        let mut entry = archive
+            .by_name(db_entry_name)
+            .map_err(|e| format!("Failed reading {db_entry_name}: {e}"))?;
+        entry
+            .read_to_end(&mut db_bytes)
+            .map_err(|e| format!("Failed extracting Anki DB: {e}"))?;
+    }
+
+    let ts = Utc::now().timestamp_nanos_opt().unwrap_or_default();
+    let temp_db = std::env::temp_dir().join(format!("playscholar_apkg_prev_{ts:x}.sqlite"));
+    fs::write(&temp_db, &db_bytes).map_err(|e| format!("Failed writing temp Anki DB: {e}"))?;
+
+    let result = (|| -> Result<ApkgPreviewResult, String> {
+        let anki_conn = Connection::open(&temp_db)
+            .map_err(|e| format!("Failed opening Anki SQLite DB: {e}"))?;
+        let mut field_names = extract_apkg_field_names(&anki_conn);
+        let total_notes: usize = anki_conn
+            .query_row("SELECT COUNT(*) FROM notes", [], |r| r.get::<_, i64>(0))
+            .unwrap_or(0) as usize;
+
+        let mut stmt = anki_conn
+            .prepare("SELECT flds FROM notes LIMIT 5")
+            .map_err(|e| format!("Invalid Anki notes table: {e}"))?;
+        let rows = stmt
+            .query_map([], |row| row.get::<_, String>(0))
+            .map_err(|e| e.to_string())?;
+
+        let mut sample_rows: Vec<Vec<String>> = Vec::new();
+        let mut max_cols = field_names.len();
+        for flds in rows.flatten() {
+            let cols: Vec<String> = flds
+                .split('\x1f')
+                .map(|raw| strip_sound_tags(&strip_html_tags(raw)))
+                .collect();
+            if cols.len() > max_cols {
+                max_cols = cols.len();
+            }
+            sample_rows.push(cols);
+        }
+        while field_names.len() < max_cols {
+            field_names.push(format!("Field {}", field_names.len() + 1));
+        }
+
+        Ok(ApkgPreviewResult {
+            field_names,
+            sample_rows,
+            total_notes,
+            has_media,
+        })
+    })();
+
+    let _ = fs::remove_file(&temp_db);
+    result
+}
+
+#[tauri::command]
+pub fn import_apkg_vocab_deck(
+    app: AppHandle,
+    db: State<'_, DbState>,
+    deck_id: String,
+    source_title: String,
+    apkg_base64: String,
+    mapping: VocabFieldMapping,
+) -> Result<ApkgImportResult, String> {
+    let clean = apkg_base64
+        .split_once(',')
+        .map(|(_, rest)| rest)
+        .unwrap_or(apkg_base64.as_str());
+    let bytes = BASE64
+        .decode(clean.trim())
+        .map_err(|e| format!("Invalid .apkg base64: {e}"))?;
+
+    let reader = Cursor::new(&bytes);
+    let mut archive = ZipArchive::new(reader).map_err(|e| format!("Invalid .apkg zip: {e}"))?;
+
+    // Parse media map: zip_key ("0") -> original filename ("foo.mp3")
+    let mut filename_to_zip_key: std::collections::HashMap<String, String> =
+        std::collections::HashMap::new();
+    if let Ok(mut media_entry) = archive.by_name("media") {
+        let mut media_str = String::new();
+        if media_entry.read_to_string(&mut media_str).is_ok() {
+            if let Ok(map) = serde_json::from_str::<std::collections::HashMap<String, String>>(&media_str) {
+                for (zip_key, fname) in map {
+                    filename_to_zip_key.insert(fname, zip_key);
+                }
+            }
+        }
+    }
+
+    let db_entry_name = if archive.by_name("collection.anki21").is_ok() {
+        "collection.anki21"
+    } else if archive.by_name("collection.anki2").is_ok() {
+        "collection.anki2"
+    } else {
+        return Err("No collection.anki21 or collection.anki2 found in .apkg".to_string());
+    };
+
+    let mut db_bytes = Vec::new();
+    {
+        let mut entry = archive
+            .by_name(db_entry_name)
+            .map_err(|e| format!("Failed reading {db_entry_name}: {e}"))?;
+        entry
+            .read_to_end(&mut db_bytes)
+            .map_err(|e| format!("Failed extracting Anki DB: {e}"))?;
+    }
+
+    let ts = Utc::now().timestamp_nanos_opt().unwrap_or_default();
+    let temp_db = std::env::temp_dir().join(format!("playscholar_apkg_vocab_{ts:x}.sqlite"));
+    fs::write(&temp_db, &db_bytes).map_err(|e| format!("Failed writing temp Anki DB: {e}"))?;
+
+    let raw_rows: Result<Vec<Vec<String>>, String> = (|| -> Result<Vec<Vec<String>>, String> {
+        let anki_conn = Connection::open(&temp_db)
+            .map_err(|e| format!("Failed opening Anki SQLite DB: {e}"))?;
+        let mut stmt = anki_conn
+            .prepare("SELECT flds FROM notes")
+            .map_err(|e| format!("Invalid Anki notes table: {e}"))?;
+        let rows = stmt
+            .query_map([], |row| row.get::<_, String>(0))
+            .map_err(|e| e.to_string())?;
+        Ok(rows
+            .flatten()
+            .map(|flds| flds.split('\x1f').map(String::from).collect())
+            .collect())
+    })();
+    let _ = fs::remove_file(&temp_db);
+    let raw_rows = raw_rows?;
+
+    let app_dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| format!("Failed to resolve app_data_dir: {e}"))?;
+    let audio_dir = app_dir.join("vocab_audio").join(&deck_id);
+    let mut audio_dir_created = false;
+
+    let mut extract_audio = |fname: &str| -> Option<String> {
+        let zip_key = filename_to_zip_key.get(fname)?;
+        let safe_name = sanitize_audio_basename(fname)?;
+        if !audio_dir_created {
+            let _ = fs::create_dir_all(&audio_dir);
+            audio_dir_created = true;
+        }
+        let dest = audio_dir.join(&safe_name);
+        if !dest.exists() {
+            if let Ok(mut zentry) = archive.by_name(zip_key) {
+                let mut buf = Vec::new();
+                if zentry.read_to_end(&mut buf).is_ok() {
+                    let _ = fs::write(&dest, &buf);
+                } else {
+                    return None;
+                }
+            } else {
+                return None;
+            }
+        }
+        Some(safe_name)
+    };
+
+    let mut conn = db.0.lock().unwrap_or_else(|e| e.into_inner());
+    let tx = conn
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(|e| e.to_string())?;
+    let now = Utc::now().to_rfc3339();
+    let ts_ms = Utc::now().timestamp_millis();
+    let mut imported_count = 0usize;
+    let mut skipped_count = 0usize;
+
+    let get_clean = |cols: &[String], idx: Option<usize>| -> Option<String> {
+        let raw = cols.get(idx?)?;
+        let cleaned = strip_sound_tags(&strip_html_tags(raw));
+        if cleaned.is_empty() { None } else { Some(cleaned) }
+    };
+
+    for (idx, cols) in raw_rows.iter().enumerate() {
+        let Some(word) = get_clean(cols, Some(mapping.word_col)) else {
+            skipped_count += 1;
+            continue;
+        };
+        let Some(meaning) = get_clean(cols, Some(mapping.meaning_col)) else {
+            skipped_count += 1;
+            continue;
+        };
+        let reading = get_clean(cols, mapping.reading_col);
+        let phonetic = get_clean(cols, mapping.phonetic_col);
+        let pos = get_clean(cols, mapping.pos_col);
+        let example = get_clean(cols, mapping.example_col);
+        let example_translation = get_clean(cols, mapping.example_translation_col);
+        let confusables = get_clean(cols, mapping.confusables_col);
+
+        // Scan all columns for [sound:...] references; first sound -> word audio, second -> example audio
+        let mut all_sounds: Vec<String> = Vec::new();
+        for c in cols {
+            for s in extract_sound_filenames(c) {
+                if !all_sounds.contains(&s) {
+                    all_sounds.push(s);
+                }
+            }
+        }
+        let audio_file = all_sounds.first().and_then(|s| extract_audio(s));
+        let example_audio_file = all_sounds.get(1).and_then(|s| extract_audio(s));
+
+        let meta_val = serde_json::json!({
+            "word": word,
+            "reading": reading,
+            "phonetic": phonetic,
+            "pos": pos,
+            "meaning": meaning,
+            "example": example,
+            "exampleTranslation": example_translation,
+            "confusables": confusables,
+            "audioFile": audio_file,
+            "exampleAudioFile": example_audio_file,
+            "frequencyRank": idx + 1,
+        });
+        let vocab_meta_json = serde_json::to_string(&meta_val).unwrap_or_default();
+
+        let question = format!("{word}\n{{{{c1::{meaning}}}}}");
+        let explanation = [
+            example.clone().unwrap_or_default(),
+            example_translation.clone().unwrap_or_default(),
+            confusables.clone().unwrap_or_default(),
+        ]
+        .into_iter()
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n");
+        let speech_a = example.unwrap_or_else(|| meaning.clone());
+
+        let id = format!("apkgv_{ts_ms}_{idx}");
+        let kp_id = format!("kp_apkgv_{ts_ms}_{idx}");
+        tx.execute(
+            "INSERT INTO cards (
+                id, knowledge_point_id, deck_id, card_type, page_number, source_title,
+                question, cloze_answer, options_json, correct_option_index,
+                explanation, speech_question, speech_answer,
+                fsrs_state, due_at, created_at, importance, vocab_meta_json
+            ) VALUES (?1, ?2, ?3, 'cloze', ?4, ?5, ?6, ?7, NULL, NULL, ?8, ?9, ?10, 0, ?11, ?11, 1, ?12)",
+            params![
+                &id,
+                &kp_id,
+                &deck_id,
+                (idx + 1) as i64,
+                &source_title,
+                &question,
+                &meaning,
+                &explanation,
+                &word,
+                &speech_a,
+                &now,
+                &vocab_meta_json
             ],
         )
         .map_err(|e| e.to_string())?;

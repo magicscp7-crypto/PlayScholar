@@ -29,9 +29,13 @@ import {
   runStage2DualCardGeneration,
 } from "../../main-window/pipeline/aiPipeline";
 import {
+  CARD_FORMAT_PRESETS,
+  getCardFormatPresetMeta,
   loadManualBridgePrefs,
   saveManualBridgePrefs,
+  selectKpsWithinCardBudget,
   type CardGenMode,
+  type CardPriorityScope,
   type ManualBridgePrefs,
 } from "../../shared/preferences/manualBridgePrefs";
 import type { DeckRecord } from "../../shared/types";
@@ -67,9 +71,14 @@ export function SaoAuditPage({
   const { i18n } = useTranslation();
   const isEn = i18n.language.toLowerCase().startsWith("en");
 
-  const activeDeckId = decks.some((d) => d.id === selectedDeckId)
-    ? selectedDeckId
-    : decks[0]?.id ?? "";
+  const activeDeckId = useMemo(() => {
+    if (decks.some((d) => d.id === selectedDeckId)) return selectedDeckId;
+    return decks[0]?.id ?? "";
+  }, [decks, selectedDeckId]);
+  const activeDeck = useMemo(
+    () => decks.find((d) => d.id === activeDeckId) ?? null,
+    [decks, activeDeckId],
+  );
 
   const [docs, setDocs] = useState<DocumentRecord[]>([]);
   const [selectedDocId, setSelectedDocId] = useState<string>("");
@@ -106,7 +115,11 @@ export function SaoAuditPage({
   };
 
   const reloadDocs = async (deckId: string) => {
-    const list = await listDocuments(deckId || undefined);
+    const deckObj = decks.find((d) => d.id === deckId);
+    // Share courseware across sibling Review & Learn decks of the same course while keeping card decks isolated
+    const list = deckObj?.courseId
+      ? await listDocuments(undefined, deckObj.courseId)
+      : await listDocuments(deckId || undefined);
     setDocs(list);
     if (list.length > 0 && !list.some((d) => d.id === selectedDocId)) {
       setSelectedDocId(list[0].id);
@@ -122,7 +135,7 @@ export function SaoAuditPage({
     if (activeDeckId) {
       void getDeckExamContext(activeDeckId).then(setExamCtx).catch(() => {});
     }
-  }, [activeDeckId]);
+  }, [activeDeckId, activeDeck?.courseId]);
 
   const reloadSelectedDocDetails = async (docId: string) => {
     if (!docId) {
@@ -132,7 +145,7 @@ export function SaoAuditPage({
     }
     const [p, k] = await Promise.all([
       listDocumentPages(docId).catch(() => []),
-      listKnowledgePoints(docId).catch(() => []),
+      listKnowledgePoints(docId, activeDeckId || undefined).catch(() => []),
     ]);
     setPages(p);
     setKps(k);
@@ -140,7 +153,7 @@ export function SaoAuditPage({
 
   useEffect(() => {
     void reloadSelectedDocDetails(selectedDocId);
-  }, [selectedDocId]);
+  }, [selectedDocId, activeDeckId]);
 
   const selectedDoc = docs.find((d) => d.id === selectedDocId) ?? null;
   const activeCount = kps.filter((k) => k.status === "active").length;
@@ -321,8 +334,8 @@ export function SaoAuditPage({
 
   const handleGenerateCards = async (forceRestart = false) => {
     if (!selectedDoc) return;
-    // Always re-read fresh SQLite KP cache so changing batch size/card mode resumes from exact saved progress
-    const freshKps = await listKnowledgePoints(selectedDoc.id).catch(() => kps);
+    // Always re-read fresh SQLite KP cache scoped strictly to the active Review deck
+    const freshKps = await listKnowledgePoints(selectedDoc.id, activeDeckId || undefined).catch(() => kps);
     setKps(freshKps);
     const activePoints = freshKps.filter((k) => k.status === "active");
     if (activePoints.length === 0) {
@@ -330,9 +343,28 @@ export function SaoAuditPage({
       return;
     }
     const currentPrefs = loadManualBridgePrefs();
+    const alreadyExistingCards = activePoints.reduce((acc, k) => acc + k.cardCount, 0);
     const ungenerated = activePoints.filter((k) => k.cardCount === 0);
-    const targetPoints = !forceRestart && ungenerated.length > 0 ? ungenerated : activePoints;
-    const alreadyDoneCount = activePoints.length - targetPoints.length;
+    const candidatePoints = !forceRestart && ungenerated.length > 0 ? ungenerated : activePoints;
+    const budgetRes = selectKpsWithinCardBudget(
+      candidatePoints,
+      currentPrefs,
+      forceRestart ? 0 : alreadyExistingCards,
+    );
+    const targetPoints = budgetRes.selected;
+    if (targetPoints.length === 0) {
+      flash(
+        budgetRes.remainingBudget === 0
+          ? isEn
+            ? `Document already reached your cap (${currentPrefs.maxCardsPerDoc} cards). Increase cap in options to generate more.`
+            : `当前课件已达到设定的单份上限（${currentPrefs.maxCardsPerDoc} 张卡）。如需继续出题，请在「出题格式与批次选项」中调高上限。`
+          : isEn
+            ? "No knowledge points match your priority tier filter."
+            : "当前考频范围筛选下没有符合条件的未制卡知识点。",
+      );
+      return;
+    }
+    const alreadyDoneCount = activePoints.length - ungenerated.length;
     const batchSize = Math.max(4, Math.min(30, currentPrefs.kpsPerCardBatch || 12));
     const remainingBatches = Math.max(1, Math.ceil(targetPoints.length / batchSize));
     const modeLabel =
@@ -368,7 +400,7 @@ export function SaoAuditPage({
         setBusyPct(Math.round(((alreadyDoneCount + i + 1) / activePoints.length) * 95));
         const stage2 = await runStage2DualCardGeneration(
           settings,
-          selectedDoc.deckId,
+          activeDeckId || selectedDoc.deckId,
           selectedDoc.id,
           selectedDoc.filename,
           batch,
@@ -376,6 +408,8 @@ export function SaoAuditPage({
           `④ ${modeLabel} · ${selectedDoc.filename}（剩余第 ${batchNum}/${remainingBatches} 批${pRange ? ` · ${pRange}` : ""}）`,
           undefined,
           currentPrefs.cardGenMode,
+          currentPrefs.cardFormatPreset,
+          currentPrefs.includeAppliedCloze,
         );
         if (stage2.cards.length > 0) {
           const imported = await importCardsBatch(stage2.cards);
@@ -436,12 +470,13 @@ export function SaoAuditPage({
         setBusyPct(Math.round(((alreadyDoneCount + i + 1) / freshPages.length) * 95));
         const res = await runExpressOneShotPipeline({
           settings,
-          deckId: selectedDoc.deckId,
+          deckId: activeDeckId || selectedDoc.deckId,
           documentId: selectedDoc.id,
           sourceTitle: selectedDoc.filename,
           pages: chunk,
           examContext: examCtx,
           cardGenMode: currentPrefs.cardGenMode,
+          cardFormatPreset: currentPrefs.cardFormatPreset,
           bridgeTitle: `⚡ 应急极速制卡 · ${selectedDoc.filename}（剩余第 ${batchNum}/${remainingBatches} 批 · 第 ${pStart}–${pEnd} 页 / 共 ${freshPages.length} 页）`,
         });
         await saveChunkAuditResult({
@@ -513,7 +548,7 @@ export function SaoAuditPage({
                 {isEn ? "Exam Context" : "考纲/真题重点"}
               </SaoActionBtn>
               <SaoActionBtn size="sm" variant={showBatchOpts ? "primary" : "default"} onClick={() => setShowBatchOpts((v) => !v)}>
-                {isEn ? "Batch & Bridge Options" : "批次与桥接选项"}
+                {isEn ? "Format & Batch Options" : "出题格式与批次选项"}
               </SaoActionBtn>
               <SaoActionBtn size="sm" onClick={onOpenAiSettings}>
                 {isEn ? "AI Settings" : "配置 AI"}
@@ -656,6 +691,172 @@ export function SaoAuditPage({
                   ))}
                 </div>
               </div>
+            </div>
+
+            {/* Card Volume & Priority Budget Controls (prevents card bloat) */}
+            {(() => {
+              const activeAll = kps.filter((k) => k.status === "active");
+              const existingCards = activeAll.reduce((acc, k) => acc + k.cardCount, 0);
+              const ungenAll = activeAll.filter((k) => k.cardCount === 0);
+              const est = selectKpsWithinCardBudget(ungenAll, bridgePrefs, existingCards);
+              return (
+                <div className="space-y-2.5 border-t pt-3" style={{ borderColor: "var(--sao-border)" }}>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-[11px] font-semibold" style={{ color: "var(--sao-gold-bright)" }}>
+                      {isEn ? "Card Volume & Priority Budget" : "题量控制与考频筛选（防止出题过多复习不完）"}
+                    </span>
+                    <SaoBadge tone="cyan">
+                      {isEn
+                        ? `Est. +${est.estimatedCards} cards (${est.selected.length}/${ungenAll.length} pending KPs)`
+                        : `预计新出约 ${est.estimatedCards} 题（选 ${est.selected.length} / 剩 ${ungenAll.length} 项）`}
+                    </SaoBadge>
+                  </div>
+
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    <div className="space-y-1.5">
+                      <label className="block text-[11px]" style={{ color: "var(--sao-text-sub)" }}>
+                        {isEn ? "Priority Tier Scope" : "出题考频范围"}
+                      </label>
+                      <div className="flex flex-wrap gap-1.5">
+                        {(
+                          [
+                            ["sa", isEn ? "S+A High-Yield" : "仅 S+A 高频冲刺"],
+                            ["sab", isEn ? "S+A+B Balanced (Rec)" : "S+A+B 重点均衡(推荐)"],
+                            ["all", isEn ? "All S–D" : "全部 S–D 全覆盖"],
+                          ] as [CardPriorityScope, string][]
+                        ).map(([scope, lbl]) => (
+                          <SaoActionBtn
+                            key={scope}
+                            size="sm"
+                            variant={bridgePrefs.cardPriorityScope === scope ? "gold" : "default"}
+                            onClick={() => updateBridgePrefs({ cardPriorityScope: scope })}
+                          >
+                            {lbl}
+                          </SaoActionBtn>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <label className="block text-[11px]" style={{ color: "var(--sao-text-sub)" }}>
+                        {isEn ? "Max Cards per Document (0 = Unlimited)" : "单份课件制卡上限（0 = 不限）"}
+                      </label>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <SaoInput
+                          type="number"
+                          min={0}
+                          max={500}
+                          value={bridgePrefs.maxCardsPerDoc}
+                          onChange={(e) =>
+                            updateBridgePrefs({
+                              maxCardsPerDoc: Math.max(0, Math.min(500, Number(e.target.value) || 0)),
+                            })
+                          }
+                          className="w-16 font-mono"
+                        />
+                        {(
+                          [
+                            [30, isEn ? "30" : "30题精简"],
+                            [60, isEn ? "60 (Rec)" : "60题(推荐)"],
+                            [100, isEn ? "100" : "100题"],
+                            [0, isEn ? "Unlimited" : "不限"],
+                          ] as const
+                        ).map(([cap, lbl]) => (
+                          <SaoActionBtn
+                            key={cap}
+                            size="sm"
+                            variant={bridgePrefs.maxCardsPerDoc === cap ? "primary" : "default"}
+                            onClick={() => updateBridgePrefs({ maxCardsPerDoc: cap })}
+                          >
+                            {lbl}
+                          </SaoActionBtn>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+
+                  {bridgePrefs.cardGenMode === "dual" && (
+                    <label className="flex cursor-pointer items-center gap-2 text-[11px]" style={{ color: "var(--sao-text-sub)" }}>
+                      <input
+                        type="checkbox"
+                        checked={bridgePrefs.includeAppliedCloze}
+                        onChange={(e) => updateBridgePrefs({ includeAppliedCloze: e.target.checked })}
+                      />
+                      <span>
+                        {isEn
+                          ? "Add extra applied/counterexample Cloze card for S/A-tier KPs (+1 card per S/A KP)"
+                          : "为 S/A 级考点额外加出 1 张「场景应用/反例挖空卡」（默认关闭，减少总题量）"}
+                      </span>
+                    </label>
+                  )}
+                </div>
+              );
+            })()}
+
+            {/* Card Output Language & Order Format Preset + Live Example Preview */}
+            <div className="space-y-2.5 border-t pt-3" style={{ borderColor: "var(--sao-border)" }}>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-[11px] font-semibold" style={{ color: "var(--sao-cyan)" }}>
+                  {isEn ? "Card Output Format & Live Example" : "API / 双轨制卡出题格式预设与实时示例"}
+                </span>
+                <span className="text-[11px]" style={{ color: "var(--sao-text-sub)" }}>
+                  {isEn
+                    ? getCardFormatPresetMeta(bridgePrefs.cardFormatPreset).descEn
+                    : getCardFormatPresetMeta(bridgePrefs.cardFormatPreset).descZh}
+                </span>
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {CARD_FORMAT_PRESETS.map((preset) => (
+                  <SaoActionBtn
+                    key={preset.id}
+                    size="sm"
+                    variant={bridgePrefs.cardFormatPreset === preset.id ? "gold" : "default"}
+                    onClick={() => updateBridgePrefs({ cardFormatPreset: preset.id })}
+                  >
+                    {isEn ? preset.labelEn : preset.labelZh}
+                  </SaoActionBtn>
+                ))}
+              </div>
+              {(() => {
+                const meta = getCardFormatPresetMeta(bridgePrefs.cardFormatPreset);
+                return (
+                  <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                    <div
+                      className="space-y-1 border p-2.5 text-[11px]"
+                      style={{ borderColor: "var(--sao-border)", backgroundColor: "var(--sao-panel-elevated)" }}
+                    >
+                      <div className="font-semibold" style={{ color: "var(--sao-cyan)" }}>
+                        {isEn ? "Cloze Example" : "填空卡示例（题干 → 答案）"}
+                      </div>
+                      <div className="whitespace-pre-line" style={{ color: "var(--sao-text)" }}>
+                        {meta.clozeExample.question}
+                      </div>
+                      <div className="border-t pt-1 font-mono" style={{ borderColor: "var(--sao-border)", color: "var(--sao-green)" }}>
+                        {isEn ? "Answer: " : "答案："}
+                        {meta.clozeExample.answer}
+                      </div>
+                    </div>
+                    <div
+                      className="space-y-1 border p-2.5 text-[11px]"
+                      style={{ borderColor: "var(--sao-border)", backgroundColor: "var(--sao-panel-elevated)" }}
+                    >
+                      <div className="font-semibold" style={{ color: "var(--sao-gold-bright)" }}>
+                        {isEn ? "MCQ Example" : "选择题示例（题干 → 选项）"}
+                      </div>
+                      <div className="whitespace-pre-line" style={{ color: "var(--sao-text)" }}>
+                        {meta.mcqExample.question}
+                      </div>
+                      <div className="grid grid-cols-2 gap-1 pt-0.5 text-[10px]" style={{ color: "var(--sao-text-sub)" }}>
+                        {meta.mcqExample.options.map((opt, idx) => (
+                          <div key={idx} className="truncate">
+                            {String.fromCharCode(65 + idx)}. {opt}
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+                );
+              })()}
             </div>
 
             <div className="flex flex-wrap items-center gap-4 border-t pt-3" style={{ borderColor: "var(--sao-border)" }}>

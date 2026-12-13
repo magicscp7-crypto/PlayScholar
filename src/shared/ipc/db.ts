@@ -58,6 +58,40 @@ export async function createDeck(input: {
   });
 }
 
+export async function createVocabDeck(input: {
+  name: string;
+  description?: string;
+  vocabConfigJson?: string;
+}): Promise<DeckRecord> {
+  return invoke<DeckRecord>("create_vocab_deck", {
+    name: input.name,
+    description: input.description ?? "",
+    vocabConfigJson: input.vocabConfigJson ?? "{}",
+  });
+}
+
+export async function updateVocabDeckConfig(
+  deckId: string,
+  vocabConfigJson: string,
+): Promise<DeckRecord> {
+  return invoke<DeckRecord>("update_vocab_deck_config", {
+    deckId,
+    vocabConfigJson,
+  });
+}
+
+export async function getVocabDailyNewCounts(): Promise<Record<string, number>> {
+  if (!isTauriRuntime()) return {};
+  return invoke<Record<string, number>>("get_vocab_daily_new_counts");
+}
+
+export async function readVocabAudioBase64(
+  deckId: string,
+  filename: string,
+): Promise<string> {
+  return invoke<string>("read_vocab_audio_base64", { deckId, filename });
+}
+
 export async function renameDeck(deckId: string, name: string): Promise<void> {
   if (!isTauriRuntime()) return;
   await invoke("rename_deck", { deckId, name });
@@ -161,6 +195,74 @@ export async function importApkgDeck(
   apkgBase64: string,
 ): Promise<ApkgImportResult> {
   return invoke<ApkgImportResult>("import_apkg_deck", { deckId, sourceTitle, apkgBase64 });
+}
+
+export interface ApkgPreviewResult {
+  fieldNames: string[];
+  sampleRows: string[][];
+  totalNotes: number;
+  hasMedia: boolean;
+}
+
+export interface VocabFieldMapping {
+  wordCol: number;
+  meaningCol: number;
+  readingCol?: number | null;
+  phoneticCol?: number | null;
+  posCol?: number | null;
+  exampleCol?: number | null;
+  exampleTranslationCol?: number | null;
+  confusablesCol?: number | null;
+}
+
+export async function previewApkgFields(apkgBase64: string): Promise<ApkgPreviewResult> {
+  return invoke<ApkgPreviewResult>("preview_apkg_fields", { apkgBase64 });
+}
+
+export async function importApkgVocabDeck(
+  deckId: string,
+  sourceTitle: string,
+  apkgBase64: string,
+  mapping: VocabFieldMapping,
+): Promise<ApkgImportResult> {
+  return invoke<ApkgImportResult>("import_apkg_vocab_deck", {
+    deckId,
+    sourceTitle,
+    apkgBase64,
+    mapping,
+  });
+}
+
+export interface OnlineWordbookInfo {
+  id: string;
+  name: string;
+  category: string;
+  targetLang: string;
+  wordCount: number;
+  description: string;
+  license: string;
+}
+
+export interface DownloadWordbookResult {
+  deckId: string;
+  deckName: string;
+  importedCount: number;
+  skippedCount: number;
+}
+
+export async function listOnlineWordbooks(): Promise<OnlineWordbookInfo[]> {
+  if (!isTauriRuntime()) return [];
+  return invoke<OnlineWordbookInfo[]>("list_online_wordbooks");
+}
+
+export async function downloadOnlineWordbook(
+  packId: string,
+  targetDeckId?: string | null,
+): Promise<DownloadWordbookResult> {
+  return invoke<DownloadWordbookResult>("download_online_wordbook", {
+    packId,
+    targetDeckId: targetDeckId ?? null,
+  });
 }
 
 export async function exportFullBackupBase64(): Promise<string> {

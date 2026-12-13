@@ -11,6 +11,7 @@ mod session_feedback;
 mod smart_trigger;
 mod sync;
 mod tts;
+mod wordbooks;
 
 use std::sync::{mpsc, Mutex};
 use std::time::Duration;
@@ -21,9 +22,12 @@ use tauri::{
 };
 
 use db::{
-    backup::{export_full_backup_base64, import_apkg_deck, import_full_backup_base64},
-    batch_delete_cards, batch_move_cards, create_course, create_deck, delete_card, delete_course,
-    delete_deck, ensure_course_learn_deck,
+    backup::{
+        export_full_backup_base64, import_apkg_deck, import_apkg_vocab_deck,
+        import_full_backup_base64, preview_apkg_fields,
+    },
+    batch_delete_cards, batch_move_cards, create_course, create_deck, create_vocab_deck,
+    delete_card, delete_course, delete_deck, ensure_course_learn_deck,
     documents::{
         append_missing_knowledge_points, create_document_with_pages, delete_document,
         get_ai_settings, get_deck_exam_context, get_page_image_data_url, list_document_pages,
@@ -37,9 +41,10 @@ use db::{
         list_knowledge_units, reset_dynamic_mastery, submit_dynamic_attempt,
         toggle_kp_mastery_suspended,
     },
-    get_study_analytics, get_study_progress, get_today_stats, get_voice_settings_json,
-    import_cards_batch, list_cards, list_courses, list_decks, list_review_logs_for_optimizer,
-    save_voice_settings_json,
+    get_study_analytics, get_study_progress, get_today_stats, get_vocab_daily_new_counts,
+    get_voice_settings_json, import_cards_batch, list_cards, list_courses, list_decks,
+    list_review_logs_for_optimizer, read_vocab_audio_base64, save_voice_settings_json,
+    update_vocab_deck_config,
     profiles::{
         delete_game_profile, list_game_profiles, reset_builtin_profile, save_overlay_geometry,
         upsert_game_profile,
@@ -338,6 +343,10 @@ pub fn run() {
             delete_course,
             list_decks,
             create_deck,
+            create_vocab_deck,
+            update_vocab_deck_config,
+            get_vocab_daily_new_counts,
+            read_vocab_audio_base64,
             rename_deck,
             update_deck_exam,
             delete_deck,
@@ -358,6 +367,8 @@ pub fn run() {
             list_review_logs_for_optimizer,
             reset_study_progress,
             import_apkg_deck,
+            preview_apkg_fields,
+            import_apkg_vocab_deck,
             export_full_backup_base64,
             import_full_backup_base64,
             list_game_profiles,
@@ -438,6 +449,8 @@ pub fn run() {
             sync::ankiconnect_ping,
             sync::ankiconnect_pull_deck,
             sync::ankiconnect_push_deck,
+            wordbooks::list_online_wordbooks,
+            wordbooks::download_online_wordbook,
         ])
         .run(tauri::generate_context!())
         .expect("error while running PlayScholar");

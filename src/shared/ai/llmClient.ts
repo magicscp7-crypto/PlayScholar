@@ -257,8 +257,16 @@ export interface AiStreamLiveState {
 type StreamListener = (state: AiStreamLiveState | null) => void;
 const streamListeners = new Set<StreamListener>();
 let currentStreamState: AiStreamLiveState | null = null;
+let lastStreamEmitAt = 0;
+let pendingStreamTimer: ReturnType<typeof setTimeout> | null = null;
+const STREAM_EMIT_MIN_INTERVAL_MS = 250;
 
-function emitStreamState(next: AiStreamLiveState | null): void {
+function flushStreamState(next: AiStreamLiveState | null): void {
+  if (pendingStreamTimer !== null) {
+    clearTimeout(pendingStreamTimer);
+    pendingStreamTimer = null;
+  }
+  lastStreamEmitAt = Date.now();
   currentStreamState = next;
   for (const listener of streamListeners) {
     try {
@@ -266,6 +274,24 @@ function emitStreamState(next: AiStreamLiveState | null): void {
     } catch {
       // ignore listener errors
     }
+  }
+}
+
+function emitStreamState(next: AiStreamLiveState | null): void {
+  // Always flush immediately on stream start (0 chars) or stream end (null / inactive)
+  if (!next || !next.active || (next.chars === 0 && next.reasoningChars === 0)) {
+    flushStreamState(next);
+    return;
+  }
+  currentStreamState = next;
+  const elapsed = Date.now() - lastStreamEmitAt;
+  if (elapsed >= STREAM_EMIT_MIN_INTERVAL_MS) {
+    flushStreamState(next);
+  } else if (pendingStreamTimer === null) {
+    pendingStreamTimer = setTimeout(() => {
+      pendingStreamTimer = null;
+      flushStreamState(currentStreamState);
+    }, STREAM_EMIT_MIN_INTERVAL_MS - elapsed);
   }
 }
 

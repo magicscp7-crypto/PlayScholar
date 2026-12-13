@@ -10,7 +10,12 @@ import type {
   SaveKnowledgePointInput,
 } from "../../shared/ipc/documents";
 import { getPageImageDataUrl } from "../../shared/ipc/documents";
-import type { CardGenMode } from "../../shared/preferences/manualBridgePrefs";
+import {
+  getCardFormatPresetMeta,
+  loadManualBridgePrefs,
+  type CardFormatPreset,
+  type CardGenMode,
+} from "../../shared/preferences/manualBridgePrefs";
 import {
   getStudyLangMeta,
   loadStudyLanguagePrefs,
@@ -575,9 +580,21 @@ export async function runStage2DualCardGeneration(
   bridgeTitle?: string,
   langPrefs?: StudyLanguagePrefs,
   cardGenMode: CardGenMode = "dual",
+  cardFormatPreset?: CardFormatPreset,
+  includeAppliedCloze?: boolean,
 ): Promise<Stage2Result> {
   const effectiveLangPrefs = langPrefs ?? loadStudyLanguagePrefs();
-  const languageRuleBlock = buildLanguageFormatInstruction(effectiveLangPrefs);
+  const savedPrefs = loadManualBridgePrefs();
+  const wantAppliedCloze = includeAppliedCloze ?? savedPrefs.includeAppliedCloze;
+  const formatMeta = getCardFormatPresetMeta(
+    cardFormatPreset ?? savedPrefs.cardFormatPreset,
+  );
+  const languageRuleBlock = `\n${formatMeta.promptInstruction}\n${buildLanguageFormatInstruction(effectiveLangPrefs)}`;
+  const exClozeQ = JSON.stringify(formatMeta.clozeExample.question);
+  const exClozeA = JSON.stringify(formatMeta.clozeExample.answer);
+  const exMcqQ = JSON.stringify(formatMeta.mcqExample.question);
+  const exMcqOpts = JSON.stringify(formatMeta.mcqExample.options);
+  const exExp = JSON.stringify(formatMeta.mcqExample.explanation);
   const pastExamHint = examContext?.pastExams?.trim()
     ? `\n参考历年真题/作业出题风格（尽量贴近真实考试难度与陷阱）：\n${examContext.pastExams.trim().slice(0, 1200)}\n`
     : "";
@@ -590,16 +607,16 @@ export async function runStage2DualCardGeneration(
 3. 仅生成选择题，不需要生成挖空卡（节省输出篇幅）。
 重要：输入的每一个 knowledgePointId 都必须产出对应条目，严禁漏题！${languageRuleBlock}${pastExamHint}
 
-严格只输出以下 JSON：
+严格按以下格式示例输出纯 JSON：
 {
   "cards": [
     {
       "knowledgePointId": "传入的id",
       "pageNumber": 1,
-      "mcqQuestion": "考试场景易混淆辨析选择题题干",
-      "mcqOptions": ["选项A", "选项B", "选项C", "选项D"],
+      "mcqQuestion": ${exMcqQ},
+      "mcqOptions": ${exMcqOpts},
       "mcqCorrectIndex": 0,
-      "explanation": "一句话精准解析",
+      "explanation": ${exExp},
       "commonMistake": "常见错误或易混淆点提醒"
     }
   ]
@@ -611,15 +628,15 @@ export async function runStage2DualCardGeneration(
 3. 仅生成挖空卡，不需要生成选择题。
 重要：输入的每一个 knowledgePointId 都必须产出对应条目，严禁漏题！${languageRuleBlock}${pastExamHint}
 
-严格只输出以下 JSON：
+严格按以下格式示例输出纯 JSON：
 {
   "cards": [
     {
       "knowledgePointId": "传入的id",
       "pageNumber": 1,
-      "clozeQuestion": "包含 {{c1::答案}} 的挖空题干",
-      "clozeAnswer": "答案关键词",
-      "explanation": "一句话精准解析",
+      "clozeQuestion": ${exClozeQ},
+      "clozeAnswer": ${exClozeA},
+      "explanation": ${exExp},
       "commonMistake": "常见错误或易混淆点提醒"
     }
   ]
@@ -628,27 +645,32 @@ export async function runStage2DualCardGeneration(
 1. 「概念/条件挖空卡」（clozeQuestion 必须包含 {{c1::关键答案}}，优先挖核心定义、公式适用条件、例外与易漏细节，公式用 $...$）；
 2. 「4选1 易混淆辨析选择题」（mcqOptions 必须 4 个互不相同、长度相近、贴近真实考试陷阱的干扰项，严禁出送分水题）；
 3. 「精准解析 + 常见易错点」（explanation + commonMistake）；
-4. 「口语化朗读文本」（speechQuestion / speechAnswer），将公式和英文缩写转成自然口语方便语音播报；
-5. 对于 priorityTier 为 "S" 或 "A" 的高频重点考点，额外生成一张「场景应用/条件反例挖空卡」（appliedClozeQuestion + appliedClozeAnswer），防止学生只会背定义却不会做考试应用题！
+4. 「口语化朗读文本」（speechQuestion / speechAnswer），将公式和英文缩写转成自然口语方便语音播报；${
+  wantAppliedCloze
+    ? `\n5. 对于 priorityTier 为 "S" 或 "A" 的高频重点考点，额外生成一张「场景应用/条件反例挖空卡」（appliedClozeQuestion + appliedClozeAnswer），防止学生只会背定义却不会做考试应用题！`
+    : ""
+}
 重要：输入的每一个 knowledgePointId 都必须产出对应条目，严禁漏题！${languageRuleBlock}${pastExamHint}
 
-严格只输出以下 JSON：
+严格按以下格式示例输出纯 JSON：
 {
   "cards": [
     {
       "knowledgePointId": "传入的id",
       "pageNumber": 1,
-      "clozeQuestion": "包含 {{c1::答案}} 的挖空题干",
-      "clozeAnswer": "答案关键词",
-      "mcqQuestion": "考试场景易混淆辨析选择题题干",
-      "mcqOptions": ["选项A", "选项B", "选项C", "选项D"],
+      "clozeQuestion": ${exClozeQ},
+      "clozeAnswer": ${exClozeA},
+      "mcqQuestion": ${exMcqQ},
+      "mcqOptions": ${exMcqOpts},
       "mcqCorrectIndex": 0,
-      "explanation": "一句话精准解析",
+      "explanation": ${exExp},
       "commonMistake": "常见错误或易混淆点提醒",
       "speechQuestion": "适合直接朗读的口语问题",
-      "speechAnswer": "适合直接朗读的口语答案",
-      "appliedClozeQuestion": "（仅 S/A 级必填）包含 {{c1::答案}} 的场景应用或条件反例题",
-      "appliedClozeAnswer": "（仅 S/A 级必填）应用题答案"
+      "speechAnswer": "适合直接朗读的口语答案"${
+        wantAppliedCloze
+          ? `,\n      "appliedClozeQuestion": "（仅 S/A 级必填）按同一出题语言格式命制的场景应用挖空题",\n      "appliedClozeAnswer": "（仅 S/A 级必填）按同一答案语言格式命制的应用题答案"`
+          : ""
+      }
     }
   ]
 }`;
@@ -789,6 +811,7 @@ export async function runStage2DualCardGeneration(
     // Track 3 (Bonus for S/A-tier high-yield KPs in dual mode)
     if (
       cardGenMode === "dual" &&
+      wantAppliedCloze &&
       (kp?.priorityTier === "S" || kp?.priorityTier === "A") &&
       item.appliedClozeQuestion?.trim() &&
       item.appliedClozeAnswer?.trim()
@@ -838,6 +861,7 @@ export async function runExpressOneShotPipeline(params: {
   pages: DocumentPageRecord[];
   examContext?: DeckExamContext;
   cardGenMode?: CardGenMode;
+  cardFormatPreset?: CardFormatPreset;
   bridgeTitle?: string;
   langPrefs?: StudyLanguagePrefs;
 }): Promise<{
@@ -847,7 +871,15 @@ export async function runExpressOneShotPipeline(params: {
 }> {
   const mode = params.cardGenMode ?? "dual";
   const effectiveLangPrefs = params.langPrefs ?? loadStudyLanguagePrefs();
-  const languageRuleBlock = buildLanguageFormatInstruction(effectiveLangPrefs);
+  const formatMeta = getCardFormatPresetMeta(
+    params.cardFormatPreset ?? loadManualBridgePrefs().cardFormatPreset,
+  );
+  const languageRuleBlock = `\n${formatMeta.promptInstruction}\n${buildLanguageFormatInstruction(effectiveLangPrefs)}`;
+  const exClozeQ = JSON.stringify(formatMeta.clozeExample.question);
+  const exClozeA = JSON.stringify(formatMeta.clozeExample.answer);
+  const exMcqQ = JSON.stringify(formatMeta.mcqExample.question);
+  const exMcqOpts = JSON.stringify(formatMeta.mcqExample.options);
+  const exExp = JSON.stringify(formatMeta.mcqExample.explanation);
   const examNote = params.examContext?.teacherNotes?.trim()
     ? `\n【老师重点/考纲】\n${params.examContext.teacherNotes.trim().slice(0, 800)}\n`
     : "";
@@ -863,7 +895,7 @@ export async function runExpressOneShotPipeline(params: {
 - 覆盖每一页实质内容（封面/目录/空白页只需在 pages 中标明 pageRole）；
 - ${cardRule}${languageRuleBlock}${examNote}
 
-严格只输出以下 JSON：
+严格按以下格式示例输出纯 JSON：
 {
   "pages": [{ "pageNumber": 1, "pageRole": "content" }],
   "items": [
@@ -872,12 +904,12 @@ export async function runExpressOneShotPipeline(params: {
       "title": "考点标题",
       "category": "concept",
       "summary": "一句话要点",
-      "clozeQuestion": "（非仅选择题时必填）含 {{c1::答案}} 的句子",
-      "clozeAnswer": "（非仅选择题时必填）答案",
-      "mcqQuestion": "（非仅填空时必填）场景选择题题干",
-      "mcqOptions": ["选项A", "选项B", "选项C", "选项D"],
+      "clozeQuestion": ${exClozeQ},
+      "clozeAnswer": ${exClozeA},
+      "mcqQuestion": ${exMcqQ},
+      "mcqOptions": ${exMcqOpts},
       "mcqCorrectIndex": 0,
-      "explanation": "解析",
+      "explanation": ${exExp},
       "commonMistake": "易错陷阱"
     }
   ]

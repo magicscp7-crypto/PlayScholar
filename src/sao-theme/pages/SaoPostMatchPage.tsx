@@ -15,6 +15,7 @@ import {
   SaoSelect,
 } from "../components/SaoPrimitives";
 import { SaoSystemAlert } from "../components/SaoSystemAlert";
+import { VocabMicroStoryCard } from "../../main-window/components/VocabMicroStoryCard";
 
 interface SaoPostMatchPageProps {
   flaggedCards: CardRecord[];
@@ -88,6 +89,8 @@ export function SaoPostMatchPage({
           }
         />
       </SaoHoloPanel>
+
+      <VocabMicroStoryCard flaggedCards={visibleCards} />
 
       {visibleCards.length === 0 ? (
         <SaoHoloPanel className="p-8 text-center text-xs">
