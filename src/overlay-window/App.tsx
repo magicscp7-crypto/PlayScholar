@@ -2501,12 +2501,16 @@ export function OverlayApp() {
   if (resolveOverlayUiStyle(themeSettings) === "sao") {
     const displayedQuestion =
       currentCard && shouldHideSupport && !supportRevealed
-        ? stripSupportLanguageText(currentCard.question, langPrefs.supportLang)
+        ? stripSupportLanguageText(
+            currentCard.question,
+            langPrefs.targetLang,
+            langPrefs.supportLang,
+          )
         : currentCard?.question;
     const displayedOptions =
       currentCard?.options && shouldHideSupport && !supportRevealed
         ? currentCard.options.map((opt) =>
-            stripSupportLanguageText(opt, langPrefs.supportLang),
+            stripSupportLanguageText(opt, langPrefs.targetLang, langPrefs.supportLang),
           )
         : currentCard?.options ?? undefined;
 
