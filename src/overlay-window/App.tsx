@@ -2150,11 +2150,15 @@ export function OverlayApp() {
         }
         return;
       }
-      if (currentCard.cardType === "mcq" && !revealed && hideMcqOptions && !mcqOptionsRevealed) {
-        // Never reveal translation on wheel/cycle; require an explicit Confirm press.
-        if (nextConfirmAction === "reveal_support") {
-          return;
-        }
+      const isSaoOverlay = resolveOverlayUiStyle(themeSettings) === "sao";
+      if (
+        !isSaoOverlay &&
+        currentCard.cardType === "mcq" &&
+        !revealed &&
+        hideMcqOptions &&
+        !mcqOptionsRevealed
+      ) {
+        // Reveal options only; never reveal translation on wheel/cycle.
         revealOptionsNow();
         return;
       }
