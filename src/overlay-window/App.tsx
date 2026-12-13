@@ -2151,11 +2151,11 @@ export function OverlayApp() {
         return;
       }
       if (currentCard.cardType === "mcq" && !revealed && hideMcqOptions && !mcqOptionsRevealed) {
+        // Never reveal translation on wheel/cycle; require an explicit Confirm press.
         if (nextConfirmAction === "reveal_support") {
-          revealSupportNow();
-        } else {
-          revealOptionsNow();
+          return;
         }
+        revealOptionsNow();
         return;
       }
       if (currentCard.cardType === "mcq" && revealed && pendingGoodTimer) {
@@ -2186,14 +2186,19 @@ export function OverlayApp() {
       if (!currentCard || !nextConfirmAction) return;
       if (Date.now() - revealedAtRef.current < REVEAL_ADVANCE_GUARD_MS) return;
 
-      // In Holographic HUD mode, teach steps & options are already rendered in full without
-      // multi-step hidden phantom stages, so Confirm acts immediately on the very first press.
+      // In Holographic HUD mode, teach steps & options are rendered directly,
+      // while "Hide Support First" strictly waits for an explicit Confirm press to reveal translation.
       if (resolveOverlayUiStyle(themeSettings) === "sao") {
         if (isTeachStep && currentCurrMeta) {
           void handleCompleteTeachStep(currentCurrMeta);
           return;
         }
+        const canRevealSupport = shouldHideSupport && !supportRevealed && supportAvail.anyHasSupport;
         if (!revealed) {
+          if (canRevealSupport && langPrefs.dualRevealOrder !== "answer_then_support") {
+            revealSupportNow();
+            return;
+          }
           if (currentCard.cardType === "mcq") {
             handleChooseOption(focusedIndex);
           } else {
@@ -2201,6 +2206,9 @@ export function OverlayApp() {
             revealedAtRef.current = Date.now();
             setFocusedIndex(2);
           }
+        } else if (canRevealSupport && langPrefs.dualRevealOrder === "answer_then_support") {
+          revealSupportNow();
+          return;
         } else if (currentCard.cardType === "mcq") {
           handleAdvanceAfterMiss();
         } else {
