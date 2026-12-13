@@ -589,7 +589,21 @@ export async function runStage2DualCardGeneration(
   const formatMeta = getCardFormatPresetMeta(
     cardFormatPreset ?? savedPrefs.cardFormatPreset,
   );
-  const languageRuleBlock = `\n${formatMeta.promptInstruction}\n${buildLanguageFormatInstruction(effectiveLangPrefs)}`;
+const SELF_CONTAINED_CARD_RULE = `【复习卡组真题级难度与自包含铁律（最高优先级 · 对齐 Course Planner / Bloom C3–C5）】
+1. **考试级认知难度（严禁 Bloom C1/C2 送分水题）**：
+   - 绝对禁止「X 的定义是什么？」「以下哪项属于 X？」等浅层记忆复述题。
+   - 目标认知层级严格瞄准 **Bloom C3（应用）、C4（分析）、C5（评价）**：每道选择题必须以 **2–3 句贴近大学期末/期中真题的工程、架构、代码、计算或业务场景**开篇，考察故障诊断、方案权衡（trade-off）、边界条件判定、反例识别或带完整条件的现场推导。
+2. **严禁照抄课件原例题**：
+   - **禁止**直接复述、照搬课件里的原例题场景、原代码或原数值，更禁止考「按课件例题算出来的孤立数字」。
+   - 必须保留原考点的核心原理、公式与判定口径，**原创一个全新的同构变式场景、精简新代码或新数值**，真正检验学生迁移到考试陌生新题的能力。
+3. **题干 100% 自包含（Self-Contained）**：
+   - 学生刷题时看不到原 PPT！**严禁**任何外部指代词（"the slide's example"、"in the lecture example"、"shown in the figure/table"、"按课件例题"、"如图所示"、"表中数据"、"上述代码"）。
+   - 若考察代码/计算/图表分析，必须把精简后的新代码片段、数值条件与口径前提**直接内联写进题干**，或升维考察背后的判定规则与易错边界。
+4. **真题级干扰项与评分点挖空**：
+   - MCQ 的 4 个选项必须长度相近、全部使用同级别课程专业术语；3 个干扰项必须分别对应真实考场常见误区（混淆相邻概念、忽略前置适用条件、半对半错的局部真命题），严禁一眼假的凑数项；explanation 需同时解释正解依据与核心干扰陷阱（｜陷阱：...）。
+   - Cloze 必须采用真实考试简答/分析题口吻，将 {{c1::...}} 精准挖在评分标准的**判定规则、因果机制、公式适用前提、例外边界或关键推导步骤**，禁止只挖孤立名词。`;
+
+  const languageRuleBlock = `\n${SELF_CONTAINED_CARD_RULE}\n${formatMeta.promptInstruction}\n${buildLanguageFormatInstruction(effectiveLangPrefs)}`;
   const exClozeQ = JSON.stringify(formatMeta.clozeExample.question);
   const exClozeA = JSON.stringify(formatMeta.clozeExample.answer);
   const exMcqQ = JSON.stringify(formatMeta.mcqExample.question);
@@ -874,7 +888,21 @@ export async function runExpressOneShotPipeline(params: {
   const formatMeta = getCardFormatPresetMeta(
     params.cardFormatPreset ?? loadManualBridgePrefs().cardFormatPreset,
   );
-  const languageRuleBlock = `\n${formatMeta.promptInstruction}\n${buildLanguageFormatInstruction(effectiveLangPrefs)}`;
+const SELF_CONTAINED_CARD_RULE = `【复习卡组真题级难度与自包含铁律（最高优先级 · 对齐 Course Planner / Bloom C3–C5）】
+1. **考试级认知难度（严禁 Bloom C1/C2 送分水题）**：
+   - 绝对禁止「X 的定义是什么？」「以下哪项属于 X？」等浅层记忆复述题。
+   - 目标认知层级严格瞄准 **Bloom C3（应用）、C4（分析）、C5（评价）**：每道选择题必须以 **2–3 句贴近大学期末/期中真题的工程、架构、代码、计算或业务场景**开篇，考察故障诊断、方案权衡（trade-off）、边界条件判定、反例识别或带完整条件的现场推导。
+2. **严禁照抄课件原例题**：
+   - **禁止**直接复述、照搬课件里的原例题场景、原代码或原数值，更禁止考「按课件例题算出来的孤立数字」。
+   - 必须保留原考点的核心原理、公式与判定口径，**原创一个全新的同构变式场景、精简新代码或新数值**，真正检验学生迁移到考试陌生新题的能力。
+3. **题干 100% 自包含（Self-Contained）**：
+   - 学生刷题时看不到原 PPT！**严禁**任何外部指代词（"the slide's example"、"in the lecture example"、"shown in the figure/table"、"按课件例题"、"如图所示"、"表中数据"、"上述代码"）。
+   - 若考察代码/计算/图表分析，必须把精简后的新代码片段、数值条件与口径前提**直接内联写进题干**，或升维考察背后的判定规则与易错边界。
+4. **真题级干扰项与评分点挖空**：
+   - MCQ 的 4 个选项必须长度相近、全部使用同级别课程专业术语；3 个干扰项必须分别对应真实考场常见误区（混淆相邻概念、忽略前置适用条件、半对半错的局部真命题），严禁一眼假的凑数项；explanation 需同时解释正解依据与核心干扰陷阱（｜陷阱：...）。
+   - Cloze 必须采用真实考试简答/分析题口吻，将 {{c1::...}} 精准挖在评分标准的**判定规则、因果机制、公式适用前提、例外边界或关键推导步骤**，禁止只挖孤立名词。`;
+
+  const languageRuleBlock = `\n${SELF_CONTAINED_CARD_RULE}\n${formatMeta.promptInstruction}\n${buildLanguageFormatInstruction(effectiveLangPrefs)}`;
   const exClozeQ = JSON.stringify(formatMeta.clozeExample.question);
   const exClozeA = JSON.stringify(formatMeta.clozeExample.answer);
   const exMcqQ = JSON.stringify(formatMeta.mcqExample.question);
