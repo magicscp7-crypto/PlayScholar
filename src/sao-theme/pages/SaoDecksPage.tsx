@@ -76,6 +76,7 @@ export function SaoDecksPage({
   const [page, setPage] = useState(1);
 
   const [newDeckName, setNewDeckName] = useState("");
+  const [deckCategoryFilter, setDeckCategoryFilter] = useState<"all" | "review" | "learn" | "vocab">("all");
   const [showOnlineWordbookStore, setShowOnlineWordbookStore] = useState(false);
   const [renaming, setRenaming] = useState(false);
   const [renameDraft, setRenameDraft] = useState("");
@@ -108,6 +109,42 @@ export function SaoDecksPage({
     selectedDeckId === "all" || decks.some((d) => d.id === selectedDeckId)
       ? selectedDeckId
       : decks[0]?.id ?? "all";
+
+  const deckCategoryCounts = useMemo(() => {
+    let review = 0;
+    let learn = 0;
+    let vocab = 0;
+    for (const d of decks) {
+      if (d.learningMode === "vocab") vocab++;
+      else if (d.deckKind === "learn") learn++;
+      else review++;
+    }
+    return { all: decks.length, review, learn, vocab };
+  }, [decks]);
+
+  const filteredDecks = useMemo(() => {
+    if (deckCategoryFilter === "all") return decks;
+    return decks.filter((d) => {
+      if (deckCategoryFilter === "vocab") return d.learningMode === "vocab";
+      if (deckCategoryFilter === "learn") return d.deckKind === "learn";
+      return d.deckKind !== "learn" && d.learningMode !== "vocab";
+    });
+  }, [decks, deckCategoryFilter]);
+
+  const handleSelectCategoryFilter = (next: "all" | "review" | "learn" | "vocab") => {
+    setDeckCategoryFilter(next);
+    if (next === "all") return;
+    const matches = decks.filter((d) => {
+      if (next === "vocab") return d.learningMode === "vocab";
+      if (next === "learn") return d.deckKind === "learn";
+      return d.deckKind !== "learn" && d.learningMode !== "vocab";
+    });
+    if (matches.length > 0 && !matches.some((d) => d.id === activeDeckId)) {
+      onSelectDeckId(matches[0].id);
+      setPage(1);
+      setSelectedIds(new Set());
+    }
+  };
 
   const activeDeck = useMemo(
     () => decks.find((d) => d.id === activeDeckId),
@@ -368,6 +405,27 @@ export function SaoDecksPage({
           right={notice && <SaoBadge tone="green">{notice}</SaoBadge>}
         />
 
+        {/* Quick Deck Category Filter Pills */}
+        <div className="flex flex-wrap items-center gap-1.5">
+          {(
+            [
+              ["all", isEn ? `All (${deckCategoryCounts.all})` : `全部 (${deckCategoryCounts.all})`],
+              ["review", isEn ? `Review (${deckCategoryCounts.review})` : `复习 (${deckCategoryCounts.review})`],
+              ["learn", isEn ? `Learn (${deckCategoryCounts.learn})` : `初学 (${deckCategoryCounts.learn})`],
+              ["vocab", isEn ? `Wordbooks (${deckCategoryCounts.vocab})` : `词书 (${deckCategoryCounts.vocab})`],
+            ] as const
+          ).map(([id, label]) => (
+            <SaoActionBtn
+              key={id}
+              size="sm"
+              variant={deckCategoryFilter === id ? (id === "vocab" ? "gold" : "primary") : "default"}
+              onClick={() => handleSelectCategoryFilter(id)}
+            >
+              {label}
+            </SaoActionBtn>
+          ))}
+        </div>
+
         <div className="flex flex-wrap items-center gap-2">
           <SaoSelect
             value={activeDeckId}
@@ -381,9 +439,21 @@ export function SaoDecksPage({
             <option value="all">
               {isEn ? `All Decks (${cards.length})` : `全部牌组 (${cards.length} 卡)`}
             </option>
-            {decks.map((d) => (
+            {filteredDecks.map((d) => (
               <option key={d.id} value={d.id}>
-                [{d.deckKind === "learn" ? (isEn ? "Learn" : "初学") : isEn ? "Review" : "复习"}] {d.name} ({d.cardCount})
+                [
+                {d.learningMode === "vocab"
+                  ? isEn
+                    ? "Vocab"
+                    : "词书"
+                  : d.deckKind === "learn"
+                    ? isEn
+                      ? "Learn"
+                      : "初学"
+                    : isEn
+                      ? "Review"
+                      : "复习"}
+                ] {d.name} ({d.cardCount})
               </option>
             ))}
           </SaoSelect>
