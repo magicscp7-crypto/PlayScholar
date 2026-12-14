@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
+  BookOpen,
   CalendarClock,
   Download,
   FileUp,
@@ -21,6 +22,7 @@ import { HelpTip } from "../../shared/components/HelpTip";
 import { RichText } from "../../shared/components/RichText";
 import { PaginationBar, usePagination } from "../../shared/components/PaginationBar";
 import { VocabDeckPanel } from "../components/VocabDeckPanel";
+import { VocabImportModal } from "../components/VocabImportModal";
 import { DEFAULT_VOCAB_DECK_CONFIG } from "../../shared/vocab/vocabMeta";
 import {
   exportDeckToAnkiTsv,
@@ -91,8 +93,10 @@ export function DecksPage({
   onRefresh,
   onOpenLearn,
 }: DecksPageProps) {
-  const { t } = useTranslation();
-  const [deckTypeFilter, setDeckTypeFilter] = useState<"all" | "curriculum" | "review">("all");
+  const { t, i18n } = useTranslation();
+  const isEnUi = i18n.language.toLowerCase().startsWith("en");
+  const [deckTypeFilter, setDeckTypeFilter] = useState<"all" | "curriculum" | "review" | "vocab">("all");
+  const [showOnlineWordbookStore, setShowOnlineWordbookStore] = useState(false);
   const [deckSearch, setDeckSearch] = useState("");
   const [search, setSearch] = useState("");
   const [cardStatusFilter, setCardStatusFilter] = useState<
@@ -250,8 +254,10 @@ export function DecksPage({
     return reviewDecks.filter((deck) => {
       const isCurriculum =
         deck.learningMode === "curriculum" || (deck.lessonCount ?? 0) > 0;
+      const isVocab = deck.learningMode === "vocab";
+      if (deckTypeFilter === "vocab" && !isVocab) return false;
       if (deckTypeFilter === "curriculum" && !isCurriculum) return false;
-      if (deckTypeFilter === "review" && isCurriculum) return false;
+      if (deckTypeFilter === "review" && (isCurriculum || isVocab)) return false;
       if (!q) return true;
       return (
         deck.name.toLowerCase().includes(q) ||
@@ -734,7 +740,15 @@ export function DecksPage({
             {activeDeck?.description}
           </p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setShowOnlineWordbookStore(true)}
+            className="ps-btn-secondary flex h-9 items-center gap-1.5 rounded-lg px-3 text-xs font-medium"
+          >
+            <BookOpen className="h-3.5 w-3.5" strokeWidth={1.5} />
+            <span>{isEnUi ? "Online Wordbooks" : "在线词书库"}</span>
+          </button>
           <button
             data-tour="decks-import"
             onClick={() => {
@@ -877,6 +891,7 @@ export function DecksPage({
                   ["all", t("decks.filterAllTypes")],
                   ["curriculum", t("decks.filterCurriculumTypes")],
                   ["review", t("decks.filterReviewTypes")],
+                  ["vocab", isEnUi ? "Wordbooks" : "词书"],
                 ] as const
               ).map(([key, label]) => (
                 <button
@@ -1726,6 +1741,7 @@ export function DecksPage({
         <VocabDeckPanel
           deck={activeDeck}
           cards={cards.filter((c) => c.deckId === activeDeck.id)}
+          themeVariant="editorial"
           onRefresh={onRefresh}
         />
       ) : reviewDecks.length === 0 ? (
@@ -1890,6 +1906,18 @@ export function DecksPage({
         </div>
       )}
       </div>
+      {showOnlineWordbookStore && (
+        <VocabImportModal
+          deck={null}
+          themeVariant="editorial"
+          initialTab="online"
+          onClose={() => setShowOnlineWordbookStore(false)}
+          onImported={async (_count, createdDeckId) => {
+            await onRefresh();
+            if (createdDeckId) onSelectDeck(createdDeckId);
+          }}
+        />
+      )}
     </div>
   );
 }

@@ -5,6 +5,7 @@ import {
   CheckCircle2,
   Eye,
   Headphones,
+  HelpCircle,
   Lock,
   Plus,
   RotateCcw,
@@ -23,7 +24,14 @@ import {
   undoLastReview,
   updateVocabDeckConfig,
 } from "../shared/ipc/db";
-import { isTauriRuntime, notifyCardReviewed, setOverlayClickThrough, triggerPanicMode } from "../shared/ipc/overlay";
+import {
+  isTauriRuntime,
+  notifyCardReviewed,
+  setOverlayClickThrough,
+  triggerPanicMode,
+  type OverlayThemeId,
+} from "../shared/ipc/overlay";
+import type { SaoVariant } from "../shared/preferences/theme";
 import { recordGameSessionReview, triggerGamepadRumble } from "../shared/ipc/feedback";
 import { Rating, scheduleCardReview, type Grade } from "../shared/fsrs/scheduler";
 import {
@@ -54,6 +62,8 @@ interface VocabOverlayHudProps {
   deck: DeckRecord;
   overlay: OverlayRuntimeState;
   isSao: boolean;
+  saoVariant?: SaoVariant;
+  overlayTheme?: OverlayThemeId;
   cardRef: React.RefObject<HTMLDivElement | null>;
   effectivelyUnlocked: boolean;
   hotkeyHints: {
@@ -81,6 +91,8 @@ export function VocabOverlayHud({
   deck,
   overlay,
   isSao,
+  saoVariant = "ordinal",
+  overlayTheme = "compact_card",
   cardRef,
   effectivelyUnlocked,
   hotkeyHints,
@@ -107,6 +119,7 @@ export function VocabOverlayHud({
   const [snowballHint, setSnowballHint] = useState<string | null>(null);
   const [undoAction, setUndoAction] = useState<UndoAction | null>(null);
   const [speaking, setSpeaking] = useState(false);
+  const [showHotkeys, setShowHotkeys] = useState(false);
 
   // Track cards that already failed once in this session so snowball retries don't double-penalize FSRS
   const snowballCardIdsRef = useRef<Set<string>>(new Set());
@@ -566,34 +579,27 @@ export function VocabOverlayHud({
 
   const progressPct =
     queue.length > 0 ? Math.min(100, Math.round((queueIdx / queue.length) * 100)) : 100;
+  const isWideLayout = overlayTheme === "wide_banner" || overlayTheme === "focus_reading";
 
-  const shellClasses = isSao
-    ? "rounded-xl border border-amber-400/35 bg-[#0b1017]/92 text-slate-100 shadow-[0_0_24px_rgba(245,158,11,0.16)] backdrop-blur-md"
-    : "rounded-2xl border border-white/12 bg-zinc-950/92 text-zinc-100 shadow-2xl backdrop-blur-md";
-
-  const accentText = isSao ? "text-amber-300" : "text-[#e7b25a]";
+  const accentText = isSao ? "text-[var(--sao-cyan)]" : "text-[var(--ps-hud-accent)]";
   const accentBg = isSao
-    ? "bg-amber-400/20 text-amber-200 border-amber-400/40"
-    : "bg-[#d99b3c]/20 text-[#f3d19c] border-[#d99b3c]/40";
+    ? "bg-[var(--sao-cyan-soft)] text-[var(--sao-cyan)] border-[var(--sao-cyan)]/50"
+    : "bg-[var(--ps-hud-accent)]/18 text-[var(--ps-hud-accent)] border-[var(--ps-hud-accent)]/45";
 
-  return (
-    <div
-      ref={cardRef}
-      style={{ opacity: overlay.opacity }}
-      className={`flex w-full flex-col overflow-hidden select-none ${shellClasses}`}
-    >
+  const hudBody = (
+    <div className="flex w-full flex-col overflow-hidden select-none">
       {/* Top Header & Progress */}
       <div
         data-tauri-drag-region
         className={`flex items-center justify-between gap-2 border-b px-3.5 py-2 ${
-          isSao ? "border-amber-400/20 bg-amber-500/5" : "border-white/10 bg-white/[0.03]"
+          isSao ? "border-[var(--sao-border)] bg-black/20" : "border-white/10 bg-white/[0.03]"
         }`}
       >
         <div className="flex min-w-0 items-center gap-2">
           <span className={`truncate text-xs font-semibold ${accentText}`}>
             {deck.name}
           </span>
-          <span className="shrink-0 rounded bg-white/8 px-1.5 py-0.5 text-[10px] font-mono text-zinc-300 tabular-nums">
+          <span className="shrink-0 rounded bg-white/8 px-1.5 py-0.5 font-mono text-[10px] text-zinc-300 tabular-nums">
             复习 {dueReviewTotal} · 新词 {learnedNewToday}/{effectiveDailyCap}
           </span>
         </div>
@@ -610,6 +616,18 @@ export function VocabOverlayHud({
               撤销
             </button>
           )}
+          <button
+            type="button"
+            onClick={() => setShowHotkeys((v) => !v)}
+            title="快捷键速查"
+            className={`rounded-md p-1 transition ${
+              showHotkeys
+                ? "bg-white/15 text-white"
+                : "text-zinc-400 hover:bg-white/10 hover:text-zinc-100"
+            }`}
+          >
+            <HelpCircle className="h-3.5 w-3.5" />
+          </button>
           <button
             type="button"
             onClick={() => void setOverlayClickThrough(!overlay.clickThrough)}
@@ -633,15 +651,27 @@ export function VocabOverlayHud({
         </div>
       </div>
 
-      {/* Slim Progress Bar */}
+      {/* Slim Progress Bar (SAO HP bar style in SAO mode) */}
       <div className="h-1 w-full bg-white/5">
         <div
-          className={`h-full transition-all duration-300 ${
-            isSao ? "bg-amber-400" : "bg-[#d99b3c]"
-          }`}
-          style={{ width: `${progressPct}%` }}
+          className={`h-full transition-all duration-300 ${isSao ? "sao-hp-fill" : ""}`}
+          style={{
+            width: `${progressPct}%`,
+            backgroundColor: isSao ? "var(--sao-cyan)" : "var(--ps-hud-accent)",
+          }}
         />
       </div>
+
+      {/* On-demand Hotkey Legend */}
+      {showHotkeys && (
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-white/10 bg-black/35 px-3.5 py-1.5 font-mono text-[10px] text-zinc-300">
+          <span>选义: {hotkeyHints.choices.slice(0, 4).join("/") || "1-4"}</span>
+          <span>确认/下一词: {hotkeyHints.flip || "Space"}</span>
+          <span>重播: {hotkeyHints.replay || "点击"}</span>
+          <span>撤销: {hotkeyHints.undo}</span>
+          <span>穿透锁: {hotkeyHints.lock}</span>
+        </div>
+      )}
 
       {/* 4 Drill-Mode Switcher Pills */}
       <div className="flex items-center justify-between gap-2 border-b border-white/8 px-3.5 py-1.5">
@@ -782,9 +812,9 @@ export function VocabOverlayHud({
               </div>
             )}
 
-            {/* Instant 4-Choice MCQ Options (for mcq & listen modes when mcqSet is available) */}
+            {/* Instant 4-Choice MCQ Options (2x2 in banner/focus, 1-col in compact/sidebar) */}
             {(effectiveMode === "mcq" || effectiveMode === "listen") && mcqSet && (
-              <div className="grid grid-cols-1 gap-1.5">
+              <div className={`grid gap-1.5 ${isWideLayout ? "grid-cols-2" : "grid-cols-1"}`}>
                 {mcqSet.options.map((opt, idx) => {
                   const isCorrect = idx === mcqSet.correctIndex;
                   const isSelected = idx === selectedOption;
@@ -927,6 +957,35 @@ export function VocabOverlayHud({
           </>
         )}
       </div>
+    </div>
+  );
+
+  if (isSao) {
+    return (
+      <div
+        ref={cardRef}
+        data-sao-variant={saoVariant}
+        style={{ opacity: overlay.opacity }}
+        className="sao-root sao-overlay-root w-full"
+      >
+        <div className="sao-holo-panel w-full">
+          <span className="sao-corner sao-corner--tl" aria-hidden="true" />
+          <span className="sao-corner sao-corner--tr" aria-hidden="true" />
+          <span className="sao-corner sao-corner--bl" aria-hidden="true" />
+          <span className="sao-corner sao-corner--br" aria-hidden="true" />
+          <div className="sao-holo-surface text-slate-100">{hudBody}</div>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div
+      ref={cardRef}
+      style={{ opacity: overlay.opacity }}
+      className="w-full overflow-hidden rounded-2xl border border-white/12 bg-zinc-950/92 text-zinc-100 shadow-2xl backdrop-blur-md"
+    >
+      {hudBody}
     </div>
   );
 }

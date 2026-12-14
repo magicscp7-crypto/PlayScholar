@@ -14,6 +14,7 @@ import {
   type StudyOrderMode,
 } from "../../shared/ipc/overlay";
 import type { DeckRecord } from "../../shared/types";
+import { parseVocabDeckConfig } from "../../shared/vocab/vocabMeta";
 
 interface OverlayConfigModalProps {
   open: boolean;
@@ -278,6 +279,8 @@ export function OverlayConfigModal({
                 sortedDecks.map((d) => {
                   const checked = overlayDeckIds.includes(d.id);
                   const isLearn = d.deckKind === "learn";
+                  const isVocab = d.learningMode === "vocab";
+                  const vocabCfg = isVocab ? parseVocabDeckConfig(d.vocabConfigJson) : null;
                   return (
                     <button
                       key={d.id}
@@ -310,38 +313,62 @@ export function OverlayConfigModal({
                         <span
                           className="shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium"
                           style={
-                            isLearn
+                            isVocab
                               ? {
-                                  backgroundColor: "var(--ps-accent-soft)",
-                                  color: "var(--ps-accent)",
+                                  backgroundColor: "var(--ps-positive-soft)",
+                                  color: "var(--ps-positive)",
                                 }
-                              : {
-                                  backgroundColor: "var(--ps-raised)",
-                                  color: "var(--ps-text-muted)",
-                                }
+                              : isLearn
+                                ? {
+                                    backgroundColor: "var(--ps-accent-soft)",
+                                    color: "var(--ps-accent)",
+                                  }
+                                : {
+                                    backgroundColor: "var(--ps-raised)",
+                                    color: "var(--ps-text-muted)",
+                                  }
                           }
                         >
-                          {isLearn
-                            ? t("overlayConfig.learnBadge")
-                            : t("overlayConfig.reviewBadge")}
+                          {isVocab
+                            ? `词书 · ${(vocabCfg?.targetLang ?? "en").toUpperCase()}`
+                            : isLearn
+                              ? t("overlayConfig.learnBadge")
+                              : t("overlayConfig.reviewBadge")}
                         </span>
                       </span>
                       <span
                         className="shrink-0 font-mono text-[11px] tabular-nums"
                         style={{ color: "var(--ps-text-muted)" }}
                       >
-                        {isLearn
-                          ? t("overlayConfig.lessonProgress", {
-                              completed: d.completedLessonCount ?? 0,
-                              total: d.lessonCount ?? 0,
-                            })
-                          : t("overlayConfig.dueCount", { count: d.dueCount })}
+                        {isVocab
+                          ? `${vocabCfg?.dailyNewLimit ?? 20}/日 · ${d.cardCount}词`
+                          : isLearn
+                            ? t("overlayConfig.lessonProgress", {
+                                completed: d.completedLessonCount ?? 0,
+                                total: d.lessonCount ?? 0,
+                              })
+                            : t("overlayConfig.dueCount", { count: d.dueCount })}
                       </span>
                     </button>
                   );
                 })
               )}
             </div>
+            {overlayDeckIds.length > 0 &&
+              overlayDeckIds.every(
+                (id) => decks.find((d) => d.id === id)?.learningMode === "vocab",
+              ) && (
+                <div
+                  className="rounded-lg border px-3 py-2 text-[11px]"
+                  style={{
+                    borderColor: "var(--ps-positive)",
+                    backgroundColor: "var(--ps-positive-soft)",
+                    color: "var(--ps-positive)",
+                  }}
+                >
+                  已选中词书：悬浮窗将自动启用「背单词专属 HUD」（支持即时 4 选 1 / 极简闪卡 / 纯听辨 / 语境挖空）
+                </div>
+              )}
           </section>
 
           {/* 2. Quiz Mode & Order */}

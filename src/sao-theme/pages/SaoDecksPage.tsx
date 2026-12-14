@@ -26,6 +26,7 @@ import {
 } from "../../shared/ipc/db";
 import type { CardRecord, CardType, DeckRecord } from "../../shared/types";
 import { VocabDeckPanel } from "../../main-window/components/VocabDeckPanel";
+import { VocabImportModal } from "../../main-window/components/VocabImportModal";
 import { DEFAULT_VOCAB_DECK_CONFIG } from "../../shared/vocab/vocabMeta";
 import { SaoPlusCrossIcon, SaoTrashSlashIcon } from "../icons/SaoIcons";
 import { playSaoClick, playSaoConfirm } from "../sound";
@@ -75,6 +76,7 @@ export function SaoDecksPage({
   const [page, setPage] = useState(1);
 
   const [newDeckName, setNewDeckName] = useState("");
+  const [showOnlineWordbookStore, setShowOnlineWordbookStore] = useState(false);
   const [renaming, setRenaming] = useState(false);
   const [renameDraft, setRenameDraft] = useState("");
   const [notice, setNotice] = useState<string | null>(null);
@@ -442,6 +444,9 @@ export function SaoDecksPage({
               <SaoPlusCrossIcon className="h-3.5 w-3.5" />
               <span>{isEn ? "New Vocab" : "新建词书"}</span>
             </SaoActionBtn>
+            <SaoActionBtn size="sm" variant="primary" onClick={() => setShowOnlineWordbookStore(true)}>
+              <span>{isEn ? "Online Wordbooks" : "在线词书库"}</span>
+            </SaoActionBtn>
 
             {activeDeck && !renaming && (
               <SaoActionBtn
@@ -496,8 +501,8 @@ export function SaoDecksPage({
           </div>
         </div>
 
-        {/* Exam Date & Crunch Mode Bar */}
-        {activeDeck && (
+        {/* Exam Date & Crunch Mode Bar (hidden for vocab wordbooks) */}
+        {activeDeck && activeDeck.learningMode !== "vocab" && (
           <div
             className="flex flex-wrap items-center justify-between gap-3 border-t pt-3 text-xs"
             style={{ borderColor: "var(--sao-border)" }}
@@ -534,17 +539,16 @@ export function SaoDecksPage({
         )}
       </SaoHoloPanel>
 
-      {/* Vocab Wordbook Panel when a vocab deck is active */}
-      {activeDeck?.learningMode === "vocab" && (
-        <SaoHoloPanel className="p-4">
-          <VocabDeckPanel
-            deck={activeDeck}
-            cards={cards.filter((c) => c.deckId === activeDeck.id)}
-            onRefresh={() => onDataChanged()}
-          />
-        </SaoHoloPanel>
-      )}
-
+      {/* Vocab Wordbook Panel replaces generic Cloze/MCQ forge & list when a vocab deck is active */}
+      {activeDeck?.learningMode === "vocab" ? (
+        <VocabDeckPanel
+          deck={activeDeck}
+          cards={cards.filter((c) => c.deckId === activeDeck.id)}
+          themeVariant="sao"
+          onRefresh={() => onDataChanged()}
+        />
+      ) : (
+        <>
       {/* Quick Forge Card (Cloze & MCQ) */}
       <SaoHoloPanel className="space-y-3 p-5">
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -803,6 +807,23 @@ export function SaoDecksPage({
           </div>
         )}
       </SaoHoloPanel>
+        </>
+      )}
+
+      {/* Online Wordbook Store Modal */}
+      {showOnlineWordbookStore && (
+        <VocabImportModal
+          deck={null}
+          themeVariant="sao"
+          initialTab="online"
+          onClose={() => setShowOnlineWordbookStore(false)}
+          onImported={(_count, createdDeckId) => {
+            onDataChanged();
+            if (createdDeckId) onSelectDeckId(createdDeckId);
+            playSaoConfirm();
+          }}
+        />
+      )}
 
       {/* Inline Card Editor Modal */}
       {editingCard && (

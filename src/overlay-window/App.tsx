@@ -2495,6 +2495,8 @@ export function OverlayApp() {
         deck={activeVocabDeck}
         overlay={overlay}
         isSao={resolveOverlayUiStyle(themeSettings) === "sao"}
+        saoVariant={themeSettings.saoVariant}
+        overlayTheme={overlayTheme}
         cardRef={cardRef}
         effectivelyUnlocked={effectivelyUnlocked}
         hotkeyHints={{

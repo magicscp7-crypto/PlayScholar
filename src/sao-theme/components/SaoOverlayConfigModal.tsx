@@ -15,6 +15,7 @@ import {
 } from "../../shared/ipc/dynamic";
 import type { OverlayStyleMode } from "../../shared/preferences/theme";
 import type { DeckRecord } from "../../shared/types";
+import { parseVocabDeckConfig } from "../../shared/vocab/vocabMeta";
 import { playSaoClick } from "../sound";
 import { SaoActionBtn, SaoBadge } from "./SaoPrimitives";
 import { SaoSystemAlert } from "./SaoSystemAlert";
@@ -353,6 +354,8 @@ export function SaoOverlayConfigModal({
             {sortedDecks.map((d) => {
               const selected = overlayDeckIds.includes(d.id);
               const isLearn = d.deckKind === "learn";
+              const isVocab = d.learningMode === "vocab";
+              const vocabCfg = isVocab ? parseVocabDeckConfig(d.vocabConfigJson) : null;
               return (
                 <button
                   key={d.id}
@@ -375,31 +378,55 @@ export function SaoOverlayConfigModal({
                     >
                       ✓
                     </span>
-                    <SaoBadge tone={isLearn ? "gold" : "cyan"} className="shrink-0">
-                      {isLearn
-                        ? t("overlayConfig.learnBadge", { defaultValue: isEn ? "Learn" : "初学" })
-                        : t("overlayConfig.reviewBadge", { defaultValue: isEn ? "Review" : "复习" })}
+                    <SaoBadge
+                      tone={isVocab ? "green" : isLearn ? "gold" : "cyan"}
+                      className="shrink-0"
+                    >
+                      {isVocab
+                        ? `${isEn ? "Vocab" : "词书"} · ${(vocabCfg?.targetLang ?? "en").toUpperCase()}`
+                        : isLearn
+                          ? t("overlayConfig.learnBadge", { defaultValue: isEn ? "Learn" : "初学" })
+                          : t("overlayConfig.reviewBadge", { defaultValue: isEn ? "Review" : "复习" })}
                     </SaoBadge>
                     <span className="truncate font-medium" style={{ color: "var(--sao-text)" }}>
                       {d.name}
                     </span>
                   </span>
                   <span className="shrink-0 font-mono text-[11px] tabular-nums" style={{ color: "var(--sao-text-sub)" }}>
-                    {isLearn
-                      ? t("overlayConfig.lessonProgress", {
-                          completed: d.completedLessonCount ?? 0,
-                          total: d.lessonCount ?? 0,
-                          defaultValue: `${d.completedLessonCount ?? 0}/${d.lessonCount ?? 0}`,
-                        })
-                      : t("overlayConfig.dueCount", {
-                          count: d.dueCount,
-                          defaultValue: `${d.dueCount}`,
-                        })}
+                    {isVocab
+                      ? `${vocabCfg?.dailyNewLimit ?? 20}/${isEn ? "day" : "日"} · ${d.cardCount}${isEn ? "w" : "词"}`
+                      : isLearn
+                        ? t("overlayConfig.lessonProgress", {
+                            completed: d.completedLessonCount ?? 0,
+                            total: d.lessonCount ?? 0,
+                            defaultValue: `${d.completedLessonCount ?? 0}/${d.lessonCount ?? 0}`,
+                          })
+                        : t("overlayConfig.dueCount", {
+                            count: d.dueCount,
+                            defaultValue: `${d.dueCount}`,
+                          })}
                   </span>
                 </button>
               );
             })}
           </div>
+          {overlayDeckIds.length > 0 &&
+            overlayDeckIds.every(
+              (id) => decks.find((d) => d.id === id)?.learningMode === "vocab",
+            ) && (
+              <div
+                className="border px-3 py-2 text-[11px]"
+                style={{
+                  borderColor: "var(--sao-green)",
+                  backgroundColor: "var(--sao-green-soft)",
+                  color: "var(--sao-green)",
+                }}
+              >
+                {isEn
+                  ? "Vocab Wordbook selected: Overlay will automatically activate Vocab HUD (4-Choice / Flashcard / Blind Listen / Context Cloze)."
+                  : "已选中词书：悬浮窗将自动启用「背单词专属 HUD」（支持即时 4 选 1 / 极简闪卡 / 纯听辨 / 语境挖空）"}
+              </div>
+            )}
         </div>
       </div>
     </SaoSystemAlert>
