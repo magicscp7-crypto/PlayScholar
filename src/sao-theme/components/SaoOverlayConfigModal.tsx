@@ -14,7 +14,7 @@ import {
   saveDynamicQuizSettings,
 } from "../../shared/ipc/dynamic";
 import type { OverlayStyleMode } from "../../shared/preferences/theme";
-import type { DeckRecord } from "../../shared/types";
+import type { CardFilter, DeckRecord } from "../../shared/types";
 import { parseVocabDeckConfig } from "../../shared/vocab/vocabMeta";
 import { playSaoClick } from "../sound";
 import { SaoActionBtn, SaoBadge } from "./SaoPrimitives";
@@ -24,12 +24,14 @@ interface SaoOverlayConfigModalProps {
   decks: DeckRecord[];
   overlayDeckIds: string[];
   overlayOrderMode: StudyOrderMode;
+  overlayCardFilter: CardFilter;
   overlayStudyMode: OverlayStudyMode;
   overlayTheme: OverlayThemeId;
   overlaySessionGoal: SessionGoalValue;
   overlayStyleMode: OverlayStyleMode;
   onChangeDeckIds: (ids: string[]) => void;
   onChangeOrderMode: (mode: StudyOrderMode) => void;
+  onChangeCardFilter: (filter: CardFilter) => void;
   onChangeStudyMode: (mode: OverlayStudyMode) => void;
   onChangeOverlayTheme: (theme: OverlayThemeId) => void;
   onChangeSessionGoal: (goal: SessionGoalValue) => void;
@@ -42,12 +44,14 @@ export function SaoOverlayConfigModal({
   decks,
   overlayDeckIds,
   overlayOrderMode,
+  overlayCardFilter,
   overlayStudyMode,
   overlayTheme,
   overlaySessionGoal,
   overlayStyleMode,
   onChangeDeckIds,
   onChangeOrderMode,
+  onChangeCardFilter,
   onChangeStudyMode,
   onChangeOverlayTheme,
   onChangeSessionGoal,
@@ -280,6 +284,33 @@ export function SaoOverlayConfigModal({
             ))}
           </div>
         </div>
+
+        {/* Card Type Filter */}
+        {overlayStudyMode !== "learn" && (
+          <div className="space-y-1.5">
+            <div className="text-[11px] font-medium" style={{ color: "var(--sao-text)" }}>
+              {isEn ? "Card Type" : "刷题题型"}
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              {(
+                [
+                  ["all", isEn ? "All Types" : "全部题型"],
+                  ["mcq", isEn ? "MCQ Only" : "仅选择题"],
+                  ["cloze", isEn ? "Cloze Only" : "仅挖空卡"],
+                ] as [CardFilter, string][]
+              ).map(([val, lbl]) => (
+                <SaoActionBtn
+                  key={val}
+                  size="sm"
+                  variant={overlayCardFilter === val ? "primary" : "default"}
+                  onClick={() => onChangeCardFilter(val)}
+                >
+                  {lbl}
+                </SaoActionBtn>
+              ))}
+            </div>
+          </div>
+        )}
 
         {/* Order & Goal */}
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">

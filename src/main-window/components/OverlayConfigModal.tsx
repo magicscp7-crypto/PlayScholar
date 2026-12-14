@@ -13,7 +13,7 @@ import {
   type SessionGoalValue,
   type StudyOrderMode,
 } from "../../shared/ipc/overlay";
-import type { DeckRecord } from "../../shared/types";
+import type { CardFilter, DeckRecord } from "../../shared/types";
 import { parseVocabDeckConfig } from "../../shared/vocab/vocabMeta";
 
 interface OverlayConfigModalProps {
@@ -22,12 +22,14 @@ interface OverlayConfigModalProps {
   overlayDeckIds: string[];
   overlayStudyMode: OverlayStudyMode;
   overlayOrderMode: StudyOrderMode;
+  overlayCardFilter: CardFilter;
   overlayTheme: OverlayThemeId;
   sessionGoal: SessionGoalValue;
   mixedStaticPerDynamic: number;
   onChangeDeckIds: (next: string[]) => void;
   onChangeStudyMode: (next: OverlayStudyMode) => void;
   onChangeOrderMode: (next: StudyOrderMode) => void;
+  onChangeCardFilter: (next: CardFilter) => void;
   onChangeTheme: (next: OverlayThemeId) => void;
   onChangeSessionGoal: (next: SessionGoalValue) => void;
   onChangeMixedRatio: (next: number) => void;
@@ -42,12 +44,14 @@ export function OverlayConfigModal({
   overlayDeckIds,
   overlayStudyMode,
   overlayOrderMode,
+  overlayCardFilter,
   overlayTheme,
   sessionGoal,
   mixedStaticPerDynamic,
   onChangeDeckIds,
   onChangeStudyMode,
   onChangeOrderMode,
+  onChangeCardFilter,
   onChangeTheme,
   onChangeSessionGoal,
   onChangeMixedRatio,
@@ -55,7 +59,7 @@ export function OverlayConfigModal({
   onOpenProfiles,
   onClose,
 }: OverlayConfigModalProps) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const [curriculumPrefs, setCurriculumPrefs] = useState<OverlayCurriculumPrefs>(() =>
     loadOverlayCurriculumPrefs(),
   );
@@ -626,6 +630,55 @@ export function OverlayConfigModal({
                       </div>
                     </div>
                   )}
+                </div>
+              </div>
+            )}
+
+            {/* Card Type Filter (All / MCQ / Cloze) */}
+            {overlayStudyMode !== "learn" && (
+              <div className="space-y-1.5">
+                <span className="block text-xs font-medium">
+                  {i18n.language.toLowerCase().startsWith("en") ? "Card Type" : "刷题题型"}
+                </span>
+                <div
+                  className="grid grid-cols-3 gap-1 rounded-lg border p-1"
+                  style={{
+                    borderColor: "var(--ps-hairline)",
+                    backgroundColor: "var(--ps-raised)",
+                  }}
+                >
+                  {(
+                    [
+                      ["all", i18n.language.toLowerCase().startsWith("en") ? "All Types" : "全部题型"],
+                      ["mcq", i18n.language.toLowerCase().startsWith("en") ? "MCQ Only" : "仅选择题"],
+                      ["cloze", i18n.language.toLowerCase().startsWith("en") ? "Cloze Only" : "仅挖空卡"],
+                    ] as [CardFilter, string][]
+                  ).map(([filter, label]) => {
+                    const active = overlayCardFilter === filter;
+                    return (
+                      <button
+                        key={filter}
+                        type="button"
+                        onClick={() => onChangeCardFilter(filter)}
+                        className="rounded-md py-1.5 text-xs transition"
+                        style={
+                          active
+                            ? {
+                                backgroundColor: "var(--ps-card)",
+                                color: "var(--ps-text)",
+                                fontWeight: 500,
+                                boxShadow: "0 1px 2px rgba(0, 0, 0, 0.12)",
+                              }
+                            : {
+                                backgroundColor: "transparent",
+                                color: "var(--ps-text-secondary)",
+                              }
+                        }
+                      >
+                        {label}
+                      </button>
+                    );
+                  })}
                 </div>
               </div>
             )}

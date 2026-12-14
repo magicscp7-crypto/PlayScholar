@@ -55,12 +55,14 @@ import {
 import { ensureCourseLearnDeck } from "../shared/ipc/curriculum";
 import {
   getOverlayState,
+  loadOverlayCardFilter,
   loadOverlayDeckIds,
   loadOverlayOrderMode,
   loadOverlaySessionGoal,
   loadOverlayStudyMode,
   loadOverlayThemeId,
   resetOverlayPosition,
+  saveOverlayCardFilter,
   saveOverlayDeckIds,
   saveOverlayOrderMode,
   saveOverlaySessionGoal,
@@ -69,6 +71,7 @@ import {
   setOverlayClickThrough,
   setOverlayProfile,
   setOverlayVisible,
+  subscribeOverlayCardFilterChanged,
   subscribeOverlayOrderModeChanged,
   subscribeOverlaySessionGoalChanged,
   subscribeOverlayState,
@@ -193,6 +196,7 @@ function AppWorkspace({ activeTab, setActiveTab }: AppWorkspaceProps) {
   const [selectedDeckId, setSelectedDeckId] = useState<string>("starter_deck");
   const [overlayDeckIds, setOverlayDeckIds] = useState<string[]>(loadOverlayDeckIds);
   const [overlayOrderMode, setOverlayOrderMode] = useState<StudyOrderMode>(loadOverlayOrderMode);
+  const [overlayCardFilter, setOverlayCardFilter] = useState<"all" | "mcq" | "cloze">(loadOverlayCardFilter);
   const [overlayStudyMode, setOverlayStudyMode] = useState<OverlayStudyMode>(loadOverlayStudyMode);
   const [overlayTheme, setOverlayTheme] = useState<OverlayThemeId>(loadOverlayThemeId);
   const [overlaySessionGoal, setOverlaySessionGoal] =
@@ -520,6 +524,12 @@ function AppWorkspace({ activeTab, setActiveTab }: AppWorkspaceProps) {
         if (!cancelled) setOverlayOrderMode(next);
       }),
       "overlay-order-mode",
+    );
+    register(
+      subscribeOverlayCardFilterChanged((next) => {
+        if (!cancelled) setOverlayCardFilter(next);
+      }),
+      "overlay-card-filter",
     );
     register(
       subscribeOverlayStudyModeChanged((next) => {
@@ -926,6 +936,7 @@ function AppWorkspace({ activeTab, setActiveTab }: AppWorkspaceProps) {
           setSelectedDeckId={setSelectedDeckId}
           overlayDeckIds={overlayDeckIds}
           overlayOrderMode={overlayOrderMode}
+          overlayCardFilter={overlayCardFilter}
           overlayStudyMode={overlayStudyMode}
           overlayTheme={overlayTheme}
           overlaySessionGoal={overlaySessionGoal}
@@ -936,6 +947,10 @@ function AppWorkspace({ activeTab, setActiveTab }: AppWorkspaceProps) {
           onChangeOverlayOrderMode={(mode) => {
             setOverlayOrderMode(mode);
             void saveOverlayOrderMode(mode);
+          }}
+          onChangeOverlayCardFilter={(filter) => {
+            setOverlayCardFilter(filter);
+            void saveOverlayCardFilter(filter);
           }}
           onChangeOverlayStudyMode={(mode) => {
             setOverlayStudyMode(mode);
@@ -2194,6 +2209,7 @@ function AppWorkspace({ activeTab, setActiveTab }: AppWorkspaceProps) {
         overlayDeckIds={overlayDeckIds}
         overlayStudyMode={overlayStudyMode}
         overlayOrderMode={overlayOrderMode}
+        overlayCardFilter={overlayCardFilter}
         overlayTheme={overlayTheme}
         sessionGoal={overlaySessionGoal}
         mixedStaticPerDynamic={mixedRatio}
@@ -2208,6 +2224,10 @@ function AppWorkspace({ activeTab, setActiveTab }: AppWorkspaceProps) {
         onChangeOrderMode={(next) => {
           setOverlayOrderMode(next);
           void saveOverlayOrderMode(next);
+        }}
+        onChangeCardFilter={(next) => {
+          setOverlayCardFilter(next);
+          void saveOverlayCardFilter(next);
         }}
         onChangeTheme={(next) => {
           setOverlayTheme(next);

@@ -1,6 +1,12 @@
 import { invoke } from "@tauri-apps/api/core";
 import { emit, listen, type UnlistenFn } from "@tauri-apps/api/event";
-import type { GamepadBindings, GamepadChord, MouseSideMode, OverlayRuntimeState } from "../types";
+import type {
+  CardFilter,
+  GamepadBindings,
+  GamepadChord,
+  MouseSideMode,
+  OverlayRuntimeState,
+} from "../types";
 
 export const OVERLAY_STATE_EVENT = "playscholar://overlay-state";
 
@@ -564,6 +570,65 @@ export async function subscribeOverlayOrderModeChanged(
       const m = event.payload;
       if (m === "smart" || m === "sequential" || m === "random") {
         handler(m);
+      }
+    });
+  }
+
+  return () => {
+    window.removeEventListener("storage", onStorage);
+    unlistenTauri?.();
+  };
+}
+
+const OVERLAY_CARD_FILTER_KEY = "playscholar_overlay_card_filter_v1";
+export const OVERLAY_CARD_FILTER_CHANGED_EVENT = "playscholar://overlay-card-filter-changed";
+
+export function hasSavedOverlayCardFilter(): boolean {
+  try {
+    const raw = localStorage.getItem(OVERLAY_CARD_FILTER_KEY);
+    return raw === "all" || raw === "mcq" || raw === "cloze";
+  } catch {
+    return false;
+  }
+}
+
+export function loadOverlayCardFilter(): CardFilter {
+  try {
+    const raw = localStorage.getItem(OVERLAY_CARD_FILTER_KEY);
+    if (raw === "all" || raw === "mcq" || raw === "cloze") return raw;
+  } catch {
+    // Ignore storage errors
+  }
+  return "all";
+}
+
+export async function saveOverlayCardFilter(filter: CardFilter): Promise<void> {
+  try {
+    localStorage.setItem(OVERLAY_CARD_FILTER_KEY, filter);
+  } catch {
+    // Ignore storage errors
+  }
+  if (isTauriRuntime()) {
+    await emit(OVERLAY_CARD_FILTER_CHANGED_EVENT, filter);
+  }
+}
+
+export async function subscribeOverlayCardFilterChanged(
+  handler: (filter: CardFilter) => void,
+): Promise<UnlistenFn> {
+  const onStorage = (e: StorageEvent) => {
+    if (e.key === OVERLAY_CARD_FILTER_KEY) {
+      handler(loadOverlayCardFilter());
+    }
+  };
+  window.addEventListener("storage", onStorage);
+
+  let unlistenTauri: UnlistenFn | undefined;
+  if (isTauriRuntime()) {
+    unlistenTauri = await listen<string>(OVERLAY_CARD_FILTER_CHANGED_EVENT, (event) => {
+      const f = event.payload;
+      if (f === "all" || f === "mcq" || f === "cloze") {
+        handler(f);
       }
     });
   }

@@ -93,11 +93,13 @@ export interface SaoAppShellProps {
   setSelectedDeckId: (id: string) => void;
   overlayDeckIds: string[];
   overlayOrderMode: StudyOrderMode;
+  overlayCardFilter: "all" | "mcq" | "cloze";
   overlayStudyMode: OverlayStudyMode;
   overlayTheme: OverlayThemeId;
   overlaySessionGoal: SessionGoalValue;
   onChangeOverlayDeckIds: (ids: string[]) => void;
   onChangeOverlayOrderMode: (mode: StudyOrderMode) => void;
+  onChangeOverlayCardFilter: (filter: "all" | "mcq" | "cloze") => void;
   onChangeOverlayStudyMode: (mode: OverlayStudyMode) => void;
   onChangeOverlayTheme: (theme: OverlayThemeId) => void;
   onChangeOverlaySessionGoal: (goal: SessionGoalValue) => void;
@@ -438,12 +440,14 @@ export function SaoAppShell(props: SaoAppShellProps) {
           decks={props.decks}
           overlayDeckIds={props.overlayDeckIds}
           overlayOrderMode={props.overlayOrderMode}
+          overlayCardFilter={props.overlayCardFilter}
           overlayStudyMode={props.overlayStudyMode}
           overlayTheme={props.overlayTheme}
           overlaySessionGoal={props.overlaySessionGoal}
           overlayStyleMode={props.themeSettings.overlayStyleMode}
           onChangeDeckIds={props.onChangeOverlayDeckIds}
           onChangeOrderMode={props.onChangeOverlayOrderMode}
+          onChangeCardFilter={props.onChangeOverlayCardFilter}
           onChangeStudyMode={props.onChangeOverlayStudyMode}
           onChangeOverlayTheme={props.onChangeOverlayTheme}
           onChangeSessionGoal={props.onChangeOverlaySessionGoal}

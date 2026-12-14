@@ -92,7 +92,9 @@ import {
 } from "../shared/ipc/dynamic";
 import {
   getOverlayState,
+  hasSavedOverlayCardFilter,
   isTauriRuntime,
+  loadOverlayCardFilter,
   loadOverlayCurriculumPrefs,
   loadOverlayDeckIds,
   loadOverlayOrderMode,
@@ -101,11 +103,13 @@ import {
   loadOverlayThemeId,
   loadStudyLanguagePrefs,
   notifyCardReviewed,
+  saveOverlayCardFilter,
   saveOverlayOrderMode,
   saveOverlayStudyMode,
   saveStudyLanguagePrefs,
   setOverlayClickThrough,
   setOverlayProfile,
+  subscribeOverlayCardFilterChanged,
   subscribeOverlayCurriculumPrefsChanged,
   subscribeOverlayDeckIdsChanged,
   subscribeOverlayOrderModeChanged,
@@ -266,7 +270,8 @@ export function OverlayApp() {
     learningCards: 0,
     masteredCards: 0,
   });
-  const [cardFilter, setCardFilter] = useState<CardFilter>("all");
+  const [cardFilter, setCardFilter] = useState<CardFilter>(loadOverlayCardFilter);
+  const suppressDataChangedUntilRef = useRef<number>(0);
   const [overlayDeckIds, setOverlayDeckIds] = useState<string[]>(loadOverlayDeckIds);
   const activeVocabDeck = useMemo(() => {
     if (overlayDeckIds.length === 0) return null;
@@ -771,12 +776,14 @@ export function OverlayApp() {
     let unlistenSmartHush: (() => void) | undefined;
     let unlistenSmartStatus: (() => void) | undefined;
     let unlistenCurrPrefs: (() => void) | undefined;
+    let unlistenCardFilter: (() => void) | undefined;
 
     void subscribeOverlayState(setOverlay).then((fn) => {
       if (cancelled) fn();
       else unlistenOverlay = fn;
     });
     void subscribeDataChanged(() => {
+      if (Date.now() < suppressDataChangedUntilRef.current) return;
       void refreshQueueRef.current();
     }).then((fn) => {
       if (cancelled) fn();
@@ -875,6 +882,22 @@ export function OverlayApp() {
       if (cancelled) fn();
       else unlistenCurrPrefs = fn;
     });
+    void subscribeOverlayCardFilterChanged((nextFilter) => {
+      currentCardIdRef.current = null;
+      setCardFilter(nextFilter);
+      setRevealed(false);
+      setSupportRevealed(false);
+      setOptionSupportRevealed(false);
+      setBeat2SupportRevealed(false);
+      setMcqOptionsRevealed(false);
+      setSelectedOption(null);
+      setMcqGradeOverride(null);
+      setFocusedIndex(0);
+      setPeekSource(false);
+    }).then((fn) => {
+      if (cancelled) fn();
+      else unlistenCardFilter = fn;
+    });
     void subscribeSmartTriggerHush((hushed) => {
       setSmartTriggerHushed(hushed);
       if (hushed) {
@@ -918,6 +941,7 @@ export function OverlayApp() {
       unlistenLangPrefs?.();
       unlistenSessionGoal?.();
       unlistenSmartHush?.();
+      unlistenCardFilter?.();
       unlistenSmartStatus?.();
       unlistenCurrPrefs?.();
       unlistenAudioDuck?.();
@@ -959,11 +983,12 @@ export function OverlayApp() {
     } satisfies GameProfileRecord;
   }, [profiles, overlay.activeProfileId]);
 
-  // Only apply profile default cardFilter on initial boot (do not abruptly wipe current question when switching games)
+  // Only apply profile default cardFilter on initial boot if user hasn't explicitly chosen a cardFilter
   const initialFilterAppliedRef = useRef(false);
   useEffect(() => {
     if (!initialFilterAppliedRef.current && overlay.activeProfileId) {
       initialFilterAppliedRef.current = true;
+      if (hasSavedOverlayCardFilter()) return;
       const nextFilter = overlay.activeCardFilter ?? currentProfile.cardFilter;
       if (nextFilter === "all" || nextFilter === "mcq" || nextFilter === "cloze") {
         setCardFilter(nextFilter);
@@ -1252,6 +1277,29 @@ export function OverlayApp() {
           now,
         });
 
+        // Optimistically advance to next card in the SAME synchronous React batch to prevent old-card flicker
+        let remainingAfterDynamic = 0;
+        setDueCards((prev) => {
+          const next = prev.filter((c) => c.id !== card.id);
+          remainingAfterDynamic = next.length;
+          currentCardIdRef.current = next[0]?.id ?? null;
+          return next;
+        });
+        setStats((s) => ({
+          ...s,
+          reviewedToday: s.reviewedToday + 1,
+          dueCount: Math.max(0, s.dueCount - 1),
+        }));
+        setSavedDynamicId(null);
+        clearUndoWindow();
+        staticSinceDynamicRef.current = 0;
+        const nextCombo = isCorrect ? comboRef.current + 1 : 0;
+        comboRef.current = nextCombo;
+        setCombo(nextCombo);
+        setSessionReviewedCount((c) => c + 1);
+        resetCardUi();
+
+        suppressDataChangedUntilRef.current = Date.now() + 1000;
         await submitDynamicAttempt({
           bufferId: dynMeta.buffer.id,
           deckId: dynMeta.buffer.deckId,
@@ -1289,30 +1337,55 @@ export function OverlayApp() {
           misconceptionsJson: JSON.stringify(evalRes.misconceptions),
         });
 
-        setSavedDynamicId(null);
-        clearUndoWindow();
-        staticSinceDynamicRef.current = 0;
-        const nextCombo = isCorrect ? comboRef.current + 1 : 0;
-        comboRef.current = nextCombo;
-        setCombo(nextCombo);
-        setSessionReviewedCount((c) => c + 1);
         void recordGameSessionReview(isCorrect);
         void triggerGamepadRumble(
           isCorrect ? (nextCombo > 0 && nextCombo % 5 === 0 ? "combo" : "correct") : "wrong",
         );
-        currentCardIdRef.current = null;
-        resetCardUi();
         void notifyCardReviewed().then(setOverlay);
-        await refreshQueue();
+        if (remainingAfterDynamic <= 2) {
+          void refreshQueue();
+        }
         return;
       }
 
       const preReviewSnapshot: CardRecord = { ...card };
+      const burySiblings = !(deck?.crunchMode ?? false);
       const res = scheduleCardReview(cardRecordToFsrs(card), grade, now, {
         crunchMode: deck?.crunchMode,
         examDaysRemaining: computeExamDaysRemaining(deck?.examDate ?? null),
       });
 
+      // Optimistically advance to next card + reset UI in ONE synchronous batch -> 0ms switch, zero old-card flash!
+      let remainingAfterStatic = 0;
+      setDueCards((prev) => {
+        const next = prev.filter((c) => {
+          if (c.id === card.id) return false;
+          if (burySiblings && card.knowledgePointId && c.knowledgePointId === card.knowledgePointId) {
+            return false;
+          }
+          return true;
+        });
+        remainingAfterStatic = next.length;
+        currentCardIdRef.current = next[0]?.id ?? null;
+        return next;
+      });
+      setStats((s) => ({
+        ...s,
+        reviewedToday: s.reviewedToday + 1,
+        dueCount: Math.max(0, s.dueCount - 1),
+      }));
+      armUndoWindow(preReviewSnapshot);
+      if (overlayStudyMode === "mixed") {
+        staticSinceDynamicRef.current += 1;
+      }
+      const isCorrect = grade !== Rating.Again;
+      const nextCombo = isCorrect ? comboRef.current + 1 : 0;
+      comboRef.current = nextCombo;
+      setCombo(nextCombo);
+      setSessionReviewedCount((c) => c + 1);
+      resetCardUi();
+
+      suppressDataChangedUntilRef.current = Date.now() + 1000;
       await submitCardReview({
         cardId: card.id,
         rating: grade,
@@ -1330,7 +1403,7 @@ export function OverlayApp() {
         mode: voiceLoopActive ? "voice" : "visual",
         profileId: currentProfile.id,
         flagForReview: flagForReview || grade === Rating.Again,
-        burySiblings: !(deck?.crunchMode ?? false),
+        burySiblings,
       });
 
       const currMeta = curriculumMetaRef.current.get(card.id);
@@ -1338,23 +1411,14 @@ export function OverlayApp() {
         await completeCurriculumStepAndMaybeLesson(currMeta);
       }
 
-      armUndoWindow(preReviewSnapshot);
-      if (overlayStudyMode === "mixed") {
-        staticSinceDynamicRef.current += 1;
-      }
-      const isCorrect = grade !== Rating.Again;
-      const nextCombo = isCorrect ? comboRef.current + 1 : 0;
-      comboRef.current = nextCombo;
-      setCombo(nextCombo);
-      setSessionReviewedCount((c) => c + 1);
       void recordGameSessionReview(isCorrect);
       void triggerGamepadRumble(
         isCorrect ? (nextCombo > 0 && nextCombo % 5 === 0 ? "combo" : "correct") : "wrong",
       );
-      currentCardIdRef.current = null;
-      resetCardUi();
       void notifyCardReviewed().then(setOverlay);
-      await refreshQueue();
+      if (remainingAfterStatic <= 2 || Boolean(currMeta)) {
+        void refreshQueue();
+      }
     },
     [
       clearDwellTimer,
@@ -2907,6 +2971,7 @@ export function OverlayApp() {
                     onClick={() => {
                       resetCardUi();
                       setCardFilter(filter);
+                      void saveOverlayCardFilter(filter);
                     }}
                     className={`whitespace-nowrap rounded px-1.5 py-0.5 transition ${
                       cardFilter === filter
