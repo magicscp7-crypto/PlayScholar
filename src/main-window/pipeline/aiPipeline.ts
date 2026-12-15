@@ -614,7 +614,30 @@ const SELF_CONTAINED_CARD_RULE = `【复习卡组真题级难度与自包含铁�
     : "";
 
   const systemPrompt =
-    cardGenMode === "mcq_only"
+    cardGenMode === "roman_multi_trap"
+      ? `你是大学期末/期中真题命题专家（擅长 I/II/III/IV 四陈述复合排雷选择题）。请为给定的每个知识点生成 1 道高难度「I/II/III/IV 复合排雷选择题（MCQ）」：
+1. mcqQuestion 结构必须为：1–2 句贴近真实考试的场景引入 + 换行依次列出 4 条陈述（\`I. ...\` \`II. ...\` \`III. ...\` \`IV. ...\`），要求判断哪几条陈述正确；
+2. 4 条陈述中必须有 **2–3 条真命题 + 1–2 条高迷惑度假命题**；假命题必须采用考场常见「微调偷换陷阱」（如：把约束方向写反、偷换相邻 UML 符号/术语、悄悄塞入多余条件、混淆静态/动态视图或公式口径），严禁一眼假的凑数句；
+3. mcqOptions 必须为 4 个互不相同的罗马数字组合（如 \`I and II\` / \`I, II and IV\` / \`II, III and IV\` / \`I, II, III and IV\`，双语模式可保持英文罗马组合或附中文括号），且正确答案不要总落在全选；
+4. explanation 必须逐条点评 \`I / II / III / IV\` 的对错并点破假命题中的陷阱词（如 \`I ✓；II ✗（陷阱：...）；III ✓；IV ✓\`）；
+5. 仅生成该复合排雷选择题，不生成挖空卡。
+重要：输入的每一个 knowledgePointId 都必须产出对应条目，严禁漏题！${languageRuleBlock}${pastExamHint}
+
+严格按以下格式示例输出纯 JSON：
+{
+  "cards": [
+    {
+      "knowledgePointId": "传入的id",
+      "pageNumber": 1,
+      "mcqQuestion": "A team is evaluating UML notations for a booking system. Which statements are correct?\\nI. ...\\nII. ...\\nIII. ...\\nIV. ...",
+      "mcqOptions": ["I and II", "I, II and IV", "II, III and IV", "I, II, III and IV"],
+      "mcqCorrectIndex": 1,
+      "explanation": "I ✓ ...；II ✓ ...；III ✗（陷阱：...）；IV ✓ ...",
+      "commonMistake": "容易忽略 III 中偷换的关键词"
+    }
+  ]
+}`
+      : cardGenMode === "mcq_only"
       ? `你是大学高分应试出题专家。请为给定的每个知识点生成 1 道高质量「4选1 场景辨析选择题（MCQ）」：
 1. mcqOptions 必须为 4 个互不相同、长度相近、贴近真实考试陷阱的干扰项，严禁送分水题；
 2. explanation + commonMistake 给出精准解析与常见陷阱；
@@ -767,7 +790,11 @@ const SELF_CONTAINED_CARD_RULE = `【复习卡组真题级难度与自包含铁�
     const cleanExplanation = mistake ? `${baseExp}｜易错点：${balanceInlineLatex(mistake)}` : baseExp;
 
     // Track 1: Cloze card (dual or cloze_only)
-    if (cardGenMode !== "mcq_only" && (item.clozeQuestion.trim() || item.clozeAnswer.trim())) {
+    if (
+      cardGenMode !== "mcq_only" &&
+      cardGenMode !== "roman_multi_trap" &&
+      (item.clozeQuestion.trim() || item.clozeAnswer.trim())
+    ) {
       const clozeCheck = sanitizeClozeQuestion(item.clozeQuestion, item.clozeAnswer);
       if (clozeCheck.fixed) qualityFixes++;
       out.push({
@@ -913,7 +940,9 @@ const SELF_CONTAINED_CARD_RULE = `【复习卡组真题级难度与自包含铁�
     : "";
 
   const cardRule =
-    mode === "mcq_only"
+    mode === "roman_multi_trap"
+      ? "每个考点只生成 1 道高难度「I/II/III/IV 四陈述复合排雷 MCQ」（mcqQuestion 内含 1–2 句场景 + I/II/III/IV 四条陈述，1–2 条埋入细微术语/方向/边界偷换陷阱；mcqOptions 为 4 个罗马数字组合；explanation 逐条点评 I–IV 对错与陷阱）。"
+      : mode === "mcq_only"
       ? "每个考点只生成 1 道高质量 4 选 1 场景选择题（mcqQuestion + 4 个 mcqOptions + mcqCorrectIndex + explanation + commonMistake）。"
       : mode === "cloze_only"
         ? "每个考点只生成 1 张核心挖空卡（clozeQuestion 含 {{c1::...}} + clozeAnswer + explanation）。"
@@ -993,7 +1022,11 @@ const SELF_CONTAINED_CARD_RULE = `【复习卡组真题级难度与自包含铁�
     const mistake = item.commonMistake?.trim();
     const cleanExp = mistake ? `${baseExp}｜易错点：${balanceInlineLatex(mistake)}` : baseExp;
 
-    if (mode !== "mcq_only" && (item.clozeQuestion.trim() || item.clozeAnswer.trim())) {
+    if (
+      mode !== "mcq_only" &&
+      mode !== "roman_multi_trap" &&
+      (item.clozeQuestion.trim() || item.clozeAnswer.trim())
+    ) {
       const clozeCheck = sanitizeClozeQuestion(item.clozeQuestion, item.clozeAnswer);
       cards.push({
         deckId: params.deckId,

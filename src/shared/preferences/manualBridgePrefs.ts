@@ -1,4 +1,4 @@
-export type CardGenMode = "dual" | "mcq_only" | "cloze_only";
+export type CardGenMode = "dual" | "mcq_only" | "cloze_only" | "roman_multi_trap";
 
 export type CardPriorityScope = "all" | "sab" | "sa";
 
@@ -268,7 +268,9 @@ export function loadManualBridgePrefs(): ManualBridgePrefs {
       ? Math.max(4, Math.min(30, Math.round(parsed.kpsPerCardBatch!)))
       : DEFAULT_MANUAL_BRIDGE_PREFS.kpsPerCardBatch;
     const cardGenMode: CardGenMode =
-      parsed.cardGenMode === "mcq_only" || parsed.cardGenMode === "cloze_only"
+      parsed.cardGenMode === "mcq_only" ||
+      parsed.cardGenMode === "cloze_only" ||
+      parsed.cardGenMode === "roman_multi_trap"
         ? parsed.cardGenMode
         : "dual";
     return {
@@ -296,7 +298,9 @@ export function saveManualBridgePrefs(next: ManualBridgePrefs): ManualBridgePref
     pagesPerBatch: Math.max(4, Math.min(60, Math.round(next.pagesPerBatch || 15))),
     kpsPerCardBatch: Math.max(4, Math.min(30, Math.round(next.kpsPerCardBatch || 12))),
     cardGenMode:
-      next.cardGenMode === "mcq_only" || next.cardGenMode === "cloze_only"
+      next.cardGenMode === "mcq_only" ||
+      next.cardGenMode === "cloze_only" ||
+      next.cardGenMode === "roman_multi_trap"
         ? next.cardGenMode
         : "dual",
     cardFormatPreset: normalizeFormatPreset(next.cardFormatPreset),

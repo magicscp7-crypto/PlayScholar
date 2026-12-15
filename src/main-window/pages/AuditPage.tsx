@@ -1089,6 +1089,7 @@ export function AuditPage({
                       ["dual", "双轨（填空+选择）"],
                       ["mcq_only", "仅选择题"],
                       ["cloze_only", "仅填空卡"],
+                      ["roman_multi_trap", "I/II/III/IV 复合排雷"],
                     ] as [CardGenMode, string][]
                   ).map(([m, lbl]) => (
                     <button

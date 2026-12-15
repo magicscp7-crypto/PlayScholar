@@ -368,7 +368,11 @@ export function SaoAuditPage({
     const batchSize = Math.max(4, Math.min(30, currentPrefs.kpsPerCardBatch || 12));
     const remainingBatches = Math.max(1, Math.ceil(targetPoints.length / batchSize));
     const modeLabel =
-      currentPrefs.cardGenMode === "mcq_only"
+      currentPrefs.cardGenMode === "roman_multi_trap"
+        ? isEn
+          ? "I/II/III/IV Trap MCQ"
+          : "I/II/III/IV 复合排雷题"
+        : currentPrefs.cardGenMode === "mcq_only"
         ? "仅选择题"
         : currentPrefs.cardGenMode === "cloze_only"
           ? "仅填空卡"
@@ -678,6 +682,7 @@ export function SaoAuditPage({
                       ["dual", isEn ? "Dual (Cloze+MCQ)" : "双轨（填空+选择）"],
                       ["mcq_only", isEn ? "MCQ Only" : "仅选择题 MCQ"],
                       ["cloze_only", isEn ? "Cloze Only" : "仅填空卡"],
+                      ["roman_multi_trap", isEn ? "I-IV Multi-Trap" : "I/II/III/IV 复合排雷"],
                     ] as [CardGenMode, string][]
                   ).map(([m, lbl]) => (
                     <SaoActionBtn
