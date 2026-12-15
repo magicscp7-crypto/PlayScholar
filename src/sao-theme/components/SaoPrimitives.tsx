@@ -1,5 +1,6 @@
 import {
   useRef,
+  useState,
   type ButtonHTMLAttributes,
   type InputHTMLAttributes,
   type MouseEvent as ReactMouseEvent,
@@ -310,6 +311,9 @@ export function SaoPaginationBar({
   totalPages,
   totalItems,
   onPageChange,
+  pageSize,
+  pageSizeOptions,
+  onPageSizeChange,
   isEn = false,
   compact = false,
 }: {
@@ -317,37 +321,118 @@ export function SaoPaginationBar({
   totalPages: number;
   totalItems?: number;
   onPageChange: (nextPage: number) => void;
+  pageSize?: number;
+  pageSizeOptions?: number[];
+  onPageSizeChange?: (nextSize: number) => void;
   isEn?: boolean;
   compact?: boolean;
 }) {
-  if (totalPages <= 1) return null;
-  const safePage = Math.max(1, Math.min(page, totalPages));
+  const [jumpInput, setJumpInput] = useState("");
+  if (totalPages <= 1 && !onPageSizeChange) return null;
+  if (totalPages <= 1 && pageSizeOptions && totalItems !== undefined && totalItems <= Math.min(...pageSizeOptions)) {
+    return null;
+  }
+  const safePage = Math.max(1, Math.min(page, Math.max(1, totalPages)));
+
+  const handleJump = () => {
+    const parsed = Number.parseInt(jumpInput.trim(), 10);
+    if (!Number.isFinite(parsed)) {
+      setJumpInput("");
+      return;
+    }
+    const clamped = Math.max(1, Math.min(totalPages, parsed));
+    onPageChange(clamped);
+    setJumpInput("");
+  };
+
   return (
     <div
       className={`flex flex-wrap items-center justify-between gap-2 border-t ${compact ? "pt-2" : "pt-3"}`}
       style={{ borderColor: "var(--sao-border)" }}
     >
-      <span className="font-mono text-[11px]" style={{ color: "var(--sao-text-sub)" }}>
-        {isEn
-          ? `Page ${safePage} / ${totalPages}${totalItems !== undefined ? ` · ${totalItems} total` : ""}`
-          : `第 ${safePage} / ${totalPages} 页${totalItems !== undefined ? ` · 共 ${totalItems} 条` : ""}`}
-      </span>
-      <div className="flex items-center gap-1.5">
-        <SaoActionBtn
-          size="sm"
-          disabled={safePage <= 1}
-          onClick={() => onPageChange(Math.max(1, safePage - 1))}
-        >
-          {isEn ? "Prev" : "上一页"}
-        </SaoActionBtn>
-        <SaoActionBtn
-          size="sm"
-          disabled={safePage >= totalPages}
-          onClick={() => onPageChange(Math.min(totalPages, safePage + 1))}
-        >
-          {isEn ? "Next" : "下一页"}
-        </SaoActionBtn>
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="font-mono text-[11px]" style={{ color: "var(--sao-text-sub)" }}>
+          {isEn
+            ? `Page ${safePage} / ${totalPages}${totalItems !== undefined ? ` · ${totalItems} total` : ""}`
+            : `第 ${safePage} / ${totalPages} 页${totalItems !== undefined ? ` · 共 ${totalItems} 条` : ""}`}
+        </span>
+        {onPageSizeChange && pageSize !== undefined && pageSizeOptions && pageSizeOptions.length > 1 && (
+          <SaoSelect
+            value={pageSize}
+            onChange={(e) => onPageSizeChange(Number(e.target.value))}
+            className="!h-7 !px-2 !text-[11px]"
+          >
+            {pageSizeOptions.map((opt) => (
+              <option key={opt} value={opt}>
+                {isEn ? `${opt} / page` : `${opt} 条/页`}
+              </option>
+            ))}
+          </SaoSelect>
+        )}
       </div>
+      {totalPages > 1 && (
+        <div className="flex flex-wrap items-center gap-1.5">
+          {totalPages > 3 && (
+            <SaoActionBtn
+              size="sm"
+              disabled={safePage <= 1}
+              onClick={() => onPageChange(1)}
+              title={isEn ? "First page" : "首页"}
+            >
+              «
+            </SaoActionBtn>
+          )}
+          <SaoActionBtn
+            size="sm"
+            disabled={safePage <= 1}
+            onClick={() => onPageChange(Math.max(1, safePage - 1))}
+          >
+            {isEn ? "Prev" : "上一页"}
+          </SaoActionBtn>
+          <SaoActionBtn
+            size="sm"
+            disabled={safePage >= totalPages}
+            onClick={() => onPageChange(Math.min(totalPages, safePage + 1))}
+          >
+            {isEn ? "Next" : "下一页"}
+          </SaoActionBtn>
+          {totalPages > 3 && (
+            <SaoActionBtn
+              size="sm"
+              disabled={safePage >= totalPages}
+              onClick={() => onPageChange(totalPages)}
+              title={isEn ? "Last page" : "末页"}
+            >
+              »
+            </SaoActionBtn>
+          )}
+          {totalPages > 2 && (
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                handleJump();
+              }}
+              className="ml-1 flex items-center gap-1"
+            >
+              <span className="text-[11px]" style={{ color: "var(--sao-text-sub)" }}>
+                {isEn ? "Go" : "跳至"}
+              </span>
+              <input
+                type="number"
+                min={1}
+                max={totalPages}
+                value={jumpInput}
+                onChange={(e) => setJumpInput(e.target.value)}
+                placeholder={String(safePage)}
+                className="sao-field h-7 w-14 px-1.5 text-center font-mono text-[11px] tabular-nums"
+              />
+              <SaoActionBtn size="sm" type="submit">
+                {isEn ? "OK" : "跳转"}
+              </SaoActionBtn>
+            </form>
+          )}
+        </div>
+      )}
     </div>
   );
 }

@@ -358,6 +358,7 @@ export function SaoAppShell(props: SaoAppShellProps) {
               onStartCourseReview={props.onStartCourseReview}
               onOpenOverlayLearn={props.onOpenOverlayLearn}
               onQuickGrade={props.onQuickGrade}
+              onDataChanged={props.onDataChanged}
             />
           ) : (
             <Suspense

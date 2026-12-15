@@ -316,6 +316,131 @@ export async function getStudyProgress(deckId?: string): Promise<StudyProgressSu
   return invoke<StudyProgressSummary>("get_study_progress", { deckId: deckId ?? null });
 }
 
+export interface OverlayScopeProgress {
+  totalCards: number;
+  dueCards: number;
+  completedCards: number;
+  masteredCards: number;
+  reviewedDistinctToday: number;
+  reviewAttemptsToday: number;
+}
+
+export async function getOverlayScopeProgress(
+  deckIds: string[],
+  cardFilter?: "all" | "mcq" | "cloze",
+): Promise<OverlayScopeProgress> {
+  if (!isTauriRuntime()) {
+    return {
+      totalCards: 0,
+      dueCards: 0,
+      completedCards: 0,
+      masteredCards: 0,
+      reviewedDistinctToday: 0,
+      reviewAttemptsToday: 0,
+    };
+  }
+  return invoke<OverlayScopeProgress>("get_overlay_scope_progress", {
+    deckIds,
+    cardFilter: cardFilter ?? "all",
+  });
+}
+
+export interface HourlyReviewPoint {
+  hour: number;
+  attempts: number;
+  passed: number;
+  accuracyPct: number;
+}
+
+export interface DailyTrendPoint {
+  date: string;
+  distinctCards: number;
+  attempts: number;
+  accuracyPct: number;
+  studyMinutes: number;
+}
+
+export interface DeckTodayBreakdown {
+  deckId: string;
+  deckName: string;
+  distinctCards: number;
+  attempts: number;
+  accuracyPct: number;
+  dueRemaining: number;
+}
+
+export interface ToughestCardItem {
+  cardId: string;
+  deckId: string;
+  deckName: string;
+  cardType: string;
+  questionPreview: string;
+  againCountToday: number;
+  totalAttemptsToday: number;
+  flaggedForReview: boolean;
+}
+
+export interface DailyStudySummary {
+  todayDistinctCards: number;
+  todayAttempts: number;
+  todayNewCards: number;
+  todayLessonsCompleted: number;
+  todayStudySeconds: number;
+  avgResponseMs: number;
+  todayAccuracyPct: number;
+  yesterdayAttempts: number;
+  yesterdayAccuracyPct: number;
+  yesterdayStudySeconds: number;
+  ratingAgain: number;
+  ratingHard: number;
+  ratingGood: number;
+  ratingEasy: number;
+  mcqAttemptsToday: number;
+  mcqAccuracyPct: number;
+  mcqAvgMs: number;
+  clozeAttemptsToday: number;
+  clozeAccuracyPct: number;
+  clozeAvgMs: number;
+  hourlyCounts: HourlyReviewPoint[];
+  dailyTrend: DailyTrendPoint[];
+  upcomingDue: Array<{ date: string; count: number }>;
+  todayByDeck: DeckTodayBreakdown[];
+  toughestCardsToday: ToughestCardItem[];
+}
+
+export async function getDailyStudySummary(deckId?: string): Promise<DailyStudySummary> {
+  if (!isTauriRuntime()) {
+    return {
+      todayDistinctCards: 0,
+      todayAttempts: 0,
+      todayNewCards: 0,
+      todayLessonsCompleted: 0,
+      todayStudySeconds: 0,
+      avgResponseMs: 0,
+      todayAccuracyPct: 0,
+      yesterdayAttempts: 0,
+      yesterdayAccuracyPct: 0,
+      yesterdayStudySeconds: 0,
+      ratingAgain: 0,
+      ratingHard: 0,
+      ratingGood: 0,
+      ratingEasy: 0,
+      mcqAttemptsToday: 0,
+      mcqAccuracyPct: 0,
+      mcqAvgMs: 0,
+      clozeAttemptsToday: 0,
+      clozeAccuracyPct: 0,
+      clozeAvgMs: 0,
+      hourlyCounts: [],
+      dailyTrend: [],
+      upcomingDue: [],
+      todayByDeck: [],
+      toughestCardsToday: [],
+    };
+  }
+  return invoke<DailyStudySummary>("get_daily_study_summary", { deckId: deckId ?? null });
+}
+
 export async function resetStudyProgress(deckId?: string): Promise<number> {
   if (!isTauriRuntime()) return 0;
   return invoke<number>("reset_study_progress", { deckId: deckId ?? null });

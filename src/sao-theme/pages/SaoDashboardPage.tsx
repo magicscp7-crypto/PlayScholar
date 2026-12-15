@@ -12,6 +12,7 @@ import {
   type StudyProgressSummary,
 } from "../../shared/types";
 import type { NavTab } from "../../main-window/tour/tourTypes";
+import { DailyStudySummaryPanel } from "../../main-window/components/DailyStudySummaryPanel";
 import { SaoLinkStartIcon, SaoSwordLearnIcon } from "../icons/SaoIcons";
 import { playSaoClick, playSaoConfirm, playSaoOpen } from "../sound";
 import {
@@ -35,6 +36,7 @@ interface SaoDashboardPageProps {
   onStartCourseReview: (course: CourseRecord) => void;
   onOpenOverlayLearn: (courseOrDeckId: string) => void;
   onQuickGrade: (card: CardRecord, grade: Grade) => Promise<void>;
+  onDataChanged?: () => void;
 }
 
 export function SaoDashboardPage({
@@ -48,6 +50,7 @@ export function SaoDashboardPage({
   onStartCourseReview,
   onOpenOverlayLearn,
   onQuickGrade,
+  onDataChanged,
 }: SaoDashboardPageProps) {
   const { i18n } = useTranslation();
   const isEn = i18n.language.toLowerCase().startsWith("en");
@@ -185,7 +188,7 @@ export function SaoDashboardPage({
               val: progress.dueCount,
               sub: isEn ? `${progress.newCards} new` : `含新卡 ${progress.newCards}`,
               tone: "cyan" as const,
-              pct: Math.min(100, Math.round((progress.reviewedToday / Math.max(1, progress.reviewedToday + progress.dueCount)) * 100)),
+              pct: Math.min(100, Math.round((Math.max(0, progress.totalCards - progress.dueCount) / Math.max(1, progress.totalCards)) * 100)),
               onClick: undefined as (() => void) | undefined,
             },
             {
@@ -251,6 +254,14 @@ export function SaoDashboardPage({
           ))}
         </div>
       </SaoHoloPanel>
+
+      {/* Deep Daily Study Debrief & Analytics */}
+      <DailyStudySummaryPanel
+        theme="sao"
+        refreshNonce={progress.reviewedToday + progress.totalCards + progress.flaggedCount}
+        onDataChanged={onDataChanged}
+        onOpenPostMatch={() => onNavigateTab("postMatch")}
+      />
 
       {/* Main Split: Course Floor Progression + 14-Day Sync Wave */}
       <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">

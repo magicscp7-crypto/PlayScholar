@@ -99,6 +99,7 @@ import {
 } from "../shared/updater/appUpdater";
 import { OverlayConfigModal } from "./components/OverlayConfigModal";
 import { StudyAnalyticsPanel } from "./components/StudyAnalyticsPanel";
+import { DailyStudySummaryPanel } from "./components/DailyStudySummaryPanel";
 import { listGameProfiles, subscribeProfilesChanged } from "../shared/ipc/profiles";
 import { subscribeGameSessionReport, type GameSessionReport } from "../shared/ipc/feedback";
 import {
@@ -1920,6 +1921,19 @@ function AppWorkspace({ activeTab, setActiveTab }: AppWorkspaceProps) {
                   </div>
                 )}
               </section>
+
+              {/* 3.5. Deep Daily Study Summary & Analytics */}
+              <DailyStudySummaryPanel
+                theme="editorial"
+                deckId={
+                  selectedDeckId === "all"
+                    ? undefined
+                    : resolveReviewDeckId(selectedDeckId) || undefined
+                }
+                refreshNonce={stats.reviewedToday + stats.totalCards + stats.flaggedCount}
+                onDataChanged={() => void refreshData()}
+                onOpenPostMatch={() => setActiveTab("postMatch")}
+              />
 
               {/* 4. 180-Day Study Heatmap (Single compact .ps-surface-card) */}
               <StudyAnalyticsPanel

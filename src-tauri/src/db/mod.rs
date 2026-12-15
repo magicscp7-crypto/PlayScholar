@@ -2484,6 +2484,618 @@ pub fn get_study_progress(
     get_study_progress_inner(&conn, deck_id.as_deref())
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OverlayScopeProgress {
+    pub total_cards: i64,
+    pub due_cards: i64,
+    pub completed_cards: i64,
+    pub mastered_cards: i64,
+    pub reviewed_distinct_today: i64,
+    pub review_attempts_today: i64,
+}
+
+pub fn get_overlay_scope_progress_inner(
+    conn: &Connection,
+    deck_ids: &[String],
+    card_filter: Option<&str>,
+) -> Result<OverlayScopeProgress, String> {
+    let now_iso = Utc::now().to_rfc3339();
+    let today_local = Local::now().date_naive();
+    let (today_start, _) = local_day_bounds_utc(today_local);
+
+    let normalized_decks: Vec<String> = deck_ids
+        .iter()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty() && s != "all")
+        .collect();
+
+    let card_type_filter = match card_filter.map(|s| s.trim()) {
+        Some("mcq") => Some("mcq"),
+        Some("cloze") => Some("cloze"),
+        _ => None,
+    };
+
+    let mut base_clauses = vec![
+        "c.suspended = 0".to_string(),
+        "c.curriculum_locked = 0".to_string(),
+        "c.curriculum_retired = 0".to_string(),
+    ];
+    let mut filter_params: Vec<String> = Vec::new();
+
+    if !normalized_decks.is_empty() {
+        let placeholders: Vec<String> = normalized_decks
+            .iter()
+            .enumerate()
+            .map(|(i, _)| format!("?{}", i + 1))
+            .collect();
+        base_clauses.push(format!("c.deck_id IN ({})", placeholders.join(", ")));
+        filter_params.extend(normalized_decks);
+    } else {
+        base_clauses.push(
+            "c.deck_id IN (SELECT id FROM decks WHERE COALESCE(deck_kind, 'review') = 'review')"
+                .to_string(),
+        );
+    }
+
+    if let Some(ct) = card_type_filter {
+        let idx = filter_params.len() + 1;
+        base_clauses.push(format!("c.card_type = ?{idx}"));
+        filter_params.push(ct.to_string());
+    }
+
+    let where_sql = base_clauses.join(" AND ");
+    let now_idx = filter_params.len() + 1;
+    let card_sql = format!(
+        "SELECT
+            COUNT(*) AS total_cards,
+            COALESCE(SUM(CASE WHEN c.due_at <= ?{now_idx} AND (c.buried_until IS NULL OR c.buried_until <= ?{now_idx}) THEN 1 ELSE 0 END), 0) AS due_cards,
+            COALESCE(SUM(CASE WHEN c.fsrs_state = 2 AND c.stability >= 7.0 THEN 1 ELSE 0 END), 0) AS mastered_cards
+         FROM cards c
+         WHERE {where_sql}"
+    );
+    let mut card_params = filter_params.clone();
+    card_params.push(now_iso);
+    let (total_cards, due_cards, mastered_cards): (i64, i64, i64) = conn
+        .query_row(
+            &card_sql,
+            rusqlite::params_from_iter(card_params.iter()),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .map_err(|e| format!("Failed querying overlay scope card progress: {e}"))?;
+
+    let today_idx = filter_params.len() + 1;
+    let log_sql = format!(
+        "SELECT
+            COUNT(DISTINCT r.card_id) AS reviewed_distinct_today,
+            COUNT(*) AS review_attempts_today
+         FROM review_logs r
+         JOIN cards c ON c.id = r.card_id
+         WHERE {where_sql} AND r.reviewed_at >= ?{today_idx}"
+    );
+    let mut log_params = filter_params;
+    log_params.push(today_start);
+    let (reviewed_distinct_today, review_attempts_today): (i64, i64) = conn
+        .query_row(
+            &log_sql,
+            rusqlite::params_from_iter(log_params.iter()),
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap_or((0, 0));
+
+    let completed_cards = (total_cards - due_cards).max(0);
+    Ok(OverlayScopeProgress {
+        total_cards,
+        due_cards,
+        completed_cards,
+        mastered_cards,
+        reviewed_distinct_today,
+        review_attempts_today,
+    })
+}
+
+#[tauri::command]
+pub fn get_overlay_scope_progress(
+    db: State<'_, DbState>,
+    deck_ids: Vec<String>,
+    card_filter: Option<String>,
+) -> Result<OverlayScopeProgress, String> {
+    let conn = db.0.lock().unwrap_or_else(|e| e.into_inner());
+    get_overlay_scope_progress_inner(&conn, &deck_ids, card_filter.as_deref())
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HourlyReviewPoint {
+    pub hour: i64,
+    pub attempts: i64,
+    pub passed: i64,
+    pub accuracy_pct: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DailyTrendPoint {
+    pub date: String,
+    pub distinct_cards: i64,
+    pub attempts: i64,
+    pub accuracy_pct: i64,
+    pub study_minutes: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeckTodayBreakdown {
+    pub deck_id: String,
+    pub deck_name: String,
+    pub distinct_cards: i64,
+    pub attempts: i64,
+    pub accuracy_pct: i64,
+    pub due_remaining: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ToughestCardItem {
+    pub card_id: String,
+    pub deck_id: String,
+    pub deck_name: String,
+    pub card_type: String,
+    pub question_preview: String,
+    pub again_count_today: i64,
+    pub total_attempts_today: i64,
+    pub flagged_for_review: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DailyStudySummary {
+    pub today_distinct_cards: i64,
+    pub today_attempts: i64,
+    pub today_new_cards: i64,
+    pub today_lessons_completed: i64,
+    pub today_study_seconds: i64,
+    pub avg_response_ms: i64,
+    pub today_accuracy_pct: i64,
+    pub yesterday_attempts: i64,
+    pub yesterday_accuracy_pct: i64,
+    pub yesterday_study_seconds: i64,
+    pub rating_again: i64,
+    pub rating_hard: i64,
+    pub rating_good: i64,
+    pub rating_easy: i64,
+    pub mcq_attempts_today: i64,
+    pub mcq_accuracy_pct: i64,
+    pub mcq_avg_ms: i64,
+    pub cloze_attempts_today: i64,
+    pub cloze_accuracy_pct: i64,
+    pub cloze_avg_ms: i64,
+    pub hourly_counts: Vec<HourlyReviewPoint>,
+    pub daily_trend: Vec<DailyTrendPoint>,
+    pub upcoming_due: Vec<DailyReviewPoint>,
+    pub today_by_deck: Vec<DeckTodayBreakdown>,
+    pub toughest_cards_today: Vec<ToughestCardItem>,
+}
+
+pub fn get_daily_study_summary_inner(
+    conn: &Connection,
+    deck_id: Option<&str>,
+) -> Result<DailyStudySummary, String> {
+    let now_utc = Utc::now();
+    let now_iso = now_utc.to_rfc3339();
+    let today_local = Local::now().date_naive();
+    let (today_start, today_end) = local_day_bounds_utc(today_local);
+    let yesterday_local = today_local - chrono::Duration::days(1);
+    let (yest_start, yest_end) = local_day_bounds_utc(yesterday_local);
+    let trend_start_day = today_local - chrono::Duration::days(13);
+    let (trend_start, _) = local_day_bounds_utc(trend_start_day);
+
+    let scoped_deck = deck_id
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty() && *s != "all");
+
+    let deck_clause = if scoped_deck.is_some() {
+        "c.deck_id = ?1"
+    } else {
+        "1 = 1"
+    };
+
+    // 1. Today's core summary + rating breakdown + card-type split
+    let today_sql = format!(
+        "SELECT
+            COUNT(DISTINCT r.card_id),
+            COUNT(*),
+            COALESCE(SUM(CASE WHEN COALESCE(r.was_new, 0) = 1 THEN 1 ELSE 0 END), 0),
+            COALESCE(SUM(MIN(MAX(r.elapsed_ms, 0), 120000)), 0),
+            COALESCE(SUM(CASE WHEN r.rating >= 3 THEN 1 ELSE 0 END), 0),
+            COALESCE(SUM(CASE WHEN r.rating = 1 THEN 1 ELSE 0 END), 0),
+            COALESCE(SUM(CASE WHEN r.rating = 2 THEN 1 ELSE 0 END), 0),
+            COALESCE(SUM(CASE WHEN r.rating = 3 THEN 1 ELSE 0 END), 0),
+            COALESCE(SUM(CASE WHEN r.rating = 4 THEN 1 ELSE 0 END), 0),
+            COALESCE(SUM(CASE WHEN c.card_type = 'mcq' THEN 1 ELSE 0 END), 0),
+            COALESCE(SUM(CASE WHEN c.card_type = 'mcq' AND r.rating >= 3 THEN 1 ELSE 0 END), 0),
+            COALESCE(SUM(CASE WHEN c.card_type = 'mcq' THEN MIN(MAX(r.elapsed_ms, 0), 120000) ELSE 0 END), 0),
+            COALESCE(SUM(CASE WHEN c.card_type = 'cloze' THEN 1 ELSE 0 END), 0),
+            COALESCE(SUM(CASE WHEN c.card_type = 'cloze' AND r.rating >= 3 THEN 1 ELSE 0 END), 0),
+            COALESCE(SUM(CASE WHEN c.card_type = 'cloze' THEN MIN(MAX(r.elapsed_ms, 0), 120000) ELSE 0 END), 0)
+         FROM review_logs r
+         JOIN cards c ON c.id = r.card_id
+         WHERE {deck_clause} AND r.reviewed_at >= ?2 AND r.reviewed_at < ?3"
+    );
+    let deck_param = scoped_deck.unwrap_or("").to_string();
+    let (
+        today_distinct_cards,
+        today_attempts,
+        today_new_cards,
+        today_elapsed_ms_sum,
+        today_passed,
+        rating_again,
+        rating_hard,
+        rating_good,
+        rating_easy,
+        mcq_attempts_today,
+        mcq_passed,
+        mcq_ms_sum,
+        cloze_attempts_today,
+        cloze_passed,
+        cloze_ms_sum,
+    ): (i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64) = conn
+        .query_row(
+            &today_sql,
+            params![&deck_param, &today_start, &today_end],
+            |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                    r.get(6)?,
+                    r.get(7)?,
+                    r.get(8)?,
+                    r.get(9)?,
+                    r.get(10)?,
+                    r.get(11)?,
+                    r.get(12)?,
+                    r.get(13)?,
+                    r.get(14)?,
+                ))
+            },
+        )
+        .unwrap_or((0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0));
+
+    let today_study_seconds = (today_elapsed_ms_sum + 500) / 1000;
+    let avg_response_ms = if today_attempts > 0 {
+        today_elapsed_ms_sum / today_attempts
+    } else {
+        0
+    };
+    let today_accuracy_pct = if today_attempts > 0 {
+        ((today_passed as f64 / today_attempts as f64) * 100.0).round() as i64
+    } else {
+        0
+    };
+    let mcq_accuracy_pct = if mcq_attempts_today > 0 {
+        ((mcq_passed as f64 / mcq_attempts_today as f64) * 100.0).round() as i64
+    } else {
+        0
+    };
+    let mcq_avg_ms = if mcq_attempts_today > 0 {
+        mcq_ms_sum / mcq_attempts_today
+    } else {
+        0
+    };
+    let cloze_accuracy_pct = if cloze_attempts_today > 0 {
+        ((cloze_passed as f64 / cloze_attempts_today as f64) * 100.0).round() as i64
+    } else {
+        0
+    };
+    let cloze_avg_ms = if cloze_attempts_today > 0 {
+        cloze_ms_sum / cloze_attempts_today
+    } else {
+        0
+    };
+
+    // 2. Today completed micro-lessons
+    let today_lessons_completed: i64 = if let Some(d_id) = scoped_deck {
+        conn.query_row(
+            "SELECT COUNT(*) FROM curriculum_lessons
+             WHERE deck_id = ?1 AND status = 'completed' AND completed_at >= ?2 AND completed_at < ?3",
+            params![d_id, &today_start, &today_end],
+            |r| r.get(0),
+        )
+        .unwrap_or(0)
+    } else {
+        conn.query_row(
+            "SELECT COUNT(*) FROM curriculum_lessons
+             WHERE status = 'completed' AND completed_at >= ?1 AND completed_at < ?2",
+            params![&today_start, &today_end],
+            |r| r.get(0),
+        )
+        .unwrap_or(0)
+    };
+
+    // 3. Yesterday comparison
+    let yest_sql = format!(
+        "SELECT
+            COUNT(*),
+            COALESCE(SUM(CASE WHEN r.rating >= 3 THEN 1 ELSE 0 END), 0),
+            COALESCE(SUM(MIN(MAX(r.elapsed_ms, 0), 120000)), 0)
+         FROM review_logs r
+         JOIN cards c ON c.id = r.card_id
+         WHERE {deck_clause} AND r.reviewed_at >= ?2 AND r.reviewed_at < ?3"
+    );
+    let (yesterday_attempts, yest_passed, yest_ms): (i64, i64, i64) = conn
+        .query_row(
+            &yest_sql,
+            params![&deck_param, &yest_start, &yest_end],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap_or((0, 0, 0));
+    let yesterday_accuracy_pct = if yesterday_attempts > 0 {
+        ((yest_passed as f64 / yesterday_attempts as f64) * 100.0).round() as i64
+    } else {
+        0
+    };
+    let yesterday_study_seconds = (yest_ms + 500) / 1000;
+
+    // 4. Hourly distribution for today (local hours 0..23)
+    let mut hourly_attempts = [0i64; 24];
+    let mut hourly_passed = [0i64; 24];
+    let hourly_sql = format!(
+        "SELECT r.reviewed_at, r.rating
+         FROM review_logs r
+         JOIN cards c ON c.id = r.card_id
+         WHERE {deck_clause} AND r.reviewed_at >= ?2 AND r.reviewed_at < ?3"
+    );
+    if let Ok(mut stmt) = conn.prepare(&hourly_sql) {
+        if let Ok(rows) = stmt.query_map(params![&deck_param, &today_start, &today_end], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
+        }) {
+            for row in rows.flatten() {
+                if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(&row.0) {
+                    let h = dt.with_timezone(&Local).format("%H").to_string().parse::<usize>().unwrap_or(0);
+                    if h < 24 {
+                        hourly_attempts[h] += 1;
+                        if row.1 >= 3 {
+                            hourly_passed[h] += 1;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let hourly_counts: Vec<HourlyReviewPoint> = (0..24)
+        .map(|h| {
+            let att = hourly_attempts[h];
+            let pas = hourly_passed[h];
+            let acc = if att > 0 {
+                ((pas as f64 / att as f64) * 100.0).round() as i64
+            } else {
+                0
+            };
+            HourlyReviewPoint {
+                hour: h as i64,
+                attempts: att,
+                passed: pas,
+                accuracy_pct: acc,
+            }
+        })
+        .collect();
+
+    // 5. 14-day trend (distinct cards, attempts, accuracy, study minutes)
+    let mut day_buckets: std::collections::HashMap<
+        NaiveDate,
+        (std::collections::HashSet<String>, i64, i64, i64),
+    > = std::collections::HashMap::new();
+    let trend_sql = format!(
+        "SELECT r.card_id, r.reviewed_at, r.rating, r.elapsed_ms
+         FROM review_logs r
+         JOIN cards c ON c.id = r.card_id
+         WHERE {deck_clause} AND r.reviewed_at >= ?2 AND r.reviewed_at < ?3"
+    );
+    if let Ok(mut stmt) = conn.prepare(&trend_sql) {
+        if let Ok(rows) = stmt.query_map(params![&deck_param, &trend_start, &today_end], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, i64>(2)?,
+                r.get::<_, i64>(3)?,
+            ))
+        }) {
+            for (cid, ts, rating, ms) in rows.flatten() {
+                if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(&ts) {
+                    let d = dt.with_timezone(&Local).date_naive();
+                    let entry = day_buckets.entry(d).or_insert_with(|| {
+                        (std::collections::HashSet::new(), 0, 0, 0)
+                    });
+                    entry.0.insert(cid);
+                    entry.1 += 1;
+                    if rating >= 3 {
+                        entry.2 += 1;
+                    }
+                    entry.3 += ms.clamp(0, 120_000);
+                }
+            }
+        }
+    }
+    let daily_trend: Vec<DailyTrendPoint> = (0..14)
+        .map(|offset| {
+            let d = trend_start_day + chrono::Duration::days(offset);
+            if let Some((set, att, pas, ms)) = day_buckets.get(&d) {
+                let acc = if *att > 0 {
+                    ((*pas as f64 / *att as f64) * 100.0).round() as i64
+                } else {
+                    0
+                };
+                DailyTrendPoint {
+                    date: d.format("%m-%d").to_string(),
+                    distinct_cards: set.len() as i64,
+                    attempts: *att,
+                    accuracy_pct: acc,
+                    study_minutes: (*ms + 30_000) / 60_000,
+                }
+            } else {
+                DailyTrendPoint {
+                    date: d.format("%m-%d").to_string(),
+                    distinct_cards: 0,
+                    attempts: 0,
+                    accuracy_pct: 0,
+                    study_minutes: 0,
+                }
+            }
+        })
+        .collect();
+
+    // 6. Upcoming 7-day due forecast (Day 0 = overdue + due today, Day 1..6 = future days)
+    let mut upcoming_due = Vec::with_capacity(7);
+    for offset in 0..7i64 {
+        let target_day = today_local + chrono::Duration::days(offset);
+        let (day_start, day_end) = local_day_bounds_utc(target_day);
+        let cnt: i64 = if offset == 0 {
+            let sql = format!(
+                "SELECT COUNT(*) FROM cards c
+                 WHERE {deck_clause} AND c.suspended = 0 AND c.curriculum_locked = 0 AND c.curriculum_retired = 0
+                   AND c.due_at < ?2"
+            );
+            conn.query_row(&sql, params![&deck_param, &day_end], |r| r.get(0))
+                .unwrap_or(0)
+        } else {
+            let sql = format!(
+                "SELECT COUNT(*) FROM cards c
+                 WHERE {deck_clause} AND c.suspended = 0 AND c.curriculum_locked = 0 AND c.curriculum_retired = 0
+                   AND c.due_at >= ?2 AND c.due_at < ?3"
+            );
+            conn.query_row(&sql, params![&deck_param, &day_start, &day_end], |r| r.get(0))
+                .unwrap_or(0)
+        };
+        upcoming_due.push(DailyReviewPoint {
+            date: target_day.format("%m-%d").to_string(),
+            count: cnt,
+        });
+    }
+
+    // 7. Today by deck breakdown
+    let mut today_by_deck = Vec::new();
+    let deck_sql = format!(
+        "SELECT
+            d.id,
+            d.name,
+            COUNT(DISTINCT r.card_id),
+            COUNT(*),
+            COALESCE(SUM(CASE WHEN r.rating >= 3 THEN 1 ELSE 0 END), 0),
+            (SELECT COUNT(*) FROM cards c2
+             WHERE c2.deck_id = d.id AND c2.suspended = 0 AND c2.curriculum_locked = 0 AND c2.curriculum_retired = 0
+               AND c2.due_at <= ?4)
+         FROM review_logs r
+         JOIN cards c ON c.id = r.card_id
+         JOIN decks d ON d.id = c.deck_id
+         WHERE {deck_clause} AND r.reviewed_at >= ?2 AND r.reviewed_at < ?3
+         GROUP BY d.id, d.name
+         ORDER BY COUNT(*) DESC
+         LIMIT 6"
+    );
+    if let Ok(mut stmt) = conn.prepare(&deck_sql) {
+        if let Ok(rows) = stmt.query_map(params![&deck_param, &today_start, &today_end, &now_iso], |r| {
+            let att: i64 = r.get(3)?;
+            let pas: i64 = r.get(4)?;
+            let acc = if att > 0 {
+                ((pas as f64 / att as f64) * 100.0).round() as i64
+            } else {
+                0
+            };
+            Ok(DeckTodayBreakdown {
+                deck_id: r.get(0)?,
+                deck_name: r.get(1)?,
+                distinct_cards: r.get(2)?,
+                attempts: att,
+                accuracy_pct: acc,
+                due_remaining: r.get(5)?,
+            })
+        }) {
+            today_by_deck = rows.flatten().collect();
+        }
+    }
+
+    // 8. Today's toughest cards (TOP 5 by Again count today)
+    let mut toughest_cards_today = Vec::new();
+    let tough_sql = format!(
+        "SELECT
+            c.id,
+            c.deck_id,
+            d.name,
+            c.card_type,
+            c.question,
+            SUM(CASE WHEN r.rating = 1 THEN 1 ELSE 0 END) AS again_cnt,
+            COUNT(*) AS total_cnt,
+            c.flagged_for_review
+         FROM review_logs r
+         JOIN cards c ON c.id = r.card_id
+         JOIN decks d ON d.id = c.deck_id
+         WHERE {deck_clause} AND r.reviewed_at >= ?2 AND r.reviewed_at < ?3
+         GROUP BY c.id
+         HAVING again_cnt > 0
+         ORDER BY again_cnt DESC, total_cnt DESC
+         LIMIT 5"
+    );
+    if let Ok(mut stmt) = conn.prepare(&tough_sql) {
+        if let Ok(rows) = stmt.query_map(params![&deck_param, &today_start, &today_end], |r| {
+            let q: String = r.get(4)?;
+            let preview: String = q.chars().take(110).collect();
+            Ok(ToughestCardItem {
+                card_id: r.get(0)?,
+                deck_id: r.get(1)?,
+                deck_name: r.get(2)?,
+                card_type: r.get(3)?,
+                question_preview: preview,
+                again_count_today: r.get(5)?,
+                total_attempts_today: r.get(6)?,
+                flagged_for_review: r.get::<_, i64>(7)? != 0,
+            })
+        }) {
+            toughest_cards_today = rows.flatten().collect();
+        }
+    }
+
+    Ok(DailyStudySummary {
+        today_distinct_cards,
+        today_attempts,
+        today_new_cards,
+        today_lessons_completed,
+        today_study_seconds,
+        avg_response_ms,
+        today_accuracy_pct,
+        yesterday_attempts,
+        yesterday_accuracy_pct,
+        yesterday_study_seconds,
+        rating_again,
+        rating_hard,
+        rating_good,
+        rating_easy,
+        mcq_attempts_today,
+        mcq_accuracy_pct,
+        mcq_avg_ms,
+        cloze_attempts_today,
+        cloze_accuracy_pct,
+        cloze_avg_ms,
+        hourly_counts,
+        daily_trend,
+        upcoming_due,
+        today_by_deck,
+        toughest_cards_today,
+    })
+}
+
+#[tauri::command]
+pub fn get_daily_study_summary(
+    db: State<'_, DbState>,
+    deck_id: Option<String>,
+) -> Result<DailyStudySummary, String> {
+    let conn = db.0.lock().unwrap_or_else(|e| e.into_inner());
+    get_daily_study_summary_inner(&conn, deck_id.as_deref())
+}
+
 const MAX_STREAK_FREEZES: i64 = 2;
 
 fn parse_optional_day(raw: Option<String>) -> Option<NaiveDate> {
@@ -3281,5 +3893,134 @@ mod tests {
         assert!(deck_b.iter().all(|r| r.card_id == "card_b1"));
         assert_eq!(deck_b[0].reviewed_at, "2026-02-01T09:00:00Z");
         assert_eq!(deck_b[1].reviewed_at, "2026-02-02T10:00:00Z");
+    }
+
+    #[test]
+    fn overlay_scope_progress_scoped_counts() {
+        let conn = Connection::open_in_memory().expect("in-memory sqlite");
+        init_schema(&conn).expect("init_schema succeeds");
+        let now_iso = Utc::now().to_rfc3339();
+        let future_iso = (Utc::now() + chrono::Duration::days(3)).to_rfc3339();
+
+        conn.execute(
+            "INSERT INTO decks (id, name, description, created_at) VALUES ('deck_scope', 'Scope Deck', '', ?1)",
+            params![&now_iso],
+        )
+        .unwrap();
+
+        // 2 due MCQs, 1 cleared (future) MCQ (mastered), 1 due Cloze, 1 suspended MCQ
+        let rows = [
+            ("sc_1", "mcq", 0, 0.0, &now_iso, 0),
+            ("sc_2", "mcq", 1, 1.0, &now_iso, 0),
+            ("sc_3", "mcq", 2, 10.0, &future_iso, 0),
+            ("sc_4", "cloze", 0, 0.0, &now_iso, 0),
+            ("sc_5", "mcq", 0, 0.0, &now_iso, 1),
+        ];
+        for (id, ctype, state, stab, due, susp) in rows {
+            conn.execute(
+                "INSERT INTO cards (id, knowledge_point_id, deck_id, card_type, question, fsrs_state, stability, due_at, suspended, created_at)
+                 VALUES (?1, ?1, 'deck_scope', ?2, 'Q', ?3, ?4, ?5, ?6, ?7)",
+                params![id, ctype, state, stab, due, susp, &now_iso],
+            )
+            .unwrap();
+        }
+        // Multiple retries on sc_2 today should count as 1 distinct card, 3 attempts
+        for i in 0..3 {
+            conn.execute(
+                "INSERT INTO review_logs (id, card_id, rating, state, elapsed_ms, mode, profile_id, reviewed_at)
+                 VALUES (?1, 'sc_2', 1, 1, 500, 'visual', 'turn_based', ?2)",
+                params![format!("rl_{i}"), &now_iso],
+            )
+            .unwrap();
+        }
+
+        let mcq_prog = get_overlay_scope_progress_inner(
+            &conn,
+            &["deck_scope".to_string()],
+            Some("mcq"),
+        )
+        .unwrap();
+        assert_eq!(mcq_prog.total_cards, 3);
+        assert_eq!(mcq_prog.due_cards, 2);
+        assert_eq!(mcq_prog.completed_cards, 1);
+        assert_eq!(mcq_prog.mastered_cards, 1);
+        assert_eq!(mcq_prog.reviewed_distinct_today, 1);
+        assert_eq!(mcq_prog.review_attempts_today, 3);
+
+        let all_prog = get_overlay_scope_progress_inner(
+            &conn,
+            &["deck_scope".to_string()],
+            Some("all"),
+        )
+        .unwrap();
+        assert_eq!(all_prog.total_cards, 4);
+        assert_eq!(all_prog.due_cards, 3);
+        assert_eq!(all_prog.completed_cards, 1);
+    }
+
+    #[test]
+    fn daily_study_summary_metrics() {
+        let conn = Connection::open_in_memory().expect("in-memory sqlite");
+        init_schema(&conn).expect("init_schema succeeds");
+        let now = Utc::now();
+        let now_iso = now.to_rfc3339();
+        let yest_iso = (now - chrono::Duration::days(1)).to_rfc3339();
+
+        conn.execute(
+            "INSERT INTO decks (id, name, description, created_at) VALUES ('d_sum', 'Summary Deck', '', ?1)",
+            params![&now_iso],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO cards (id, knowledge_point_id, deck_id, card_type, question, fsrs_state, stability, due_at, created_at)
+             VALUES ('c_mcq', 'kp1', 'd_sum', 'mcq', 'Hard MCQ question', 1, 1.0, ?1, ?1)",
+            params![&now_iso],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO cards (id, knowledge_point_id, deck_id, card_type, question, fsrs_state, stability, due_at, created_at)
+             VALUES ('c_cloze', 'kp2', 'd_sum', 'cloze', 'Cloze question', 2, 8.0, ?1, ?1)",
+            params![&now_iso],
+        )
+        .unwrap();
+
+        // Today: c_mcq gets 2 Again (10s each) + 1 Good (20s), c_cloze gets 1 Easy (5s) -> 4 attempts, 2 distinct, 50% acc, 45s
+        let logs = [
+            ("l1", "c_mcq", 1, 10_000, &now_iso, 1),
+            ("l2", "c_mcq", 1, 10_000, &now_iso, 0),
+            ("l3", "c_mcq", 3, 20_000, &now_iso, 0),
+            ("l4", "c_cloze", 4, 5_000, &now_iso, 1),
+            // Yesterday: 1 Good (15s)
+            ("l5", "c_cloze", 3, 15_000, &yest_iso, 0),
+        ];
+        for (id, cid, rating, ms, ts, was_new) in logs {
+            conn.execute(
+                "INSERT INTO review_logs (id, card_id, rating, state, elapsed_ms, mode, profile_id, reviewed_at, was_new)
+                 VALUES (?1, ?2, ?3, 1, ?4, 'visual', 'turn_based', ?5, ?6)",
+                params![id, cid, rating, ms, ts, was_new],
+            )
+            .unwrap();
+        }
+
+        let summary = get_daily_study_summary_inner(&conn, Some("d_sum")).unwrap();
+        assert_eq!(summary.today_distinct_cards, 2);
+        assert_eq!(summary.today_attempts, 4);
+        assert_eq!(summary.today_new_cards, 2);
+        assert_eq!(summary.today_study_seconds, 45);
+        assert_eq!(summary.today_accuracy_pct, 50);
+        assert_eq!(summary.rating_again, 2);
+        assert_eq!(summary.rating_good, 1);
+        assert_eq!(summary.rating_easy, 1);
+        assert_eq!(summary.mcq_attempts_today, 3);
+        assert_eq!(summary.cloze_attempts_today, 1);
+        assert_eq!(summary.cloze_accuracy_pct, 100);
+        assert_eq!(summary.yesterday_attempts, 1);
+        assert_eq!(summary.yesterday_accuracy_pct, 100);
+        assert_eq!(summary.toughest_cards_today.len(), 1);
+        assert_eq!(summary.toughest_cards_today[0].card_id, "c_mcq");
+        assert_eq!(summary.toughest_cards_today[0].again_count_today, 2);
+        assert_eq!(summary.daily_trend.len(), 14);
+        assert_eq!(summary.upcoming_due.len(), 7);
+        assert_eq!(summary.hourly_counts.len(), 24);
     }
 }

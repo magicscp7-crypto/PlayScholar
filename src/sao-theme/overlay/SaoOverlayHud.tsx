@@ -25,8 +25,9 @@ interface SaoOverlayHudProps {
   overlay: OverlayRuntimeState;
   activeDeckName: string;
   progressPct: number;
-  reviewedToday: number;
-  dueCount: number;
+  progressBadgeText: string;
+  progressTooltip: string;
+  progressCapsuleSubtext: string;
   currentCard: CardRecord | null;
   displayedQuestion?: string;
   displayedOptions?: string[];
@@ -80,8 +81,9 @@ export function SaoOverlayHud({
   overlay,
   activeDeckName,
   progressPct,
-  reviewedToday,
-  dueCount,
+  progressBadgeText,
+  progressTooltip,
+  progressCapsuleSubtext,
   currentCard,
   displayedQuestion,
   displayedOptions,
@@ -189,7 +191,7 @@ export function SaoOverlayHud({
                 {activeDeckName}
               </div>
               <div className="font-mono text-[10px]" style={{ color: "var(--sao-cyan)" }}>
-                {isEn ? `${dueCount} due` : `待复习 ${dueCount} 题`}
+                {progressCapsuleSubtext}
               </div>
             </div>
             {countdownBadge}
@@ -228,9 +230,9 @@ export function SaoOverlayHud({
                 <span className="sao-hud-text truncate text-xs font-semibold tracking-wide" style={{ color: "var(--sao-text)" }}>
                   {activeDeckName}
                 </span>
-                <SaoBadge tone="cyan" className="shrink-0">
-                  {reviewedToday}/{reviewedToday + dueCount}
-                </SaoBadge>
+                <span className="shrink-0" title={progressTooltip}>
+                  <SaoBadge tone="cyan">{progressBadgeText}</SaoBadge>
+                </span>
                 {voiceLoopActive && voicePhaseText && (
                   <SaoBadge tone="green" className="max-w-[120px] truncate">
                     {voicePhaseText}

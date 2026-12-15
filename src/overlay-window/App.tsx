@@ -53,6 +53,7 @@ import {
   type AnswerConfidence,
 } from "../shared/utils/mcq";
 import {
+  getOverlayScopeProgress,
   getTodayStats,
   listCards,
   listDecks,
@@ -61,7 +62,9 @@ import {
   toggleCardFlag,
   undoLastReview,
   upsertCard,
+  type OverlayScopeProgress,
 } from "../shared/ipc/db";
+import { computeOverlayProgressDisplay } from "./overlayProgress";
 import { getPageImageDataUrl, getAiSettings } from "../shared/ipc/documents";
 import {
   completeCurriculumLesson,
@@ -249,7 +252,7 @@ function saveVoiceLoopActive(enabled: boolean): void {
 }
 
 export function OverlayApp() {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const [themeSettings, setThemeSettings] = useState<ThemeSettings>(loadThemeSettings);
   useEffect(() => {
     let unsub: (() => void) | undefined;
@@ -261,7 +264,8 @@ export function OverlayApp() {
   const [decks, setDecks] = useState<DeckRecord[]>([]);
   const [profiles, setProfiles] = useState<GameProfileRecord[]>([]);
   const [dueCards, setDueCards] = useState<CardRecord[]>([]);
-  const [stats, setStats] = useState<TodayStats>({
+  const [scopeProgress, setScopeProgress] = useState<OverlayScopeProgress | null>(null);
+  const [, setStats] = useState<TodayStats>({
     reviewedToday: 0,
     dueCount: 0,
     flaggedCount: 0,
@@ -651,8 +655,13 @@ export function OverlayApp() {
       (id) => d.find((dk) => dk.id === id)?.deckKind !== "learn",
     );
     const onlyLearnSelected = overlayDeckIds.length > 0 && reviewDeckIds.length === 0;
-    const [rawDue, buffered, units] = onlyLearnSelected
-      ? [[] as CardRecord[], [] as BufferedQuestionRecord[], [] as KnowledgeUnitRecord[]]
+    const [rawDue, buffered, units, nextScopeProg] = onlyLearnSelected
+      ? [
+          [] as CardRecord[],
+          [] as BufferedQuestionRecord[],
+          [] as KnowledgeUnitRecord[],
+          null as OverlayScopeProgress | null,
+        ]
       : await Promise.all([
           listCards({
             deckId: reviewDeckIds.length === 1 ? reviewDeckIds[0] : undefined,
@@ -665,6 +674,7 @@ export function OverlayApp() {
           overlayStudyMode === "mixed"
             ? listKnowledgeUnits(reviewDeckIds)
             : Promise.resolve([] as KnowledgeUnitRecord[]),
+          getOverlayScopeProgress(reviewDeckIds, cardFilter).catch(() => null),
         ]);
     const due =
       overlayDeckIds.length === 0
@@ -748,6 +758,7 @@ export function OverlayApp() {
         : combinedQueue;
     setDecks(d);
     setDueCards(finalQueue);
+    setScopeProgress(nextScopeProg);
     setStats(s);
   }, [cardFilter, overlayDeckIds, orderMode, overlayStudyMode, curriculumPrefs, t]);
 
@@ -1127,13 +1138,7 @@ export function OverlayApp() {
     return t("appName");
   }, [currentCard, decks, overlayDeckIds, t]);
 
-  const progressPct = useMemo(() => {
-    if (sessionGoal > 0) {
-      return Math.min(100, (sessionReviewedCount / sessionGoal) * 100);
-    }
-    const total = Math.max(1, stats.reviewedToday + dueCards.length);
-    return Math.min(100, Math.round((stats.reviewedToday / total) * 100));
-  }, [sessionGoal, sessionReviewedCount, stats.reviewedToday, dueCards.length]);
+
 
   const resetCardUi = useCallback(() => {
     clearDwellTimer();
@@ -1296,7 +1301,9 @@ export function OverlayApp() {
         const nextCombo = isCorrect ? comboRef.current + 1 : 0;
         comboRef.current = nextCombo;
         setCombo(nextCombo);
-        setSessionReviewedCount((c) => c + 1);
+        if (isCorrect) {
+          setSessionReviewedCount((c) => c + 1);
+        }
         resetCardUi();
 
         suppressDataChangedUntilRef.current = Date.now() + 1000;
@@ -1379,10 +1386,22 @@ export function OverlayApp() {
         staticSinceDynamicRef.current += 1;
       }
       const isCorrect = grade !== Rating.Again;
+      setScopeProgress((prev) => {
+        if (!prev) return prev;
+        const nextDue = isCorrect ? Math.max(0, prev.dueCards - 1) : prev.dueCards;
+        return {
+          ...prev,
+          dueCards: nextDue,
+          completedCards: Math.max(0, prev.totalCards - nextDue),
+          reviewAttemptsToday: prev.reviewAttemptsToday + 1,
+        };
+      });
       const nextCombo = isCorrect ? comboRef.current + 1 : 0;
       comboRef.current = nextCombo;
       setCombo(nextCombo);
-      setSessionReviewedCount((c) => c + 1);
+      if (isCorrect) {
+        setSessionReviewedCount((c) => c + 1);
+      }
       resetCardUi();
 
       suppressDataChangedUntilRef.current = Date.now() + 1000;
@@ -1933,8 +1952,19 @@ export function OverlayApp() {
         ...prev,
         reviewedToday: Math.max(0, prev.reviewedToday - 1),
       }));
+      setScopeProgress((prev) => {
+        if (!prev) return prev;
+        const nextDue = Math.min(prev.totalCards, prev.dueCards + 1);
+        return {
+          ...prev,
+          dueCards: nextDue,
+          completedCards: Math.max(0, prev.totalCards - nextDue),
+          reviewAttemptsToday: Math.max(0, prev.reviewAttemptsToday - 1),
+        };
+      });
       setSessionReviewedCount((c) => Math.max(0, c - 1));
       resetCardUi();
+      void refreshQueueRef.current();
     } catch {
       clearUndoWindow();
     } finally {
@@ -1998,6 +2028,51 @@ export function OverlayApp() {
   );
 
   const currentCurrMeta = currentCard ? curriculumMetaRef.current.get(currentCard.id) : undefined;
+
+  const progressDisplay = useMemo(() => {
+    const isEnLang = i18n.language.toLowerCase().startsWith("en");
+    const isCurriculumActive = overlayStudyMode === "learn" || Boolean(currentCurrMeta);
+    let curriculumProgress:
+      | { currentLessonNum: number; completedLessons: number; totalLessons: number }
+      | null = null;
+    if (isCurriculumActive) {
+      const activeLearnDeck = currentCurrMeta
+        ? decks.find((d) => d.id === currentCurrMeta.step.deckId)
+        : decks.find(
+            (d) =>
+              (d.deckKind === "learn" || d.learningMode === "curriculum") &&
+              (overlayDeckIds.length === 0 || overlayDeckIds.includes(d.id)),
+          );
+      const totalLessons = activeLearnDeck?.lessonCount ?? 0;
+      const completedLessons = activeLearnDeck?.completedLessonCount ?? 0;
+      const currentLessonNum =
+        totalLessons > 0 ? Math.min(totalLessons, completedLessons + 1) : 0;
+      if (totalLessons > 0) {
+        curriculumProgress = { currentLessonNum, completedLessons, totalLessons };
+      }
+    }
+    return computeOverlayProgressDisplay({
+      isEn: isEnLang,
+      overlayStudyMode,
+      sessionGoal,
+      sessionReviewedCount,
+      dueQueueLength: dueCards.length,
+      scopeProgress,
+      curriculumProgress,
+    });
+  }, [
+    i18n.language,
+    overlayStudyMode,
+    currentCurrMeta,
+    decks,
+    overlayDeckIds,
+    sessionGoal,
+    sessionReviewedCount,
+    dueCards.length,
+    scopeProgress,
+  ]);
+
+  const progressPct = progressDisplay.progressPct;
   const isTeachStep = Boolean(
     currentCurrMeta &&
       (currentCurrMeta.step.stepType === "teach" ||
@@ -2599,9 +2674,10 @@ export function OverlayApp() {
         overlayTheme={overlayTheme}
         overlay={overlay}
         activeDeckName={activeDeckName}
-        progressPct={progressPct}
-        reviewedToday={stats.reviewedToday}
-        dueCount={dueCards.length}
+        progressPct={progressDisplay.progressPct}
+        progressBadgeText={progressDisplay.badgeText}
+        progressTooltip={progressDisplay.tooltipText}
+        progressCapsuleSubtext={progressDisplay.capsuleSubtext}
         currentCard={currentCard}
         displayedQuestion={displayedQuestion}
         displayedOptions={displayedOptions}
@@ -2759,40 +2835,12 @@ export function OverlayApp() {
             <span className="ps-hud-text min-w-0 truncate text-[12px] font-medium text-[#F3F5F8]">
               {activeDeckName}
             </span>
-            {overlayStudyMode === "learn" || Boolean(currentCurrMeta) ? (() => {
-              const activeLearnDeck = currentCurrMeta
-                ? decks.find((d) => d.id === currentCurrMeta.step.deckId)
-                : decks.find(
-                    (d) =>
-                      (d.deckKind === "learn" || d.learningMode === "curriculum") &&
-                      (overlayDeckIds.length === 0 || overlayDeckIds.includes(d.id)),
-                  );
-              const totalLessons = activeLearnDeck?.lessonCount ?? 0;
-              const completedLessons = activeLearnDeck?.completedLessonCount ?? 0;
-              const currentLessonNum =
-                totalLessons > 0 ? Math.min(totalLessons, completedLessons + 1) : 0;
-              return (
-                <span
-                  className="shrink-0 text-[11px] tabular-nums text-zinc-300"
-                  title={t("overlay.learnLessonTooltip", {
-                    completed: completedLessons,
-                    total: totalLessons,
-                  })}
-                >
-                  {t("overlay.learnLessonCounter", {
-                    current: currentLessonNum,
-                    total: totalLessons,
-                  })}
-                </span>
-              );
-            })() : (
-              <span
-                className="shrink-0 text-[11px] tabular-nums text-zinc-300"
-                title={t("overlay.coverage", { done: stats.reviewedToday, due: dueCards.length })}
-              >
-                {stats.reviewedToday}/{dueCards.length}
-              </span>
-            )}
+            <span
+              className="shrink-0 text-[11px] tabular-nums text-zinc-300"
+              title={progressDisplay.tooltipText}
+            >
+              {progressDisplay.badgeText}
+            </span>
             {voiceLoopActive && voiceSettings.voiceStyle === "shadowing" && shadowPhaseLabel ? (
               <span className="inline-flex min-w-0 max-w-[220px] items-center gap-1 truncate rounded bg-sky-500/20 px-1.5 py-0.5 text-[11px] tabular-nums text-sky-200">
                 {voicePhase?.icon === "mic" ? (
@@ -3104,8 +3152,8 @@ export function OverlayApp() {
                 <span className="shrink-0 rounded bg-white/5 px-1.5 py-0.5 text-[11px] text-emerald-300">
                   {t("overlay.combo", { count: combo })}
                 </span>
-                <span className="shrink-0 text-[11px] text-zinc-300">
-                  {t("overlay.coverage", { done: stats.reviewedToday, due: dueCards.length })}
+                <span className="shrink-0 text-[11px] text-zinc-300" title={progressDisplay.tooltipText}>
+                  {progressDisplay.capsuleSubtext}
                 </span>
                 {smartTriggerStatus?.enabled && (
                   <span

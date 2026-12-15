@@ -53,6 +53,7 @@ export function PaginationBar({
   onPageSizeChange,
 }: PaginationBarProps) {
   const { t } = useTranslation();
+  const [jumpValue, setJumpValue] = useState("");
   const totalPages = Math.max(1, Math.ceil(totalItems / pageSize));
 
   if (totalItems === 0 || (totalPages <= 1 && !onPageSizeChange)) {
@@ -61,6 +62,17 @@ export function PaginationBar({
   if (totalPages <= 1 && pageSizeOptions && totalItems <= Math.min(...pageSizeOptions)) {
     return null;
   }
+
+  const submitJump = () => {
+    const parsed = Number.parseInt(jumpValue.trim(), 10);
+    if (!Number.isFinite(parsed)) {
+      setJumpValue("");
+      return;
+    }
+    const clamped = Math.max(1, Math.min(totalPages, parsed));
+    onPageChange(clamped);
+    setJumpValue("");
+  };
 
   const pageButtons: (number | "ellipsis")[] = [];
   if (totalPages <= 7) {
@@ -142,6 +154,33 @@ export function PaginationBar({
           >
             <ChevronRight className="h-3.5 w-3.5" />
           </button>
+
+          {totalPages > 3 && (
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                submitJump();
+              }}
+              className="ml-1.5 flex items-center gap-1"
+            >
+              <input
+                type="number"
+                min={1}
+                max={totalPages}
+                value={jumpValue}
+                onChange={(e) => setJumpValue(e.target.value)}
+                placeholder={String(page)}
+                aria-label="Jump to page"
+                className="h-7 w-14 rounded-md border border-[var(--ps-hairline)] bg-[var(--ps-raised)] px-2 text-center font-mono text-xs tabular-nums text-[var(--ps-text)] focus:border-[var(--ps-accent)] focus-visible:outline-none"
+              />
+              <button
+                type="submit"
+                className="ps-btn-secondary h-7 rounded-md px-2 text-xs"
+              >
+                Go
+              </button>
+            </form>
+          )}
         </div>
       )}
     </div>

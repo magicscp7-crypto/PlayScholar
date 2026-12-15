@@ -31,10 +31,17 @@ import { DEFAULT_VOCAB_DECK_CONFIG } from "../../shared/vocab/vocabMeta";
 import { SaoPlusCrossIcon, SaoTrashSlashIcon } from "../icons/SaoIcons";
 import { playSaoClick, playSaoConfirm } from "../sound";
 import {
+  computeCardFilterCounts,
+  filterDeckCards,
+  type CardStatusFilter,
+  type CardTypeFilter,
+} from "../../shared/utils/cardFilters";
+import {
   SaoActionBtn,
   SaoBadge,
   SaoHoloPanel,
   SaoInput,
+  SaoPaginationBar,
   SaoSectionTitle,
   SaoSelect,
 } from "../components/SaoPrimitives";
@@ -48,8 +55,7 @@ interface SaoDecksPageProps {
   onDataChanged: () => void;
 }
 
-type ListFilter = "all" | "cloze" | "mcq" | "flagged" | "suspended";
-const PAGE_SIZE = 30;
+const DEFAULT_PAGE_SIZE = 30;
 
 function arrayBufferToBase64(buf: ArrayBuffer): string {
   const bytes = new Uint8Array(buf);
@@ -72,7 +78,10 @@ export function SaoDecksPage({
   const isEn = i18n.language.toLowerCase().startsWith("en");
 
   const [search, setSearch] = useState("");
-  const [listFilter, setListFilter] = useState<ListFilter>("all");
+  const [typeFilter, setTypeFilter] = useState<CardTypeFilter>("all");
+  const [statusFilter, setStatusFilter] = useState<CardStatusFilter>("all");
+  const [sourceFilter, setSourceFilter] = useState<string>("all");
+  const [pageSize, setPageSize] = useState<number>(DEFAULT_PAGE_SIZE);
   const [page, setPage] = useState(1);
 
   const [newDeckName, setNewDeckName] = useState("");
@@ -151,29 +160,37 @@ export function SaoDecksPage({
     [decks, activeDeckId],
   );
 
-  const visibleCards = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    return cards.filter((c) => {
-      if (activeDeckId !== "all" && c.deckId !== activeDeckId) return false;
-      if (listFilter === "cloze" && c.cardType !== "cloze") return false;
-      if (listFilter === "mcq" && c.cardType !== "mcq") return false;
-      if (listFilter === "flagged" && !c.flaggedForReview) return false;
-      if (listFilter === "suspended" && !c.suspended) return false;
-      if (!q) return true;
-      return (
-        c.question.toLowerCase().includes(q) ||
-        (c.clozeAnswer || "").toLowerCase().includes(q) ||
-        (c.explanation || "").toLowerCase().includes(q) ||
-        (c.options || []).some((o) => o.toLowerCase().includes(q))
-      );
-    });
-  }, [cards, activeDeckId, listFilter, search]);
+  const activeDeckCards = useMemo(
+    () => (activeDeckId === "all" ? cards : cards.filter((c) => c.deckId === activeDeckId)),
+    [cards, activeDeckId],
+  );
 
-  const totalPages = Math.max(1, Math.ceil(visibleCards.length / PAGE_SIZE));
+  const filterCounts = useMemo(
+    () => computeCardFilterCounts(activeDeckCards),
+    [activeDeckCards],
+  );
+
+  const effectiveSourceFilter = useMemo(() => {
+    if (sourceFilter === "all") return "all";
+    return filterCounts.sources.some((s) => s.name === sourceFilter) ? sourceFilter : "all";
+  }, [sourceFilter, filterCounts.sources]);
+
+  const visibleCards = useMemo(
+    () =>
+      filterDeckCards(activeDeckCards, {
+        query: search,
+        typeFilter,
+        statusFilter,
+        sourceFilter: effectiveSourceFilter,
+      }),
+    [activeDeckCards, search, typeFilter, statusFilter, effectiveSourceFilter],
+  );
+
+  const totalPages = Math.max(1, Math.ceil(visibleCards.length / pageSize));
   const safePage = Math.min(page, totalPages);
   const pagedCards = useMemo(
-    () => visibleCards.slice((safePage - 1) * PAGE_SIZE, safePage * PAGE_SIZE),
-    [visibleCards, safePage],
+    () => visibleCards.slice((safePage - 1) * pageSize, safePage * pageSize),
+    [visibleCards, safePage, pageSize],
   );
 
   const flash = (msg: string) => {
@@ -469,19 +486,76 @@ export function SaoDecksPage({
           />
 
           <SaoSelect
-            value={listFilter}
+            value={typeFilter}
             onChange={(e) => {
-              setListFilter(e.target.value as ListFilter);
+              setTypeFilter(e.target.value as CardTypeFilter);
               setPage(1);
             }}
-            className="w-32"
+            className="min-w-[132px]"
           >
-            <option value="all">{isEn ? "All Types" : "全部题型"}</option>
-            <option value="cloze">{isEn ? "Cloze" : "填空卡"}</option>
-            <option value="mcq">{isEn ? "MCQ" : "选择题"}</option>
-            <option value="flagged">{isEn ? "Flagged" : "已标红"}</option>
-            <option value="suspended">{isEn ? "Suspended" : "已暂停"}</option>
+            <option value="all">
+              {isEn ? `All Types (${filterCounts.all})` : `全部题型 (${filterCounts.all})`}
+            </option>
+            <option value="mcq">
+              {isEn ? `MCQ (${filterCounts.mcq})` : `选择题 MCQ (${filterCounts.mcq})`}
+            </option>
+            <option value="cloze">
+              {isEn ? `Cloze (${filterCounts.cloze})` : `填空卡 Cloze (${filterCounts.cloze})`}
+            </option>
+            <option value="roman_mcq">
+              {isEn
+                ? `I/II/III/IV Trap (${filterCounts.romanMcq})`
+                : `I/II/III/IV 排雷 (${filterCounts.romanMcq})`}
+            </option>
           </SaoSelect>
+
+          <SaoSelect
+            value={statusFilter}
+            onChange={(e) => {
+              setStatusFilter(e.target.value as CardStatusFilter);
+              setPage(1);
+            }}
+            className="min-w-[122px]"
+          >
+            <option value="all">{isEn ? "All Status" : "全部状态"}</option>
+            <option value="due">
+              {isEn ? `Due (${filterCounts.due})` : `待复习 (${filterCounts.due})`}
+            </option>
+            <option value="learning">
+              {isEn ? `Learning (${filterCounts.learning})` : `学习中 (${filterCounts.learning})`}
+            </option>
+            <option value="mastered">
+              {isEn ? `Mastered (${filterCounts.mastered})` : `已掌握 (${filterCounts.mastered})`}
+            </option>
+            <option value="flagged">
+              {isEn ? `Flagged (${filterCounts.flagged})` : `已标红 (${filterCounts.flagged})`}
+            </option>
+            <option value="suspended">
+              {isEn ? `Suspended (${filterCounts.suspended})` : `已暂停 (${filterCounts.suspended})`}
+            </option>
+          </SaoSelect>
+
+          {filterCounts.sources.length > 1 && (
+            <SaoSelect
+              value={effectiveSourceFilter}
+              onChange={(e) => {
+                setSourceFilter(e.target.value);
+                setPage(1);
+              }}
+              className="max-w-[190px]"
+            >
+              <option value="all">
+                {isEn
+                  ? `All Sources (${filterCounts.sources.length})`
+                  : `全部课件 (${filterCounts.sources.length})`}
+              </option>
+              {filterCounts.sources.map((src) => (
+                <option key={src.name} value={src.name}>
+                  {src.name} ({src.count})
+                </option>
+              ))}
+            </SaoSelect>
+          )}
 
           <label className="sao-action-btn sao-action-btn--primary h-8 cursor-pointer px-3 text-xs">
             <span>{isEn ? "Import .md/.json" : "导入 .md/.json"}</span>
@@ -860,22 +934,20 @@ export function SaoDecksPage({
           ))}
         </div>
 
-        {/* Pagination */}
-        {totalPages > 1 && (
-          <div className="flex items-center justify-between border-t pt-3 text-xs" style={{ borderColor: "var(--sao-border)" }}>
-            <span style={{ color: "var(--sao-text-sub)" }}>
-              {isEn ? `Page ${safePage} of ${totalPages}` : `第 ${safePage} / ${totalPages} 页`}
-            </span>
-            <div className="flex items-center gap-2">
-              <SaoActionBtn size="sm" disabled={safePage <= 1} onClick={() => setPage((p) => Math.max(1, p - 1))}>
-                {isEn ? "Prev" : "上一页"}
-              </SaoActionBtn>
-              <SaoActionBtn size="sm" disabled={safePage >= totalPages} onClick={() => setPage((p) => Math.min(totalPages, p + 1))}>
-                {isEn ? "Next" : "下一页"}
-              </SaoActionBtn>
-            </div>
-          </div>
-        )}
+        {/* Pagination with Direct Page Jump & Page Size */}
+        <SaoPaginationBar
+          page={safePage}
+          totalPages={totalPages}
+          totalItems={visibleCards.length}
+          onPageChange={setPage}
+          pageSize={pageSize}
+          pageSizeOptions={[15, 30, 50]}
+          onPageSizeChange={(next) => {
+            setPageSize(next);
+            setPage(1);
+          }}
+          isEn={isEn}
+        />
       </SaoHoloPanel>
         </>
       )}

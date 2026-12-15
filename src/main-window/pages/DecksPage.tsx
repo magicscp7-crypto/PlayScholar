@@ -20,6 +20,11 @@ import {
 } from "lucide-react";
 import { HelpTip } from "../../shared/components/HelpTip";
 import { RichText } from "../../shared/components/RichText";
+import {
+  computeCardFilterCounts,
+  isRomanMultiTrapCard,
+  type CardTypeFilter,
+} from "../../shared/utils/cardFilters";
 import { PaginationBar, usePagination } from "../../shared/components/PaginationBar";
 import { VocabDeckPanel } from "../components/VocabDeckPanel";
 import { VocabImportModal } from "../components/VocabImportModal";
@@ -99,6 +104,8 @@ export function DecksPage({
   const [showOnlineWordbookStore, setShowOnlineWordbookStore] = useState(false);
   const [deckSearch, setDeckSearch] = useState("");
   const [search, setSearch] = useState("");
+  const [cardTypeFilter, setCardTypeFilter] = useState<CardTypeFilter>("all");
+  const [sourceFilter, setSourceFilter] = useState<string>("all");
   const [cardStatusFilter, setCardStatusFilter] = useState<
     | "all"
     | "unreviewed"
@@ -266,10 +273,25 @@ export function DecksPage({
     });
   }, [reviewDecks, deckTypeFilter, deckSearch]);
 
+  const facetCounts = useMemo(
+    () => computeCardFilterCounts(activeDeckCards),
+    [activeDeckCards],
+  );
+
+  const effectiveSourceFilter = useMemo(() => {
+    if (sourceFilter === "all") return "all";
+    return facetCounts.sources.some((s) => s.name === sourceFilter) ? sourceFilter : "all";
+  }, [sourceFilter, facetCounts.sources]);
+
   const filteredCards = useMemo(() => {
     const q = search.trim().toLowerCase();
     const nowMs = Date.now();
     return activeDeckCards.filter((c) => {
+      if (cardTypeFilter === "mcq" && c.cardType !== "mcq") return false;
+      if (cardTypeFilter === "cloze" && c.cardType !== "cloze") return false;
+      if (cardTypeFilter === "roman_mcq" && !isRomanMultiTrapCard(c)) return false;
+      if (effectiveSourceFilter !== "all" && (c.sourceTitle || "").trim() !== effectiveSourceFilter)
+        return false;
       if (cardStatusFilter === "unreviewed" && c.reps > 0) return false;
       if (cardStatusFilter === "reviewed" && c.reps === 0) return false;
       if (cardStatusFilter === "due" && (c.suspended || new Date(c.dueAt).getTime() > nowMs))
@@ -288,13 +310,13 @@ export function DecksPage({
         c.sourceTitle.toLowerCase().includes(q)
       );
     });
-  }, [activeDeckCards, search, cardStatusFilter]);
+  }, [activeDeckCards, search, cardStatusFilter, cardTypeFilter, effectiveSourceFilter]);
 
   const paginatedCards = usePagination(filteredCards, 12);
   const { setPage: setCardPage } = paginatedCards;
   useEffect(() => {
     setCardPage(1);
-  }, [activeDeckId, search, cardStatusFilter, setCardPage]);
+  }, [activeDeckId, search, cardStatusFilter, cardTypeFilter, effectiveSourceFilter, setCardPage]);
 
   const handleExportDeck = (format: DeckExportFormat) => {
     const deckCards = cards.filter((c) => !activeDeck || c.deckId === activeDeck.id);
@@ -1287,6 +1309,54 @@ export function DecksPage({
                 </button>
               );
             })}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 pt-1 text-xs">
+            <select
+              value={cardTypeFilter}
+              onChange={(e) => setCardTypeFilter(e.target.value as CardTypeFilter)}
+              className="h-7 rounded-md border border-[var(--ps-hairline)] bg-[var(--ps-raised)] px-2 text-xs text-[var(--ps-text)] focus:border-[var(--ps-accent)] focus-visible:outline-none"
+            >
+              <option value="all">
+                {i18n.language.toLowerCase().startsWith("en")
+                  ? `All Card Types (${facetCounts.all})`
+                  : `全部题型 (${facetCounts.all})`}
+              </option>
+              <option value="mcq">
+                {i18n.language.toLowerCase().startsWith("en")
+                  ? `MCQ (${facetCounts.mcq})`
+                  : `选择题 MCQ (${facetCounts.mcq})`}
+              </option>
+              <option value="cloze">
+                {i18n.language.toLowerCase().startsWith("en")
+                  ? `Cloze (${facetCounts.cloze})`
+                  : `填空卡 Cloze (${facetCounts.cloze})`}
+              </option>
+              <option value="roman_mcq">
+                {i18n.language.toLowerCase().startsWith("en")
+                  ? `I/II/III/IV Trap (${facetCounts.romanMcq})`
+                  : `I/II/III/IV 排雷 (${facetCounts.romanMcq})`}
+              </option>
+            </select>
+
+            {facetCounts.sources.length > 1 && (
+              <select
+                value={effectiveSourceFilter}
+                onChange={(e) => setSourceFilter(e.target.value)}
+                className="h-7 max-w-[220px] rounded-md border border-[var(--ps-hairline)] bg-[var(--ps-raised)] px-2 text-xs text-[var(--ps-text)] focus:border-[var(--ps-accent)] focus-visible:outline-none"
+              >
+                <option value="all">
+                  {i18n.language.toLowerCase().startsWith("en")
+                    ? `All Sources (${facetCounts.sources.length})`
+                    : `全部课件 (${facetCounts.sources.length})`}
+                </option>
+                {facetCounts.sources.map((src) => (
+                  <option key={src.name} value={src.name}>
+                    {src.name} ({src.count})
+                  </option>
+                ))}
+              </select>
+            )}
           </div>
         </div>
       )}
