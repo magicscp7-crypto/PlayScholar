@@ -58,6 +58,7 @@ interface SaoAuditPageProps {
   selectedDeckId: string;
   onSelectDeckId: (id: string) => void;
   onOpenAiSettings: () => void;
+  onOpenLearn?: (deckId: string) => void;
   onDataChanged?: () => void;
 }
 
@@ -66,6 +67,7 @@ export function SaoAuditPage({
   selectedDeckId,
   onSelectDeckId,
   onOpenAiSettings,
+  onOpenLearn,
   onDataChanged,
 }: SaoAuditPageProps) {
   const { i18n } = useTranslation();
@@ -79,6 +81,7 @@ export function SaoAuditPage({
     () => decks.find((d) => d.id === activeDeckId) ?? null,
     [decks, activeDeckId],
   );
+  const isLearnDeck = activeDeck?.deckKind === "learn";
 
   const [docs, setDocs] = useState<DocumentRecord[]>([]);
   const [selectedDocId, setSelectedDocId] = useState<string>("");
@@ -334,6 +337,14 @@ export function SaoAuditPage({
 
   const handleGenerateCards = async (forceRestart = false) => {
     if (!selectedDoc) return;
+    if (isLearnDeck) {
+      flash(
+        isEn
+          ? "Learn decks build cards through Micro-Lessons, not direct review card generation."
+          : "初学牌组通过「零基础微课」按课时制卡，不能与复习牌组共用直接制卡。",
+      );
+      return;
+    }
     // Always re-read fresh SQLite KP cache scoped strictly to the active Review deck
     const freshKps = await listKnowledgePoints(selectedDoc.id, activeDeckId || undefined).catch(() => kps);
     setKps(freshKps);
@@ -584,25 +595,45 @@ export function SaoAuditPage({
               <SaoActionBtn size="sm" disabled={!selectedDoc || kps.length === 0 || Boolean(busyLabel)} onClick={() => void handleExamRanking()}>
                 {isEn ? "③ S–D Priority" : "③ S–D 考频分级"}
               </SaoActionBtn>
-              <SaoActionBtn size="sm" variant="gold" disabled={!selectedDoc || activeCount === 0 || Boolean(busyLabel)} onClick={() => void handleGenerateCards(false)}>
-                {isStage4Partial
-                  ? isEn
-                    ? `④ Resume Cards (${ungeneratedKpCount} left)`
-                    : `④ 继续制卡（剩 ${ungeneratedKpCount} 项）`
-                  : isEn
-                    ? "④ Generate Cards"
-                    : "④ 双轨深度制卡"}
-              </SaoActionBtn>
-              {bridgePrefs.expressOneShotEnabled && (
-                <SaoActionBtn size="sm" variant="gold" disabled={!selectedDoc || Boolean(busyLabel)} onClick={() => void handleExpressOneShot()}>
-                  {isStage1Partial
-                    ? isEn
-                      ? `⚡ Express Resume (${pendingPageCount}p)`
-                      : `⚡ 应急一步续传（剩 ${pendingPageCount} 页）`
-                    : isEn
-                      ? "⚡ Express 1-Step Cards"
-                      : "⚡ 应急极速一步制卡"}
-                </SaoActionBtn>
+              {isLearnDeck ? (
+                <>
+                  <SaoActionBtn
+                    size="sm"
+                    variant="gold"
+                    disabled={Boolean(busyLabel) || !onOpenLearn}
+                    onClick={() => onOpenLearn?.(activeDeckId)}
+                  >
+                    {isEn ? "④ Build Micro-Lessons (Learn Mode)" : "④ 前往零基础微课编排/生成课时"}
+                  </SaoActionBtn>
+                  <SaoBadge tone="cyan">
+                    {isEn
+                      ? "Learn deck uses curriculum lessons (review card-gen disabled)"
+                      : "初学牌组独立走微课路径（已禁用复习直接制卡）"}
+                  </SaoBadge>
+                </>
+              ) : (
+                <>
+                  <SaoActionBtn size="sm" variant="gold" disabled={!selectedDoc || activeCount === 0 || Boolean(busyLabel)} onClick={() => void handleGenerateCards(false)}>
+                    {isStage4Partial
+                      ? isEn
+                        ? `④ Resume Cards (${ungeneratedKpCount} left)`
+                        : `④ 继续制卡（剩 ${ungeneratedKpCount} 项）`
+                      : isEn
+                        ? "④ Generate Cards"
+                        : "④ 双轨深度制卡"}
+                  </SaoActionBtn>
+                  {bridgePrefs.expressOneShotEnabled && (
+                    <SaoActionBtn size="sm" variant="gold" disabled={!selectedDoc || Boolean(busyLabel)} onClick={() => void handleExpressOneShot()}>
+                      {isStage1Partial
+                        ? isEn
+                          ? `⚡ Express Resume (${pendingPageCount}p)`
+                          : `⚡ 应急一步续传（剩 ${pendingPageCount} 页）`
+                        : isEn
+                          ? "⚡ Express 1-Step Cards"
+                          : "⚡ 应急极速一步制卡"}
+                    </SaoActionBtn>
+                  )}
+                </>
               )}
               {notice && <SaoBadge tone="green">{notice}</SaoBadge>}
             </div>

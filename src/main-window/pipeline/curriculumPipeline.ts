@@ -503,7 +503,29 @@ export function parseCoursewarePlanResponse(
     });
   }
 
-  const resolvedDocId = documentId ?? activePoints[0]?.documentId ?? null;
+  const resolveDominantDocId = (
+    kpIds: string[],
+    fallback: string | null,
+  ): string | null => {
+    const counts = new Map<string, number>();
+    for (const id of kpIds) {
+      const docId = kpById.get(id)?.documentId?.trim();
+      if (docId) {
+        counts.set(docId, (counts.get(docId) ?? 0) + 1);
+      }
+    }
+    let bestDoc: string | null = null;
+    let bestCount = 0;
+    for (const [docId, count] of counts.entries()) {
+      if (count > bestCount) {
+        bestDoc = docId;
+        bestCount = count;
+      }
+    }
+    return bestDoc ?? fallback;
+  };
+
+  const fallbackDocId = documentId ?? activePoints[0]?.documentId ?? null;
   const lessonKpMap: Record<string, string[]> = {};
 
   const modules: OutlineModuleInput[] = draftModules.map((mod, mIdx) => {
@@ -515,26 +537,29 @@ export function parseCoursewarePlanResponse(
         .filter((n): n is number => typeof n === "number");
       const pageStart = pageNums.length > 0 ? Math.min(...pageNums) : null;
       const pageEnd = pageNums.length > 0 ? Math.max(...pageNums) : null;
+      const lessonDocId = resolveDominantDocId(les.kpIds, fallbackDocId);
       return {
         id: lessonId,
         title: les.title,
         subtitle: les.subtitle,
         lessonKind: "standard",
         estimatedMinutes: les.estimatedMinutes,
-        documentId: resolvedDocId,
+        documentId: lessonDocId,
         pageStart,
         pageEnd,
       };
     });
 
+    const moduleKpIds = mod.lessons.flatMap((les) => les.kpIds);
+    const moduleDocId = resolveDominantDocId(moduleKpIds, fallbackDocId);
     const synthesisId = `les_cw_${mIdx}_${standardLessons.length}`;
     const synthesisLesson = buildModuleSynthesisLesson(
       mod.title,
       standardLessons,
-      resolvedDocId,
+      moduleDocId,
       synthesisId,
     );
-    lessonKpMap[synthesisId] = mod.lessons.flatMap((les) => les.kpIds);
+    lessonKpMap[synthesisId] = moduleKpIds;
 
     return {
       title: mod.title,
@@ -563,11 +588,26 @@ export function parseLessonStepsResponse(
 ): SaveStepInput[] {
   const parsed = LessonStepsResponseSchema.parse(parseJsonInput(raw));
 
+  const lookupValues = context.kpLookup ? Array.from(context.kpLookup.values()) : [];
+
   return parsed.steps.map((step) => {
     const tier = normalizeCognitiveTier(step.cognitiveTier, step.stepType);
-    const kpId = step.knowledgePointId?.trim() || step.card?.knowledgePointId?.trim() || null;
-    const matchedKp = kpId ? context.kpLookup?.get(kpId) : undefined;
-    const resolvedDocId = context.documentId ?? matchedKp?.documentId ?? null;
+    const rawKpId = step.knowledgePointId?.trim() || step.card?.knowledgePointId?.trim() || null;
+    let matchedKp = rawKpId ? context.kpLookup?.get(rawKpId) : undefined;
+    const rawPage = step.pageNumber ?? step.card?.pageNumber ?? context.defaultPageNumber ?? null;
+    if (!matchedKp && lookupValues.length > 0) {
+      if (rawPage != null) {
+        matchedKp =
+          lookupValues.find((kp) => kp.pageNumber === rawPage) ??
+          lookupValues.reduce((best, kp) =>
+            Math.abs(kp.pageNumber - rawPage) < Math.abs(best.pageNumber - rawPage) ? kp : best,
+          );
+      } else {
+        matchedKp = lookupValues[0];
+      }
+    }
+    const kpId = matchedKp?.id ?? rawKpId;
+    const resolvedDocId = matchedKp?.documentId ?? context.documentId ?? null;
     const resolvedPage =
       step.pageNumber ?? step.card?.pageNumber ?? matchedKp?.pageNumber ?? context.defaultPageNumber ?? null;
 

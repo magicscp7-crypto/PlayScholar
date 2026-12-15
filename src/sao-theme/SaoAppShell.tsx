@@ -390,6 +390,10 @@ export function SaoAppShell(props: SaoAppShellProps) {
                   selectedDeckId={props.selectedDeckId}
                   onSelectDeckId={props.setSelectedDeckId}
                   onOpenAiSettings={() => props.setActiveTab("settings")}
+                  onOpenLearn={(deckId) => {
+                    props.setSelectedDeckId(deckId);
+                    props.setActiveTab("learn");
+                  }}
                   onDataChanged={props.onDataChanged}
                 />
               ) : props.activeTab === "dynamicQuiz" ? (

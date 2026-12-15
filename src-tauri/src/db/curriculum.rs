@@ -686,24 +686,91 @@ fn insert_step_with_optional_card(
     let mut doc_id_out: Option<String> = step.document_id.clone().filter(|s| !s.trim().is_empty());
     let mut page_num_out: Option<i64> = step.page_number;
 
+    // Resolve lesson fallback document_id once so steps/cards inherit their lesson's document if omitted
+    let lesson_doc_id: Option<String> = tx
+        .query_row(
+            "SELECT document_id FROM curriculum_lessons WHERE id = ?1",
+            params![lesson_id],
+            |r| r.get::<_, Option<String>>(0),
+        )
+        .ok()
+        .flatten()
+        .filter(|s| !s.trim().is_empty());
+
+    // Authoritative KP lookup helper: if a KP exists in `knowledge_points`, its `document_id`
+    // takes precedence over any caller-supplied document_id (preventing cross-document misbinding).
+    let lookup_kp_doc_page = |candidate_kp: &str| -> Option<(String, Option<i64>)> {
+        tx.query_row(
+            "SELECT document_id, page_number FROM knowledge_points WHERE id = ?1",
+            params![candidate_kp],
+            |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<i64>>(1)?)),
+        )
+        .ok()
+        .filter(|(d, _)| !d.trim().is_empty())
+    };
+
+    if let Some(ref existing_kp) = kp_id_out {
+        if let Some((kp_doc, kp_page)) = lookup_kp_doc_page(existing_kp) {
+            doc_id_out = Some(kp_doc);
+            if page_num_out.is_none() {
+                page_num_out = kp_page;
+            }
+        }
+    }
+    if doc_id_out.is_none() {
+        doc_id_out = lesson_doc_id.clone();
+    }
+
     if let Some(ref card_in) = step.card {
         let card_id = card_in
             .id
             .clone()
             .filter(|s| !s.trim().is_empty())
             .unwrap_or_else(|| format!("{}_{idx_salt}", generate_id("ccard")));
-        let kp_id = card_in
+        let candidate_kp_id = card_in
             .knowledge_point_id
             .clone()
             .filter(|s| !s.trim().is_empty())
-            .or_else(|| kp_id_out.clone())
-            .unwrap_or_else(|| format!("{}_{idx_salt}", generate_id("kp")));
-        let doc_id = card_in
+            .or_else(|| kp_id_out.clone());
+        let mut doc_id = card_in
             .document_id
             .clone()
             .filter(|s| !s.trim().is_empty())
-            .or_else(|| doc_id_out.clone());
-        let page_num = card_in.page_number.or(page_num_out).unwrap_or(1);
+            .or_else(|| doc_id_out.clone())
+            .or_else(|| lesson_doc_id.clone());
+        let mut page_num = card_in.page_number.or(page_num_out).unwrap_or(1);
+
+        // 1) If candidate_kp_id exists in knowledge_points, bind authoritative document_id (and fallback page)
+        let mut resolved_kp_id: Option<String> = None;
+        if let Some(ref cand) = candidate_kp_id {
+            if let Some((kp_doc, kp_page)) = lookup_kp_doc_page(cand) {
+                resolved_kp_id = Some(cand.clone());
+                doc_id = Some(kp_doc);
+                if card_in.page_number.is_none() && page_num_out.is_none() {
+                    if let Some(p) = kp_page {
+                        page_num = p;
+                    }
+                }
+            }
+        }
+        // 2) If KP is missing or not in knowledge_points, try matching an active KP on (doc_id, page_num)
+        if resolved_kp_id.is_none() {
+            if let Some(ref d) = doc_id {
+                if let Ok(found_kp) = tx.query_row(
+                    "SELECT id FROM knowledge_points
+                     WHERE document_id = ?1 AND page_number = ?2 AND status != 'ignored'
+                     ORDER BY CASE priority_tier WHEN 'S' THEN 0 WHEN 'A' THEN 1 WHEN 'B' THEN 2 WHEN 'C' THEN 3 ELSE 4 END, id
+                     LIMIT 1",
+                    params![d, page_num],
+                    |r| r.get::<_, String>(0),
+                ) {
+                    resolved_kp_id = Some(found_kp);
+                }
+            }
+        }
+        let kp_id = resolved_kp_id
+            .or(candidate_kp_id)
+            .unwrap_or_else(|| format!("{}_{idx_salt}", generate_id("kp")));
         let source_title = card_in
             .source_title
             .clone()
@@ -736,6 +803,9 @@ fn insert_step_with_optional_card(
                 lesson_id, cognitive_tier, curriculum_locked, curriculum_retired, step_order
             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, 0, ?15, ?15, ?16, ?17, ?18, ?19, 0, ?20)
             ON CONFLICT(id) DO UPDATE SET
+                knowledge_point_id = excluded.knowledge_point_id,
+                document_id = excluded.document_id,
+                page_number = excluded.page_number,
                 question = excluded.question,
                 cloze_answer = excluded.cloze_answer,
                 options_json = excluded.options_json,

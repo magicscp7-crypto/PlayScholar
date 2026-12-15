@@ -605,7 +605,7 @@ export function SaoLearnPage({
         const plan = await runCoursewareCurriculumPlanner({
           settings,
           deckId: targetId,
-          documentId: primaryDoc?.id ?? kps[0]?.documentId,
+          documentId: selectedDocId !== "all" ? primaryDoc?.id : undefined,
           sourceTitle:
             selectedDocId !== "all" && primaryDoc
               ? primaryDoc.filename
