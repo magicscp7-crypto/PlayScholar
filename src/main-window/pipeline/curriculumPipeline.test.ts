@@ -577,6 +577,54 @@ describe("parseBatchLessonsResponse & buildInstantLocalLessonSteps", () => {
     expect(mapped.get("les_2")?.[0].title).toBe("Intro 2");
   });
 
+  it("recovers bare JSON arrays, concatenated lesson objects, single-lesson objects, and modules wrappers", () => {
+    const lesson1 = makeLesson({ id: "les_1", title: "Lesson One", pageStart: 1, pageEnd: 2 });
+    const lesson2 = makeLesson({ id: "les_2", title: "Lesson Two", pageStart: 3, pageEnd: 4 });
+    const targets = [
+      { lesson: lesson1, moduleTitle: "M1", points: [makeKp("kp1", 1)], pages: [] },
+      { lesson: lesson2, moduleTitle: "M1", points: [makeKp("kp2", 3)], pages: [] },
+    ];
+
+    const stepA = { stepType: "teach", cognitiveTier: "C1", title: "A1", bodyMarkdown: "- A", card: null };
+    const stepB = { stepType: "teach", cognitiveTier: "C1", title: "B1", bodyMarkdown: "- B", card: null };
+
+    // 1. Bare JSON array `[ { lessonId, steps }, ... ]`
+    const bareArray = JSON.stringify([
+      { lessonId: "les_1", steps: [stepA] },
+      { lessonId: "les_2", steps: [stepB] },
+    ]);
+    const fromBareArray = parseBatchLessonsResponse(bareArray, "deck_1", targets);
+    expect(fromBareArray.size).toBe(2);
+    expect(fromBareArray.get("les_1")?.[0].title).toBe("A1");
+    expect(fromBareArray.get("les_2")?.[0].title).toBe("B1");
+
+    // 2. Concatenated top-level lesson objects without outer wrapper
+    const concatenated = `${JSON.stringify({ lessonId: "les_1", steps: [stepA] })}\n${JSON.stringify({ lessonId: "les_2", steps: [stepB] })}`;
+    const fromConcat = parseBatchLessonsResponse(concatenated, "deck_1", targets);
+    expect(fromConcat.size).toBe(2);
+
+    // 3. Single lesson object missing `lessons` wrapper
+    const singleObj = JSON.stringify({ lessonId: "les_1", steps: [stepA] });
+    const fromSingle = parseBatchLessonsResponse(singleObj, "deck_1", targets);
+    expect(fromSingle.size).toBe(1);
+    expect(fromSingle.get("les_1")?.[0].title).toBe("A1");
+
+    // 4. Wrapped inside `modules: [{ lessons: [...] }]`
+    const modulesWrapped = JSON.stringify({
+      modules: [{ title: "M1", lessons: [{ lessonId: "les_1", steps: [stepA] }] }],
+    });
+    const fromModules = parseBatchLessonsResponse(modulesWrapped, "deck_1", targets);
+    expect(fromModules.size).toBe(1);
+
+    // 5. Keyed map `{ les_1: { steps: [...] }, les_2: { steps: [...] } }`
+    const keyedMap = JSON.stringify({
+      les_1: { steps: [stepA] },
+      les_2: { steps: [stepB] },
+    });
+    const fromKeyed = parseBatchLessonsResponse(keyedMap, "deck_1", targets);
+    expect(fromKeyed.size).toBe(2);
+  });
+
   it("builds instant zero-AI local teach + check/boss steps from audited KPs", () => {
     const lesson: CurriculumLessonRecord = {
       id: "les_instant",

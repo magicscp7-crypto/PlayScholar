@@ -1,5 +1,17 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
+import {
+  clearLearnJobError,
+  flashLearnJobNotice,
+  formatLearnJobError,
+  getLearnJobState,
+  isLearnJobAborted,
+  requestLearnJobAbort,
+  resetLearnJobAbort,
+  subscribeLearnJob,
+  updateLearnJob,
+  type LearnJobState,
+} from "../../shared/stores/learnJobStore";
 import {
   buildInstantLocalLessonSteps,
   runBatchLessonsGenerator,
@@ -99,12 +111,19 @@ export function SaoLearnPage({
   const [selectedOpt, setSelectedOpt] = useState<number | null>(null);
   const [revealed, setRevealed] = useState(false);
 
-  const [busyMsg, setBusyMsg] = useState<string | null>(null);
-  const [batchProgress, setBatchProgress] = useState<{ done: number; total: number } | null>(null);
+  const [jobState, setJobState] = useState<LearnJobState>(() => getLearnJobState());
   const [lessonsPerBatch, setLessonsPerBatch] = useState<number>(4);
-  const batchAbortRef = useRef(false);
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
+  const busyMsg = jobState.busyMsg;
+  const batchProgress = jobState.batchProgress;
+  const errorMsg = jobState.errorMsg;
+  const notice = jobState.notice;
+  const setBusyMsg = (msg: string | null) =>
+    updateLearnJob({ busyMsg: msg, running: msg !== null });
+  const setBatchProgress = (progress: { done: number; total: number } | null) =>
+    updateLearnJob({ batchProgress: progress });
+  const setErrorMsg = (msg: string | null) => updateLearnJob({ errorMsg: msg });
+
+  useEffect(() => subscribeLearnJob(setJobState), []);
 
   // New Curriculum Builder Modal
   const [showBuilder, setShowBuilder] = useState(false);
@@ -145,8 +164,7 @@ export function SaoLearnPage({
   }, [showBuilder, builderMode, sourceDeckId, effectiveDeckId, decks]);
 
   const flash = (msg: string) => {
-    setNotice(msg);
-    window.setTimeout(() => setNotice(null), 3200);
+    flashLearnJobNotice(msg, 3800);
   };
 
   const refreshOverview = useCallback(async (deckId: string) => {
@@ -191,7 +209,14 @@ export function SaoLearnPage({
     lesson: CurriculumLessonRecord,
     moduleTitle: string,
   ): Promise<CurriculumStepRecord[]> => {
-    if (!effectiveDeckId) return [];
+    if (!effectiveDeckId) {
+      setErrorMsg(isEn ? "No active learn deck selected." : "当前未选中有效的微课牌组。");
+      return [];
+    }
+    if (getLearnJobState().running) {
+      flash(isEn ? "Another micro-lesson generation task is already running." : "已有微课生成任务正在运行，请稍候。");
+      return [];
+    }
     setBusyMsg(isEn ? `Generating lesson "${lesson.title}"...` : `正在生成微课「${lesson.title}」...`);
     setErrorMsg(null);
     try {
@@ -251,7 +276,10 @@ export function SaoLearnPage({
       playSaoConfirm();
       return saved;
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : String(err));
+      setErrorMsg(
+        (isEn ? `Failed to generate "${lesson.title}": ` : `生成微课「${lesson.title}」失败：`) +
+          formatLearnJobError(err),
+      );
       return [];
     } finally {
       setBusyMsg(null);
@@ -263,14 +291,29 @@ export function SaoLearnPage({
     mode: "ai" | "instant",
     targetModuleId?: string,
   ) => {
-    if (!effectiveDeckId) return;
-    batchAbortRef.current = false;
+    if (!effectiveDeckId) {
+      setErrorMsg(isEn ? "No active learn deck selected." : "当前未选中有效的微课牌组。");
+      return;
+    }
+    if (getLearnJobState().running) {
+      flash(isEn ? "A generation task is already running in the background." : "已有微课生成任务正在后台运行中。");
+      return;
+    }
+    resetLearnJobAbort();
     setErrorMsg(null);
+    setBusyMsg(isEn ? "Preparing micro-lesson batch..." : "正在准备微课批量生成...");
+
+    let doneCount = 0;
+    let totalPending = 0;
+    let currentBatchLabel = "";
 
     try {
       // Always re-read fresh SQLite overview for accurate checkpoint-resume
       const freshOv = await getCurriculumOverview(effectiveDeckId);
-      if (!freshOv || freshOv.modules.length === 0) return;
+      if (!freshOv || freshOv.modules.length === 0) {
+        setErrorMsg(isEn ? "No curriculum modules found for this deck." : "当前牌组没有可生成的微课模块。");
+        return;
+      }
 
       const selectedModules =
         scope === "module" && targetModuleId
@@ -291,6 +334,7 @@ export function SaoLearnPage({
         return;
       }
 
+      totalPending = pendingItems.length;
       setBatchProgress({ done: 0, total: pendingItems.length });
 
       // Preload document KPs & pages once per unique documentId
@@ -391,11 +435,13 @@ export function SaoLearnPage({
         }
       }
 
-      let doneCount = 0;
       for (let bIdx = 0; bIdx < batches.length; bIdx++) {
-        if (batchAbortRef.current) break;
+        if (isLearnJobAborted()) break;
         const batch = batches[bIdx];
         const targets = batch.map(buildTarget);
+        currentBatchLabel = isEn
+          ? `Batch ${bIdx + 1}/${batches.length}`
+          : `第 ${bIdx + 1}/${batches.length} 批`;
         setBusyMsg(
           isEn
             ? `Batch ${bIdx + 1}/${batches.length} · Generating ${batch.length} lessons...`
@@ -410,12 +456,21 @@ export function SaoLearnPage({
           bridgeTitle: `⚡ 批量微课生成（第 ${bIdx + 1}/${batches.length} 批 · 共 ${batch.length} 节）`,
         });
 
+        let savedInBatch = 0;
         for (const [lessonId, steps] of generatedMap.entries()) {
           if (steps.length > 0) {
             await saveLessonGeneratedContent(lessonId, steps);
             doneCount += 1;
+            savedInBatch += 1;
             setBatchProgress({ done: doneCount, total: pendingItems.length });
           }
+        }
+        if (savedInBatch === 0) {
+          throw new Error(
+            isEn
+              ? `${currentBatchLabel} returned 0 valid lesson steps.`
+              : `${currentBatchLabel}未返回任何有效微课步骤，请检查模型输出或减小单次打包节数。`,
+          );
         }
         await refreshOverview(effectiveDeckId);
         onDataChanged();
@@ -423,7 +478,7 @@ export function SaoLearnPage({
 
       playSaoConfirm();
       flash(
-        batchAbortRef.current
+        isLearnJobAborted()
           ? isEn
             ? `Stopped after generating ${doneCount} lessons (progress saved).`
             : `已停止批量生成，已保存 ${doneCount} 节微课进度（下次自动续传）。`
@@ -432,11 +487,20 @@ export function SaoLearnPage({
             : `已批量生成 ${doneCount} 节微课！`,
       );
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : String(err));
+      const detail = formatLearnJobError(err);
+      const progressPrefix =
+        doneCount > 0 && totalPending > 0
+          ? isEn
+            ? `Saved ${doneCount}/${totalPending} lessons before ${currentBatchLabel || "batch"} failed: `
+            : `已保存 ${doneCount}/${totalPending} 节，${currentBatchLabel || "批量生成"}失败：`
+          : isEn
+            ? `${currentBatchLabel ? `${currentBatchLabel} failed: ` : "Micro-lesson generation failed: "}`
+            : `${currentBatchLabel ? `${currentBatchLabel}生成失败：` : "微课生成失败："}`;
+      setErrorMsg(`${progressPrefix}${detail}`);
     } finally {
       setBusyMsg(null);
       setBatchProgress(null);
-      batchAbortRef.current = false;
+      resetLearnJobAbort();
     }
   };
 
@@ -477,14 +541,14 @@ export function SaoLearnPage({
       flash(isEn ? "No generated lessons to polish in this module." : "该模块暂无已生成微课可优化。");
       return;
     }
-    batchAbortRef.current = false;
+    resetLearnJobAbort();
     setErrorMsg(null);
     setBatchProgress({ done: 0, total: readyLessons.length });
     try {
       const settings = await getAiSettings();
       let doneCount = 0;
       for (const lesson of readyLessons) {
-        if (batchAbortRef.current) break;
+        if (isLearnJobAborted()) break;
         setBusyMsg(
           isEn
             ? `Polishing ${doneCount + 1}/${readyLessons.length}: ${lesson.title}...`
@@ -512,11 +576,11 @@ export function SaoLearnPage({
           : `已优化本模块 ${doneCount} 节微课的中英对照！`,
       );
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : String(err));
+      setErrorMsg(formatLearnJobError(err));
     } finally {
       setBusyMsg(null);
       setBatchProgress(null);
-      batchAbortRef.current = false;
+      resetLearnJobAbort();
     }
   };
 
@@ -529,11 +593,20 @@ export function SaoLearnPage({
     setSelectedOpt(null);
     setRevealed(false);
 
-    let list = await getLessonSteps(lesson.id);
-    if (list.length === 0) {
-      list = await generateLessonNow(lesson, moduleTitle);
+    try {
+      let list = await getLessonSteps(lesson.id);
+      if (list.length === 0) {
+        list = await generateLessonNow(lesson, moduleTitle);
+      }
+      setSteps(list);
+    } catch (err) {
+      setErrorMsg(
+        (isEn ? `Failed to open "${lesson.title}": ` : `打开微课「${lesson.title}」失败：`) +
+          formatLearnJobError(err),
+      );
+      setActiveLesson(null);
+      setSteps([]);
     }
-    setSteps(list);
   };
 
   const handleBuildCurriculum = async () => {
@@ -569,8 +642,11 @@ export function SaoLearnPage({
         playSaoConfirm();
         flash(isEn ? `Created curriculum "${topic}"` : `已生成零基础微课「${topic}」`);
       } else if (builderMode === "courseware") {
-        const targetId = sourceDeckId || effectiveDeckId;
-        if (!targetId) return;
+        const targetId = sourceDeckId || effectiveDeckId || decks[0]?.id || "";
+        if (!targetId) {
+          setErrorMsg(isEn ? "Please select a source deck first." : "请先选择来源牌组后再生成大纲。");
+          return;
+        }
         setBusyMsg(isEn ? "Planning curriculum from audited courseware KPs..." : "正在根据课件知识点规划微课大纲...");
         const settings = await getAiSettings();
         const deckObj = decks.find((d) => d.id === targetId);
@@ -629,8 +705,11 @@ export function SaoLearnPage({
         playSaoConfirm();
         flash(isEn ? "Courseware curriculum generated." : "课件微课大纲已生成。");
       } else {
-        const targetId = sourceDeckId || effectiveDeckId;
-        if (!targetId) return;
+        const targetId = sourceDeckId || effectiveDeckId || decks[0]?.id || "";
+        if (!targetId) {
+          setErrorMsg(isEn ? "Please select a source deck first." : "请先选择来源牌组后再编排微课。");
+          return;
+        }
         setBusyMsg(isEn ? "Converting deck into progressive curriculum..." : "正在将现有牌组编排为渐进微课...");
         const ov = await retrofitDeckIntoCurriculum(targetId, 4);
         setShowBuilder(false);
@@ -752,7 +831,7 @@ export function SaoLearnPage({
           }
         />
 
-        {(busyMsg || errorMsg || notice) && (
+        {(busyMsg || notice) && (
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-2">
               {busyMsg && <SaoBadge tone="cyan">{busyMsg}</SaoBadge>}
@@ -762,19 +841,43 @@ export function SaoLearnPage({
                 </SaoBadge>
               )}
               {notice && <SaoBadge tone="green">{notice}</SaoBadge>}
-              {errorMsg && <SaoBadge tone="red">{errorMsg}</SaoBadge>}
             </div>
             {batchProgress && (
               <SaoActionBtn
                 size="sm"
                 variant="danger"
                 onClick={() => {
-                  batchAbortRef.current = true;
+                  requestLearnJobAbort();
                 }}
               >
                 {isEn ? "Stop Batch" : "停止批量生成"}
               </SaoActionBtn>
             )}
+          </div>
+        )}
+
+        {errorMsg && (
+          <div
+            role="alert"
+            className="flex items-start justify-between gap-3 border px-3.5 py-2.5 text-xs leading-relaxed"
+            style={{
+              borderColor: "var(--sao-red)",
+              backgroundColor: "var(--sao-red-soft)",
+              color: "var(--sao-red)",
+            }}
+          >
+            <div className="min-w-0 flex-1 break-words font-mono">
+              <span className="mr-1.5 font-bold">⚠</span>
+              {errorMsg}
+            </div>
+            <button
+              type="button"
+              onClick={() => clearLearnJobError()}
+              className="shrink-0 rounded px-1.5 py-0.5 text-[11px] opacity-80 transition hover:opacity-100"
+              style={{ border: "1px solid currentColor" }}
+            >
+              {isEn ? "Dismiss" : "关闭"}
+            </button>
           </div>
         )}
 
@@ -1008,7 +1111,14 @@ export function SaoLearnPage({
                   ? "No micro-lesson curriculum generated for this deck yet. Click 'New Curriculum' above to generate one."
                   : "当前课程暂无微课大纲。点击上方「新建微课」，支持按主题 AI 生成、从课件知识点规划或编排现有牌组。"}
               </div>
-              <SaoActionBtn variant="primary" size="sm" onClick={() => setShowBuilder(true)}>
+              <SaoActionBtn
+                variant="primary"
+                size="sm"
+                onClick={() => {
+                  setSourceDeckId(effectiveDeckId || decks[0]?.id || "");
+                  setShowBuilder(true);
+                }}
+              >
                 <SaoPlusCrossIcon className="h-3.5 w-3.5" />
                 <span>{isEn ? "Create Curriculum Now" : "立即创建微课"}</span>
               </SaoActionBtn>
@@ -1301,7 +1411,19 @@ export function SaoLearnPage({
               </div>
             )}
 
-            {errorMsg && <SaoBadge tone="red">{errorMsg}</SaoBadge>}
+            {errorMsg && (
+              <div
+                role="alert"
+                className="break-words border px-3 py-2 font-mono text-[11px] leading-relaxed"
+                style={{
+                  borderColor: "var(--sao-red)",
+                  backgroundColor: "var(--sao-red-soft)",
+                  color: "var(--sao-red)",
+                }}
+              >
+                ⚠ {errorMsg}
+              </div>
+            )}
           </div>
         </SaoSystemAlert>
       )}

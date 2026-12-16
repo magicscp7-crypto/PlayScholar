@@ -5,6 +5,12 @@ import {
   type AiStreamLiveState,
 } from "../shared/ai/llmClient";
 import {
+  clearLearnJobError,
+  getLearnJobState,
+  subscribeLearnJob,
+  type LearnJobState,
+} from "../shared/stores/learnJobStore";
+import {
   isValidBridgeClipboardJson,
   registerManualBridgeHandler,
   type ManualBridgeRequest,
@@ -689,9 +695,11 @@ function SaoStreamProgressToast() {
   const { i18n } = useTranslation();
   const isEn = i18n.language.toLowerCase().startsWith("en");
   const [streamLive, setStreamLive] = useState<AiStreamLiveState | null>(null);
+  const [learnJob, setLearnJob] = useState<LearnJobState>(() => getLearnJobState());
   const [streamElapsedSec, setStreamElapsedSec] = useState(0);
 
   useEffect(() => subscribeAiStreamProgress(setStreamLive), []);
+  useEffect(() => subscribeLearnJob(setLearnJob), []);
 
   useEffect(() => {
     if (!streamLive?.active) {
@@ -705,26 +713,80 @@ function SaoStreamProgressToast() {
     return () => window.clearInterval(id);
   }, [streamLive?.active, streamLive?.startedAt]);
 
-  if (!streamLive?.active) return null;
+  const showStream = Boolean(streamLive?.active);
+  const showJobBusy = !showStream && Boolean(learnJob.running && learnJob.busyMsg);
+  const showJobError = Boolean(learnJob.errorMsg);
+  if (!showStream && !showJobBusy && !showJobError) return null;
+
   return (
-    <div
-      role="status"
-      className="pointer-events-auto flex max-w-[calc(100vw-2rem)] items-center gap-2 rounded-lg border px-3.5 py-2 font-mono text-xs shadow-lg backdrop-blur-md"
-      style={{
-        borderColor: "var(--sao-border-strong)",
-        backgroundColor: "var(--sao-glass-dock)",
-        color: "var(--sao-cyan)",
-      }}
-    >
-      <span
-        className="inline-block h-2 w-2 shrink-0 animate-pulse rounded-full"
-        style={{ backgroundColor: "var(--sao-green)" }}
-      />
-      <span className="truncate">
-        {isEn
-          ? `Streaming · ${streamLive.model} · ${streamLive.chars.toLocaleString()} chars${streamLive.reasoningChars > 0 ? ` (+${streamLive.reasoningChars.toLocaleString()} thought)` : ""} · ${streamElapsedSec}s`
-          : `⚡ 流式生成中 · ${streamLive.model} · 已接收 ${streamLive.chars.toLocaleString()} 字${streamLive.reasoningChars > 0 ? `（含思考 ${streamLive.reasoningChars.toLocaleString()} 字）` : ""} · ${streamElapsedSec}s`}
-      </span>
+    <div className="pointer-events-auto flex max-w-[min(460px,calc(100vw-2rem))] flex-col items-end gap-2">
+      {showJobError && (
+        <div
+          role="alert"
+          className="flex w-full items-start gap-2.5 rounded-lg border px-3.5 py-2.5 font-mono text-xs shadow-lg backdrop-blur-md"
+          style={{
+            borderColor: "var(--sao-red)",
+            backgroundColor: "var(--sao-glass-dock)",
+            color: "var(--sao-red)",
+          }}
+        >
+          <span className="shrink-0 font-bold">⚠</span>
+          <span className="min-w-0 flex-1 break-words leading-relaxed">{learnJob.errorMsg}</span>
+          <button
+            type="button"
+            onClick={() => clearLearnJobError()}
+            className="shrink-0 rounded px-1.5 py-0.5 text-[10px] opacity-80 transition hover:opacity-100"
+            style={{ border: "1px solid currentColor" }}
+          >
+            {isEn ? "Close" : "关闭"}
+          </button>
+        </div>
+      )}
+
+      {showStream && streamLive && (
+        <div
+          role="status"
+          className="flex max-w-full items-center gap-2 rounded-lg border px-3.5 py-2 font-mono text-xs shadow-lg backdrop-blur-md"
+          style={{
+            borderColor: "var(--sao-border-strong)",
+            backgroundColor: "var(--sao-glass-dock)",
+            color: "var(--sao-cyan)",
+          }}
+        >
+          <span
+            className="inline-block h-2 w-2 shrink-0 animate-pulse rounded-full"
+            style={{ backgroundColor: "var(--sao-green)" }}
+          />
+          <span className="truncate">
+            {isEn
+              ? `Streaming · ${streamLive.model} · ${streamLive.chars.toLocaleString()} chars${streamLive.reasoningChars > 0 ? ` (+${streamLive.reasoningChars.toLocaleString()} thought)` : ""} · ${streamElapsedSec}s`
+              : `⚡ 流式生成中 · ${streamLive.model} · 已接收 ${streamLive.chars.toLocaleString()} 字${streamLive.reasoningChars > 0 ? `（含思考 ${streamLive.reasoningChars.toLocaleString()} 字）` : ""} · ${streamElapsedSec}s`}
+          </span>
+        </div>
+      )}
+
+      {showJobBusy && (
+        <div
+          role="status"
+          className="flex max-w-full items-center gap-2 rounded-lg border px-3.5 py-2 font-mono text-xs shadow-lg backdrop-blur-md"
+          style={{
+            borderColor: "var(--sao-border-strong)",
+            backgroundColor: "var(--sao-glass-dock)",
+            color: "var(--sao-cyan)",
+          }}
+        >
+          <span
+            className="inline-block h-2 w-2 shrink-0 animate-pulse rounded-full"
+            style={{ backgroundColor: "var(--sao-gold-bright)" }}
+          />
+          <span className="truncate">
+            {learnJob.busyMsg}
+            {learnJob.batchProgress
+              ? ` (${learnJob.batchProgress.done}/${learnJob.batchProgress.total})`
+              : ""}
+          </span>
+        </div>
+      )}
     </div>
   );
 }

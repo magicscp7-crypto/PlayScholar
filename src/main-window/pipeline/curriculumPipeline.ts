@@ -2,6 +2,7 @@ import { z } from "zod";
 import {
   balanceInlineLatex,
   callChatCompletion,
+  extractBalancedJsonSlices,
   extractJsonObject,
   sanitizeClozeQuestion,
 } from "../../shared/ai/llmClient";
@@ -1324,16 +1325,147 @@ const BatchLessonsResponseSchema = z.object({
     .min(1),
 });
 
+function isLessonLikeObject(val: unknown): val is Record<string, unknown> {
+  return (
+    Boolean(val) &&
+    typeof val === "object" &&
+    !Array.isArray(val) &&
+    Array.isArray((val as Record<string, unknown>).steps) &&
+    ((val as Record<string, unknown>).steps as unknown[]).length > 0
+  );
+}
+
+function isStepLikeObject(val: unknown): boolean {
+  if (!val || typeof val !== "object" || Array.isArray(val)) return false;
+  const rec = val as Record<string, unknown>;
+  return typeof rec.stepType === "string" || typeof rec.bodyMarkdown === "string" || Boolean(rec.card);
+}
+
+function coerceLessonsFromObject(obj: unknown, depth = 0): unknown[] | null {
+  if (depth > 3 || !obj) return null;
+  if (Array.isArray(obj)) {
+    if (obj.some(isLessonLikeObject)) return obj.filter(isLessonLikeObject);
+    if (obj.length > 0 && obj.every(isStepLikeObject)) return [{ steps: obj }];
+    return null;
+  }
+  if (typeof obj !== "object") return null;
+
+  const rec = obj as Record<string, unknown>;
+  for (const key of ["lessons", "microLessons", "micro_lessons", "batch", "items"]) {
+    if (Array.isArray(rec[key])) {
+      const coerced = coerceLessonsFromObject(rec[key], depth + 1);
+      if (coerced && coerced.length > 0) return coerced;
+    }
+  }
+  if (Array.isArray(rec.modules)) {
+    const flattened: unknown[] = [];
+    for (const mod of rec.modules) {
+      if (mod && typeof mod === "object" && Array.isArray((mod as Record<string, unknown>).lessons)) {
+        flattened.push(...((mod as Record<string, unknown>).lessons as unknown[]));
+      }
+    }
+    if (flattened.length > 0) return flattened;
+  }
+  for (const wrapperKey of ["data", "result", "output", "response"]) {
+    if (rec[wrapperKey] && typeof rec[wrapperKey] === "object") {
+      const nested = coerceLessonsFromObject(rec[wrapperKey], depth + 1);
+      if (nested && nested.length > 0) return nested;
+    }
+  }
+  if (isLessonLikeObject(rec)) {
+    return [rec];
+  }
+
+  // Keyed map: { "les_cw_2_15": { title?, steps: [...] }, ... }
+  const keyedLessons: unknown[] = [];
+  for (const [k, v] of Object.entries(rec)) {
+    if (isLessonLikeObject(v)) {
+      keyedLessons.push({ lessonId: (v.lessonId as string | undefined) || k, ...v });
+    } else if (Array.isArray(v) && v.length > 0 && v.every(isStepLikeObject)) {
+      keyedLessons.push({ lessonId: k, steps: v });
+    }
+  }
+  if (keyedLessons.length > 0) return keyedLessons;
+
+  return null;
+}
+
+function tryParseBatchRaw(rawText: string): { lessons: unknown[] } {
+  const trimmed = rawText.trim();
+  const candidates: string[] = [];
+  const outerFence = trimmed.match(/^```(?:json)?\s*([\s\S]*)\s*```$/i);
+  if (outerFence) candidates.push(outerFence[1].trim());
+  candidates.push(trimmed);
+
+  // 1. Check for top-level JSON array `[ { lessonId, steps }, ... ]` first
+  for (const candidate of candidates) {
+    const arrStart = candidate.indexOf("[");
+    const objStart = candidate.indexOf("{");
+    if (arrStart !== -1 && (objStart === -1 || arrStart < objStart)) {
+      const arrEnd = candidate.lastIndexOf("]");
+      if (arrEnd > arrStart) {
+        try {
+          const parsedArr = JSON.parse(candidate.slice(arrStart, arrEnd + 1));
+          const coerced = coerceLessonsFromObject(parsedArr);
+          if (coerced && coerced.length > 0) {
+            return { lessons: coerced };
+          }
+        } catch {
+          // fall through to balanced slice scanner below
+        }
+      }
+    }
+  }
+
+  // 2. Scan all balanced top-level `{ ... }` slices (recovers multiple concatenated lesson objects
+  //    or completed lessons inside a bare array that had trailing text)
+  for (const candidate of candidates) {
+    const slices = extractBalancedJsonSlices(candidate);
+    if (slices.length > 1) {
+      const recovered: unknown[] = [];
+      for (const slice of slices) {
+        try {
+          const parsed = JSON.parse(slice);
+          const coerced = coerceLessonsFromObject(parsed);
+          if (coerced && coerced.length > 0) {
+            recovered.push(...coerced);
+          }
+        } catch {
+          // ignore unparseable slices
+        }
+      }
+      if (recovered.length > 0) {
+        return { lessons: recovered };
+      }
+    }
+  }
+
+  // 3. Standard single JSON object extraction + flexible key coercion
+  const extracted = extractJsonObject(rawText);
+  const coerced = coerceLessonsFromObject(extracted);
+  if (coerced && coerced.length > 0) {
+    return { lessons: coerced };
+  }
+
+  const keys =
+    extracted && typeof extracted === "object" && !Array.isArray(extracted)
+      ? Object.keys(extracted as Record<string, unknown>).slice(0, 8).join(", ")
+      : typeof extracted;
+  throw new Error(`批量微课 JSON 缺少 lessons 数组（实际顶层字段：${keys || "空"}）。`);
+}
+
 /**
  * Parses a batched multi-lesson JSON response `{ lessons: [{ lessonId, steps }] }`
- * into a map of `lessonId -> SaveStepInput[]`.
+ * (as well as bare JSON arrays, concatenated lesson objects, `modules` wrappers,
+ * or lessonId-keyed maps) into a map of `lessonId -> SaveStepInput[]`.
  */
 export function parseBatchLessonsResponse(
   rawText: string,
   deckId: string,
   targets: BatchLessonTarget[],
 ): Map<string, SaveStepInput[]> {
-  const parsed = BatchLessonsResponseSchema.parse(extractJsonObject(rawText));
+  const normalized = tryParseBatchRaw(rawText);
+  const parsed = BatchLessonsResponseSchema.parse(normalized);
   const result = new Map<string, SaveStepInput[]>();
   const targetById = new Map(targets.map((t) => [t.lesson.id, t]));
   const usedIds = new Set<string>();

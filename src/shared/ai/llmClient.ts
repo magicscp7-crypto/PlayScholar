@@ -47,7 +47,7 @@ function tryParseJsonSlice(slice: string): { ok: true; value: unknown } | { ok: 
  * and escape sequences, preventing trailing notes (containing `}` or extra JSON blocks) from
  * causing `Unexpected non-whitespace character after JSON`.
  */
-function extractBalancedJsonSlices(text: string): string[] {
+export function extractBalancedJsonSlices(text: string): string[] {
   const slices: string[] = [];
   let depth = 0;
   let start = -1;
