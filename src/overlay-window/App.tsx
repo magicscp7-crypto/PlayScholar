@@ -65,6 +65,8 @@ import {
   type OverlayScopeProgress,
 } from "../shared/ipc/db";
 import { computeOverlayProgressDisplay } from "./overlayProgress";
+import { extractCoreAudioPrompt } from "./glanceHighlighter";
+import { parseCardBlitzJson } from "../main-window/pipeline/blitzDistiller";
 import { getPageImageDataUrl, getAiSettings } from "../shared/ipc/documents";
 import {
   completeCurriculumLesson,
@@ -100,6 +102,7 @@ import {
   loadOverlayCardFilter,
   loadOverlayCurriculumPrefs,
   loadOverlayDeckIds,
+  loadOverlayFocusPrefs,
   loadOverlayOrderMode,
   loadOverlaySessionGoal,
   loadOverlayStudyMode,
@@ -115,6 +118,7 @@ import {
   subscribeOverlayCardFilterChanged,
   subscribeOverlayCurriculumPrefsChanged,
   subscribeOverlayDeckIdsChanged,
+  subscribeOverlayFocusPrefsChanged,
   subscribeOverlayOrderModeChanged,
   subscribeOverlaySessionGoalChanged,
   subscribeOverlayState,
@@ -123,6 +127,7 @@ import {
   subscribeStudyLanguagePrefsChanged,
   triggerPanicMode,
   type OverlayCurriculumPrefs,
+  type OverlayFocusPrefs,
   type OverlayStudyMode,
   type OverlayThemeId,
   type SessionGoalValue,
@@ -275,6 +280,11 @@ export function OverlayApp() {
     masteredCards: 0,
   });
   const [cardFilter, setCardFilter] = useState<CardFilter>(loadOverlayCardFilter);
+  const [focusPrefs, setFocusPrefs] = useState<OverlayFocusPrefs>(loadOverlayFocusPrefs);
+  const [manualFocusBurst, setManualFocusBurst] = useState(false);
+  const [eliminatedIndices, setEliminatedIndices] = useState<Set<number>>(() => new Set());
+  const [readingAnchorIdx, setReadingAnchorIdx] = useState(0);
+  const [forceFullCardId, setForceFullCardId] = useState<string | null>(null);
   const suppressDataChangedUntilRef = useRef<number>(0);
   const [overlayDeckIds, setOverlayDeckIds] = useState<string[]>(loadOverlayDeckIds);
   const activeVocabDeck = useMemo(() => {
@@ -909,6 +919,13 @@ export function OverlayApp() {
       if (cancelled) fn();
       else unlistenCardFilter = fn;
     });
+    let unlistenFocusPrefs: (() => void) | undefined;
+    void subscribeOverlayFocusPrefsChanged((nextPrefs) => {
+      if (!cancelled) setFocusPrefs(nextPrefs);
+    }).then((fn) => {
+      if (cancelled) fn();
+      else unlistenFocusPrefs = fn;
+    });
     void subscribeSmartTriggerHush((hushed) => {
       setSmartTriggerHushed(hushed);
       if (hushed) {
@@ -953,6 +970,7 @@ export function OverlayApp() {
       unlistenSessionGoal?.();
       unlistenSmartHush?.();
       unlistenCardFilter?.();
+      unlistenFocusPrefs?.();
       unlistenSmartStatus?.();
       unlistenCurrPrefs?.();
       unlistenAudioDuck?.();
@@ -1156,6 +1174,9 @@ export function OverlayApp() {
     setShowBeat1InReveal(false);
     setShowTeachExample(false);
     setBeat2SupportRevealed(false);
+    setEliminatedIndices(new Set());
+    setReadingAnchorIdx(0);
+    setForceFullCardId(null);
     setCardStartedAt(Date.now());
   }, [clearDwellTimer]);
 
@@ -1423,6 +1444,7 @@ export function OverlayApp() {
         profileId: currentProfile.id,
         flagForReview: flagForReview || grade === Rating.Again,
         burySiblings,
+        blitzHalfCleared: false,
       });
 
       const currMeta = curriculumMetaRef.current.get(card.id);
@@ -2028,6 +2050,171 @@ export function OverlayApp() {
   );
 
   const currentCurrMeta = currentCard ? curriculumMetaRef.current.get(currentCard.id) : undefined;
+  const focusBurstActive =
+    manualFocusBurst ||
+    (focusPrefs.focusBurstEnabled &&
+      (overlay.emulatorPausedByUs || overlay.gamepadStudyMode));
+  const isInSafeBreak =
+    isTurnBased ||
+    focusBurstActive ||
+    Boolean(smartTriggerStatus?.autoShown) ||
+    !overlay.clickThrough;
+  const activeBlitzProbe = useMemo(() => {
+    if (!currentCard || currentCurrMeta || revealed) return null;
+    if (focusPrefs.realtimeForm !== "blitz") return null;
+    if (forceFullCardId === currentCard.id) return null;
+    if (focusPrefs.autoSwitchFullOnBreak && isInSafeBreak) return null;
+    return parseCardBlitzJson(currentCard.blitzJson);
+  }, [
+    currentCard,
+    currentCurrMeta,
+    revealed,
+    focusPrefs.realtimeForm,
+    focusPrefs.autoSwitchFullOnBreak,
+    forceFullCardId,
+    isInSafeBreak,
+  ]);
+
+  const handleToggleEliminateOption = useCallback((dispIdx: number) => {
+    setEliminatedIndices((prev) => {
+      const next = new Set(prev);
+      if (next.has(dispIdx)) next.delete(dispIdx);
+      else next.add(dispIdx);
+      return next;
+    });
+  }, []);
+
+  // Keyboard shortcuts: E to cross out focused option, Alt+F to toggle Focus Burst
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+      if (e.altKey && (e.key === "f" || e.key === "F")) {
+        e.preventDefault();
+        setManualFocusBurst((v) => !v);
+        return;
+      }
+      if (
+        !e.ctrlKey &&
+        !e.altKey &&
+        !e.metaKey &&
+        (e.key === "e" || e.key === "E") &&
+        currentCard?.cardType === "mcq" &&
+        !revealed &&
+        !activeBlitzProbe
+      ) {
+        e.preventDefault();
+        handleToggleEliminateOption(focusedIndex);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [currentCard, revealed, activeBlitzProbe, focusedIndex, handleToggleEliminateOption]);
+
+  // Lightweight one-shot auto-read of core English question on card advance
+  const lastAutoReadCardIdRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!focusPrefs.autoReadQuestion || voiceLoopActive || !overlay.visible || !currentCard) return;
+    if (lastAutoReadCardIdRef.current === currentCard.id) return;
+    lastAutoReadCardIdRef.current = currentCard.id;
+    const textToSpeak = activeBlitzProbe
+      ? activeBlitzProbe.prompt
+      : extractCoreAudioPrompt(currentCard.question);
+    if (!textToSpeak.trim()) return;
+    void speakText(textToSpeak, voiceSettings).catch(() => {});
+  }, [focusPrefs.autoReadQuestion, voiceLoopActive, overlay.visible, currentCard, activeBlitzProbe, voiceSettings]);
+
+  // Blitz 2-choice answer handler: 0.5x half-step FSRS & half-progress credit
+  const handleAnswerBlitz = useCallback(
+    async (pickedIdx: 0 | 1) => {
+      const card = currentCard;
+      if (!card || !activeBlitzProbe) return;
+      const now = new Date();
+      const elapsedMs = Math.max(200, Date.now() - cardStartedAt);
+      const isCorrect = pickedIdx === activeBlitzProbe.correctIndex;
+      const grade: Grade = isCorrect ? Rating.Good : Rating.Again;
+      const deck = decks.find((d) => d.id === card.deckId);
+      const res = scheduleCardReview(cardRecordToFsrs(card), grade, now, {
+        crunchMode: deck?.crunchMode,
+        examDaysRemaining: computeExamDaysRemaining(deck?.examDate ?? null),
+        blitzHalfStep: isCorrect,
+      });
+
+      const preSnapshot: CardRecord = { ...card };
+      let remaining = 0;
+      setDueCards((prev) => {
+        const next = prev.filter((c) => c.id !== card.id);
+        remaining = next.length;
+        currentCardIdRef.current = next[0]?.id ?? null;
+        return next;
+      });
+      setStats((s) => ({
+        ...s,
+        reviewedToday: s.reviewedToday + 1,
+        dueCount: Math.max(0, s.dueCount - 1),
+      }));
+      setScopeProgress((prev) => {
+        if (!prev) return prev;
+        const nextDue = isCorrect ? Math.max(0, prev.dueCards - 1) : prev.dueCards;
+        const nextHalf = isCorrect
+          ? (prev.halfClearedCards ?? 0) + (card.blitzHalfCleared ? 0 : 1)
+          : Math.max(0, (prev.halfClearedCards ?? 0) - (card.blitzHalfCleared ? 1 : 0));
+        return {
+          ...prev,
+          dueCards: nextDue,
+          completedCards: Math.max(0, prev.totalCards - nextDue),
+          halfClearedCards: nextHalf,
+          reviewAttemptsToday: prev.reviewAttemptsToday + 1,
+        };
+      });
+      armUndoWindow(preSnapshot);
+      const nextCombo = isCorrect ? comboRef.current + 1 : 0;
+      comboRef.current = nextCombo;
+      setCombo(nextCombo);
+      if (isCorrect) {
+        setSessionReviewedCount((c) => c + 1);
+      }
+      resetCardUi();
+
+      suppressDataChangedUntilRef.current = Date.now() + 1000;
+      await submitCardReview({
+        cardId: card.id,
+        rating: grade,
+        fsrsState: res.card.state,
+        dueAt: res.card.due.toISOString(),
+        stability: res.card.stability,
+        difficulty: res.card.difficulty,
+        elapsedDays: res.card.elapsed_days,
+        scheduledDays: res.card.scheduled_days,
+        learningSteps: res.card.learning_steps,
+        reps: res.card.reps,
+        lapses: res.card.lapses,
+        lastReview: now.toISOString(),
+        elapsedMs,
+        mode: "visual",
+        profileId: currentProfile.id,
+        flagForReview: !isCorrect,
+        burySiblings: false,
+        blitzHalfCleared: isCorrect,
+      });
+
+      void recordGameSessionReview(isCorrect);
+      void triggerGamepadRumble(isCorrect ? "correct" : "wrong");
+      void notifyCardReviewed().then(setOverlay);
+      if (remaining <= 2) {
+        void refreshQueueRef.current();
+      }
+    },
+    [
+      currentCard,
+      activeBlitzProbe,
+      cardStartedAt,
+      decks,
+      armUndoWindow,
+      resetCardUi,
+      currentProfile.id,
+    ],
+  );
 
   const progressDisplay = useMemo(() => {
     const isEnLang = i18n.language.toLowerCase().startsWith("en");
@@ -2722,6 +2909,18 @@ export function OverlayApp() {
             void handleCompleteTeachStep(currentCurrMeta);
           }
         }}
+        focusBurstActive={focusBurstActive}
+        onToggleFocusBurst={() => setManualFocusBurst((v) => !v)}
+        highContrastBacking={focusPrefs.focusContrast}
+        fontScale={focusPrefs.fontScale}
+        glanceHighlight={focusPrefs.glanceHighlight}
+        readingAnchorIdx={readingAnchorIdx}
+        onSelectReadingAnchor={setReadingAnchorIdx}
+        eliminatedIndices={eliminatedIndices}
+        onToggleEliminateOption={handleToggleEliminateOption}
+        activeBlitzProbe={activeBlitzProbe}
+        onAnswerBlitz={(picked) => void handleAnswerBlitz(picked)}
+        onSwitchToFullCard={() => currentCard && setForceFullCardId(currentCard.id)}
         onStartDrag={handleStartDrag}
         onGuardClickCapture={handleGuardClickCapture}
         onToggleLock={() => void toggleLock()}

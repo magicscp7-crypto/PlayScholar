@@ -19,11 +19,17 @@ import {
   importApkgDeck,
   importCardsBatch,
   renameDeck,
+  saveCardBlitzBatch,
   toggleCardFlag,
   toggleCardSuspended,
   updateDeckExam,
   upsertCard,
 } from "../../shared/ipc/db";
+import { getAiSettings } from "../../shared/ipc/documents";
+import {
+  parseCardBlitzJson,
+  runBlitzBatchDistillation,
+} from "../../main-window/pipeline/blitzDistiller";
 import type { CardRecord, CardType, DeckRecord } from "../../shared/types";
 import { VocabDeckPanel } from "../../main-window/components/VocabDeckPanel";
 import { VocabImportModal } from "../../main-window/components/VocabImportModal";
@@ -90,6 +96,7 @@ export function SaoDecksPage({
   const [renaming, setRenaming] = useState(false);
   const [renameDraft, setRenameDraft] = useState("");
   const [notice, setNotice] = useState<string | null>(null);
+  const [blitzBusy, setBlitzBusy] = useState<string | null>(null);
 
   // Quick Forge Card form (Cloze & MCQ)
   const [newCardType, setNewCardType] = useState<CardType>("cloze");
@@ -192,6 +199,70 @@ export function SaoDecksPage({
     () => visibleCards.slice((safePage - 1) * pageSize, safePage * pageSize),
     [visibleCards, safePage, pageSize],
   );
+
+  const blitzDistilledCount = useMemo(
+    () => activeDeckCards.filter((c) => Boolean(parseCardBlitzJson(c.blitzJson))).length,
+    [activeDeckCards],
+  );
+
+  const handleDistillBlitz = async () => {
+    if (!activeDeck || blitzBusy) return;
+    const pending = activeDeckCards.filter((c) => !c.suspended && !parseCardBlitzJson(c.blitzJson));
+    if (pending.length === 0) {
+      flash(
+        isEn
+          ? "All cards in this deck already have Blitz micro-probes!"
+          : "当前牌组所有卡片均已完成极速微题蒸馏！",
+      );
+      return;
+    }
+    const BATCH_SIZE = 25;
+    const totalBatches = Math.ceil(pending.length / BATCH_SIZE);
+    let savedTotal = 0;
+    try {
+      const settings = await getAiSettings();
+      for (let b = 0; b < totalBatches; b += 1) {
+        const slice = pending.slice(b * BATCH_SIZE, (b + 1) * BATCH_SIZE);
+        setBlitzBusy(
+          isEn
+            ? `Distilling ${b + 1}/${totalBatches} (${savedTotal}/${pending.length})...`
+            : `蒸馏中 ${b + 1}/${totalBatches}（已保存 ${savedTotal}/${pending.length}）...`,
+        );
+        const res = await runBlitzBatchDistillation({
+          settings,
+          deckName: activeDeck.name,
+          cards: slice,
+          batchLabel: `⚡ 蒸馏极速微题 · ${activeDeck.name} (${b + 1}/${totalBatches})`,
+        });
+        if (res.length > 0) {
+          const patches = res.map((r) => ({
+            cardId: r.cardId,
+            blitzJson: JSON.stringify(r.blitz),
+          }));
+          savedTotal += await saveCardBlitzBatch(patches);
+          onDataChanged();
+        }
+      }
+      playSaoConfirm();
+      flash(
+        isEn
+          ? `Distilled ${savedTotal} Blitz micro-probes!`
+          : `已完成 ${savedTotal} 张卡片的局内极速微题蒸馏！`,
+      );
+    } catch (err) {
+      flash(
+        savedTotal > 0
+          ? isEn
+            ? `Saved ${savedTotal} before interruption (click again to resume): ${err instanceof Error ? err.message : String(err)}`
+            : `中断前已保存 ${savedTotal} 张（再次点击自动断点续传）：${err instanceof Error ? err.message : String(err)}`
+          : err instanceof Error
+            ? err.message
+            : String(err),
+      );
+    } finally {
+      setBlitzBusy(null);
+    }
+  };
 
   const flash = (msg: string) => {
     setNotice(msg);
@@ -592,6 +663,28 @@ export function SaoDecksPage({
               <span>{isEn ? "Online Wordbooks" : "在线词书库"}</span>
             </SaoActionBtn>
 
+            {activeDeck && activeDeck.learningMode !== "vocab" && (
+              <SaoActionBtn
+                size="sm"
+                variant="gold"
+                disabled={Boolean(blitzBusy) || activeDeckCards.length === 0}
+                onClick={() => void handleDistillBlitz()}
+                title={
+                  isEn
+                    ? "AI pre-distill <=10-word 2-choice Blitz micro-probes for real-time gaming (resumable)"
+                    : "用 AI 离线预蒸馏 ≤10 词 2 选 1 局内极速微题（支持断点续传，答对计 ½ 进度）"
+                }
+              >
+                <span>
+                  {blitzBusy
+                    ? blitzBusy
+                    : isEn
+                      ? `⚡ Distill Blitz (${blitzDistilledCount}/${activeDeckCards.length})`
+                      : `⚡ AI 蒸馏极速微题 (${blitzDistilledCount}/${activeDeckCards.length})`}
+                </span>
+              </SaoActionBtn>
+            )}
+
             {activeDeck && !renaming && (
               <SaoActionBtn
                 size="sm"
@@ -879,6 +972,12 @@ export function SaoDecksPage({
                       {card.cardType === "mcq" ? "MCQ" : "CLOZE"}
                     </SaoBadge>
                     {card.pageNumber > 0 && <SaoBadge tone="muted">P.{card.pageNumber}</SaoBadge>}
+                    {Boolean(parseCardBlitzJson(card.blitzJson)) && (
+                      <SaoBadge tone="cyan">{isEn ? "⚡ Blitz" : "⚡ 极速"}</SaoBadge>
+                    )}
+                    {card.blitzHalfCleared && (
+                      <SaoBadge tone="gold">{isEn ? "½ Half" : "½ 半进度"}</SaoBadge>
+                    )}
                     {card.suspended && <SaoBadge tone="muted">{isEn ? "Suspended" : "已暂停"}</SaoBadge>}
                   </div>
                   <div className="font-semibold" style={{ color: "var(--sao-text)" }}>

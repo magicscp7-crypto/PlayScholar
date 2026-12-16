@@ -3,11 +3,15 @@ import { useTranslation } from "react-i18next";
 import { Check, Gamepad2, Settings2, X } from "lucide-react";
 import {
   loadOverlayCurriculumPrefs,
+  loadOverlayFocusPrefs,
   OVERLAY_THEME_PRESETS,
   saveOverlayCurriculumPrefs,
+  saveOverlayFocusPrefs,
   SESSION_GOAL_OPTIONS,
   subscribeOverlayCurriculumPrefsChanged,
   type OverlayCurriculumPrefs,
+  type OverlayFocusPrefs,
+  type OverlayRealtimeForm,
   type OverlayStudyMode,
   type OverlayThemeId,
   type SessionGoalValue,
@@ -63,6 +67,15 @@ export function OverlayConfigModal({
   const [curriculumPrefs, setCurriculumPrefs] = useState<OverlayCurriculumPrefs>(() =>
     loadOverlayCurriculumPrefs(),
   );
+  const [focusPrefs, setFocusPrefs] = useState<OverlayFocusPrefs>(() => loadOverlayFocusPrefs());
+  const updateFocusPref = <K extends keyof OverlayFocusPrefs>(
+    key: K,
+    val: OverlayFocusPrefs[K],
+  ) => {
+    const next = { ...focusPrefs, [key]: val };
+    setFocusPrefs(next);
+    void saveOverlayFocusPrefs(next);
+  };
 
   useEffect(() => {
     let cancelled = false;
@@ -679,6 +692,138 @@ export function OverlayConfigModal({
                       </button>
                     );
                   })}
+                </div>
+              </div>
+            )}
+
+            {overlayStudyMode !== "dynamic" && overlayStudyMode !== "learn" && (
+              <div
+                className="space-y-2 rounded-lg border p-3"
+                style={{ borderColor: "var(--ps-hairline)", backgroundColor: "var(--ps-raised)" }}
+              >
+                <div className="text-xs font-medium" style={{ color: "var(--ps-text)" }}>
+                  {i18n.language.toLowerCase().startsWith("en")
+                    ? "Real-Time Anti-Distraction & Dual-Form"
+                    : "实时游戏防分心与双形态策略"}
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {(
+                    [
+                      ["full", i18n.language.toLowerCase().startsWith("en") ? "Full Card" : "完整真题"],
+                      [
+                        "blitz",
+                        i18n.language.toLowerCase().startsWith("en")
+                          ? "⚡ Blitz 2-Choice (½)"
+                          : "⚡ AI 极速微题 (2选1 · ½进度)",
+                      ],
+                      [
+                        "audio_only",
+                        i18n.language.toLowerCase().startsWith("en") ? "Audio Focus" : "仅听觉磨耳朵",
+                      ],
+                    ] as [OverlayRealtimeForm, string][]
+                  ).map(([val, lbl]) => (
+                    <button
+                      key={val}
+                      type="button"
+                      onClick={() => updateFocusPref("realtimeForm", val)}
+                      className="rounded-md border px-2.5 py-1 text-xs transition"
+                      style={{
+                        borderColor:
+                          focusPrefs.realtimeForm === val
+                            ? "var(--ps-accent)"
+                            : "var(--ps-hairline)",
+                        backgroundColor:
+                          focusPrefs.realtimeForm === val ? "var(--ps-accent)" : "var(--ps-card)",
+                        color:
+                          focusPrefs.realtimeForm === val
+                            ? "var(--ps-accent-ink)"
+                            : "var(--ps-text-secondary)",
+                      }}
+                    >
+                      {lbl}
+                    </button>
+                  ))}
+                </div>
+                <div className="flex flex-wrap gap-1.5 text-xs">
+                  {(
+                    [
+                      [
+                        "autoSwitchFullOnBreak",
+                        i18n.language.toLowerCase().startsWith("en")
+                          ? "Full Card on Break"
+                          : "空档/暂停自动切完整题",
+                      ],
+                      [
+                        "focusBurstEnabled",
+                        i18n.language.toLowerCase().startsWith("en")
+                          ? "Focus Burst (Alt+F)"
+                          : "脉冲专注暗幕 (Alt+F)",
+                      ],
+                      [
+                        "focusContrast",
+                        i18n.language.toLowerCase().startsWith("en")
+                          ? "92% Solid Dark"
+                          : "92% 高对比实底",
+                      ],
+                      [
+                        "glanceHighlight",
+                        i18n.language.toLowerCase().startsWith("en")
+                          ? "English Glance Highlight"
+                          : "英语题眼高亮+锚点",
+                      ],
+                      [
+                        "autoReadQuestion",
+                        i18n.language.toLowerCase().startsWith("en")
+                          ? "Auto-Read Question"
+                          : "切题自动读问句",
+                      ],
+                    ] as const
+                  ).map(([key, lbl]) => {
+                    const active = Boolean(focusPrefs[key]);
+                    return (
+                      <button
+                        key={key}
+                        type="button"
+                        onClick={() => updateFocusPref(key, !active)}
+                        className="rounded-md border px-2 py-1 text-[11px] transition"
+                        style={{
+                          borderColor: active ? "var(--ps-accent)" : "var(--ps-hairline)",
+                          backgroundColor: active ? "var(--ps-accent-soft)" : "var(--ps-card)",
+                          color: active ? "var(--ps-accent)" : "var(--ps-text-secondary)",
+                        }}
+                      >
+                        {active ? "✓ " : ""}
+                        {lbl}
+                      </button>
+                    );
+                  })}
+                  <button
+                    type="button"
+                    onClick={() =>
+                      updateFocusPref(
+                        "fontScale",
+                        focusPrefs.fontScale === "large" ? "normal" : "large",
+                      )
+                    }
+                    className="rounded-md border px-2 py-1 text-[11px] transition"
+                    style={{
+                      borderColor:
+                        focusPrefs.fontScale === "large"
+                          ? "var(--ps-accent)"
+                          : "var(--ps-hairline)",
+                      backgroundColor:
+                        focusPrefs.fontScale === "large"
+                          ? "var(--ps-accent-soft)"
+                          : "var(--ps-card)",
+                      color:
+                        focusPrefs.fontScale === "large"
+                          ? "var(--ps-accent)"
+                          : "var(--ps-text-secondary)",
+                    }}
+                  >
+                    {focusPrefs.fontScale === "large" ? "✓ " : ""}
+                    {i18n.language.toLowerCase().startsWith("en") ? "Large Font" : "大字护眼"}
+                  </button>
                 </div>
               </div>
             )}

@@ -697,6 +697,114 @@ export async function subscribeOverlaySessionGoalChanged(
   };
 }
 
+export type OverlayRealtimeForm = "full" | "blitz" | "audio_only";
+export type OverlayFontScale = "normal" | "large";
+
+export interface OverlayFocusPrefs {
+  focusBurstEnabled: boolean;
+  focusContrast: boolean;
+  fontScale: OverlayFontScale;
+  glanceHighlight: boolean;
+  autoReadQuestion: boolean;
+  realtimeForm: OverlayRealtimeForm;
+  autoSwitchFullOnBreak: boolean;
+}
+
+export const DEFAULT_OVERLAY_FOCUS_PREFS: OverlayFocusPrefs = {
+  focusBurstEnabled: true,
+  focusContrast: false,
+  fontScale: "normal",
+  glanceHighlight: true,
+  autoReadQuestion: false,
+  realtimeForm: "full",
+  autoSwitchFullOnBreak: true,
+};
+
+const OVERLAY_FOCUS_PREFS_STORAGE_KEY = "playscholar_overlay_focus_prefs_v1";
+const OVERLAY_FOCUS_PREFS_CHANGED_EVENT = "playscholar://overlay-focus-prefs-changed";
+
+function sanitizeOverlayFocusPrefs(raw: unknown): OverlayFocusPrefs {
+  if (!raw || typeof raw !== "object") return { ...DEFAULT_OVERLAY_FOCUS_PREFS };
+  const obj = raw as Record<string, unknown>;
+  const rt = obj.realtimeForm;
+  const realtimeForm: OverlayRealtimeForm =
+    rt === "blitz" || rt === "audio_only" || rt === "full" ? rt : "full";
+  const fs = obj.fontScale;
+  const fontScale: OverlayFontScale = fs === "large" ? "large" : "normal";
+  return {
+    focusBurstEnabled:
+      typeof obj.focusBurstEnabled === "boolean"
+        ? obj.focusBurstEnabled
+        : DEFAULT_OVERLAY_FOCUS_PREFS.focusBurstEnabled,
+    focusContrast:
+      typeof obj.focusContrast === "boolean"
+        ? obj.focusContrast
+        : DEFAULT_OVERLAY_FOCUS_PREFS.focusContrast,
+    fontScale,
+    glanceHighlight:
+      typeof obj.glanceHighlight === "boolean"
+        ? obj.glanceHighlight
+        : DEFAULT_OVERLAY_FOCUS_PREFS.glanceHighlight,
+    autoReadQuestion:
+      typeof obj.autoReadQuestion === "boolean"
+        ? obj.autoReadQuestion
+        : DEFAULT_OVERLAY_FOCUS_PREFS.autoReadQuestion,
+    realtimeForm,
+    autoSwitchFullOnBreak:
+      typeof obj.autoSwitchFullOnBreak === "boolean"
+        ? obj.autoSwitchFullOnBreak
+        : DEFAULT_OVERLAY_FOCUS_PREFS.autoSwitchFullOnBreak,
+  };
+}
+
+export function loadOverlayFocusPrefs(): OverlayFocusPrefs {
+  try {
+    const raw = localStorage.getItem(OVERLAY_FOCUS_PREFS_STORAGE_KEY);
+    if (!raw) return { ...DEFAULT_OVERLAY_FOCUS_PREFS };
+    return sanitizeOverlayFocusPrefs(JSON.parse(raw));
+  } catch {
+    return { ...DEFAULT_OVERLAY_FOCUS_PREFS };
+  }
+}
+
+export async function saveOverlayFocusPrefs(next: OverlayFocusPrefs): Promise<void> {
+  const clean = sanitizeOverlayFocusPrefs(next);
+  try {
+    localStorage.setItem(OVERLAY_FOCUS_PREFS_STORAGE_KEY, JSON.stringify(clean));
+  } catch {
+    // ignore storage errors
+  }
+  if (isTauriRuntime()) {
+    await emit(OVERLAY_FOCUS_PREFS_CHANGED_EVENT, clean);
+  }
+}
+
+export async function subscribeOverlayFocusPrefsChanged(
+  handler: (prefs: OverlayFocusPrefs) => void,
+): Promise<UnlistenFn> {
+  const onStorage = (e: StorageEvent) => {
+    if (e.key === OVERLAY_FOCUS_PREFS_STORAGE_KEY) {
+      handler(loadOverlayFocusPrefs());
+    }
+  };
+  window.addEventListener("storage", onStorage);
+
+  let unlistenTauri: UnlistenFn | undefined;
+  if (isTauriRuntime()) {
+    unlistenTauri = await listen<OverlayFocusPrefs>(
+      OVERLAY_FOCUS_PREFS_CHANGED_EVENT,
+      (event) => {
+        handler(sanitizeOverlayFocusPrefs(event.payload));
+      },
+    );
+  }
+
+  return () => {
+    window.removeEventListener("storage", onStorage);
+    unlistenTauri?.();
+  };
+}
+
 export {
   DEFAULT_STUDY_LANGUAGE_PREFS,
   STUDY_LANG_OPTIONS,

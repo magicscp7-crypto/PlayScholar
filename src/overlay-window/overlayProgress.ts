@@ -2,6 +2,7 @@ export interface OverlayScopeProgress {
   totalCards: number;
   dueCards: number;
   completedCards: number;
+  halfClearedCards?: number;
   masteredCards: number;
   reviewedDistinctToday: number;
   reviewAttemptsToday: number;
@@ -116,17 +117,24 @@ export function computeOverlayProgressDisplay(
   if (scopeProgress && scopeProgress.totalCards > 0) {
     const total = scopeProgress.totalCards;
     const due = Math.max(0, Math.min(total, scopeProgress.dueCards));
-    const completed = Math.max(0, Math.min(total, total - due));
-    const pct = Math.min(100, Math.round((completed / total) * 100));
+    const halfCleared = Math.max(0, scopeProgress.halfClearedCards ?? 0);
+    const fullCleared = Math.max(0, total - due - halfCleared);
+    const effectiveCleared = Math.min(total, fullCleared + halfCleared * 0.5);
+    const clearedLabel = Number.isInteger(effectiveCleared)
+      ? String(effectiveCleared)
+      : effectiveCleared.toFixed(1);
+    const pct = Math.min(100, Math.round((effectiveCleared / total) * 100));
+    const halfSuffixEn = halfCleared > 0 ? ` (${halfCleared} ½-blitz)` : "";
+    const halfSuffixZh = halfCleared > 0 ? `（含 ${halfCleared} 张 ½ 极速半进度）` : "";
     return {
-      badgeText: `${completed}/${total}`,
+      badgeText: `${clearedLabel}/${total}`,
       progressPct: pct,
       tooltipText: isEn
-        ? `Cleared ${completed}/${total} cards (${pct}%) · ${due} due · Today ${scopeProgress.reviewedDistinctToday} unique (${scopeProgress.reviewAttemptsToday} attempts) · Mastered ${scopeProgress.masteredCards}`
-        : `当前范围已清账 ${completed}/${total} 张（${pct}%）· 待复习 ${due} 张 · 今日已刷 ${scopeProgress.reviewedDistinctToday} 张（${scopeProgress.reviewAttemptsToday} 次）· 已掌握 ${scopeProgress.masteredCards} 张`,
+        ? `Cleared ${clearedLabel}/${total} cards${halfSuffixEn} (${pct}%) · ${due} due · Today ${scopeProgress.reviewedDistinctToday} unique (${scopeProgress.reviewAttemptsToday} attempts) · Mastered ${scopeProgress.masteredCards}`
+        : `当前范围已清账 ${clearedLabel}/${total} 张${halfSuffixZh}（${pct}%）· 待复习 ${due} 张 · 今日已刷 ${scopeProgress.reviewedDistinctToday} 张（${scopeProgress.reviewAttemptsToday} 次）· 已掌握 ${scopeProgress.masteredCards} 张`,
       capsuleSubtext: isEn
-        ? `${completed}/${total} · ${due} due`
-        : `已完成 ${completed}/${total} · 剩 ${due} 题`,
+        ? `${clearedLabel}/${total} · ${due} due`
+        : `已完成 ${clearedLabel}/${total} · 剩 ${due} 题`,
     };
   }
 

@@ -44,8 +44,8 @@ use db::{
     get_daily_study_summary, get_overlay_scope_progress, get_study_analytics, get_study_progress,
     get_today_stats, get_vocab_daily_new_counts,
     get_voice_settings_json, import_cards_batch, list_cards, list_courses, list_decks,
-    list_review_logs_for_optimizer, read_vocab_audio_base64, save_voice_settings_json,
-    update_vocab_deck_config,
+    list_review_logs_for_optimizer, read_vocab_audio_base64, save_card_blitz_batch,
+    save_voice_settings_json, update_vocab_deck_config,
     profiles::{
         delete_game_profile, list_game_profiles, reset_builtin_profile, save_overlay_geometry,
         upsert_game_profile,
@@ -361,6 +361,7 @@ pub fn run() {
             toggle_card_suspended,
             set_card_importance,
             submit_card_review,
+            save_card_blitz_batch,
             undo_last_review,
             get_today_stats,
             get_study_progress,

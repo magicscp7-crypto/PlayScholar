@@ -1,6 +1,9 @@
 import type { RefObject } from "react";
 import { useTranslation } from "react-i18next";
 import { RichText } from "../../shared/components/RichText";
+import { GlanceQuestionText } from "../../overlay-window/GlanceQuestionText";
+import type { BlitzMicroProbe } from "../../main-window/pipeline/blitzDistiller";
+import type { OverlayFontScale } from "../../shared/ipc/overlay";
 import { Rating, type Grade } from "../../shared/fsrs/scheduler";
 import type { OverlayThemeId } from "../../shared/ipc/overlay";
 import type { SaoVariant } from "../../shared/preferences/theme";
@@ -63,6 +66,19 @@ interface SaoOverlayHudProps {
   isTeachStep?: boolean;
   teachStep?: CurriculumStepRecord | null;
   onCompleteTeachStep?: () => void;
+  // Focus Burst + Anti-Amnesia + Blitz Micro-Probe
+  focusBurstActive?: boolean;
+  onToggleFocusBurst?: () => void;
+  highContrastBacking?: boolean;
+  fontScale?: OverlayFontScale;
+  glanceHighlight?: boolean;
+  readingAnchorIdx?: number;
+  onSelectReadingAnchor?: (idx: number) => void;
+  eliminatedIndices?: Set<number>;
+  onToggleEliminateOption?: (dispIdx: number) => void;
+  activeBlitzProbe?: BlitzMicroProbe | null;
+  onAnswerBlitz?: (pickedIdx: 0 | 1) => void;
+  onSwitchToFullCard?: () => void;
   onStartDrag: (e: React.MouseEvent) => void;
   onGuardClickCapture: (e: React.MouseEvent) => void;
   onToggleLock: () => void;
@@ -112,6 +128,18 @@ export function SaoOverlayHud({
   isTeachStep = false,
   teachStep = null,
   onCompleteTeachStep,
+  focusBurstActive = false,
+  onToggleFocusBurst,
+  highContrastBacking = false,
+  fontScale = "normal",
+  glanceHighlight = true,
+  readingAnchorIdx = 0,
+  onSelectReadingAnchor,
+  eliminatedIndices,
+  onToggleEliminateOption,
+  activeBlitzProbe = null,
+  onAnswerBlitz,
+  onSwitchToFullCard,
   onStartDrag,
   onGuardClickCapture,
   onToggleLock,
@@ -156,11 +184,16 @@ export function SaoOverlayHud({
     Array.isArray(currentCard.options) &&
     currentCard.options.length > 0;
 
-  // Direct numeric rgba alphas (no CSS calc inside rgba) so WebView2 renders true crystal-clear AR glass
+  // Direct numeric rgba alphas (no CSS calc inside rgba) so WebView2 renders true crystal-clear AR glass,
+  // or 92% high-contrast solid dark backing in Focus Burst / High-Contrast mode.
+  const useSolidBacking = focusBurstActive || highContrastBacking;
   const rawOpacity = Math.min(1, Math.max(0.15, overlay.opacity ?? 0.68));
-  const surfaceAlphaTop = Math.min(0.46, Math.max(0.08, rawOpacity * 0.32));
-  const surfaceAlphaBot = Math.min(0.56, Math.max(0.12, rawOpacity * 0.42));
-  const tileAlpha = Math.min(0.26, Math.max(0.05, rawOpacity * 0.16));
+  const surfaceAlphaTop = useSolidBacking ? 0.93 : Math.min(0.46, Math.max(0.08, rawOpacity * 0.32));
+  const surfaceAlphaBot = useSolidBacking ? 0.95 : Math.min(0.56, Math.max(0.12, rawOpacity * 0.42));
+  const tileAlpha = useSolidBacking ? 0.82 : Math.min(0.26, Math.max(0.05, rawOpacity * 0.16));
+
+  const qTextSize = fontScale === "large" ? "text-[15.5px]" : "text-[13px]";
+  const optTextSize = fontScale === "large" ? "text-[14px]" : "text-xs";
 
   const glassStyle = {
     ["--sao-glass-top" as string]: `rgba(6, 16, 34, ${surfaceAlphaTop.toFixed(3)})`,
@@ -207,13 +240,20 @@ export function SaoOverlayHud({
   return (
     <div
       data-sao-variant={saoVariant}
-      style={glassStyle}
-      className="sao-overlay-root box-border flex min-h-screen w-full items-start justify-center overflow-hidden p-1.5"
+      style={{
+        ...glassStyle,
+        ...(focusBurstActive ? { backgroundColor: "rgba(2, 6, 16, 0.56)" } : {}),
+      }}
+      className={`sao-overlay-root box-border flex min-h-screen w-full justify-center overflow-hidden p-1.5 ${
+        focusBurstActive ? "items-center" : "items-start"
+      }`}
     >
       <div
         ref={cardRef}
         onClickCapture={onGuardClickCapture}
-        className={`sao-holo-panel sao-holo-panel--gold relative w-full ${widthClass}`}
+        className={`sao-holo-panel sao-holo-panel--gold relative w-full ${
+          focusBurstActive ? "max-w-[540px]" : widthClass
+        }`}
       >
         <span className="sao-corner sao-corner--tl" aria-hidden="true" />
         <span className="sao-corner sao-corner--tr" aria-hidden="true" />
@@ -233,6 +273,11 @@ export function SaoOverlayHud({
                 <span className="shrink-0" title={progressTooltip}>
                   <SaoBadge tone="cyan">{progressBadgeText}</SaoBadge>
                 </span>
+                {currentCard?.blitzHalfCleared && (
+                  <SaoBadge tone="gold" className="shrink-0">
+                    {isEn ? "½ Blitz" : "½ 半进度"}
+                  </SaoBadge>
+                )}
                 {voiceLoopActive && voicePhaseText && (
                   <SaoBadge tone="green" className="max-w-[120px] truncate">
                     {voicePhaseText}
@@ -245,6 +290,16 @@ export function SaoOverlayHud({
                 {canUndo && onUndoReview && (
                   <SaoActionBtn size="sm" onClick={onUndoReview}>
                     {isEn ? "Undo" : "撤销"}
+                  </SaoActionBtn>
+                )}
+                {onToggleFocusBurst && (
+                  <SaoActionBtn
+                    size="sm"
+                    variant={focusBurstActive ? "gold" : "default"}
+                    onClick={onToggleFocusBurst}
+                    title={isEn ? "Toggle Focus Burst (Alt+F)" : "开关脉冲专注模式 (Alt+F)"}
+                  >
+                    {focusBurstActive ? (isEn ? "Exit Focus" : "退出专注") : isEn ? "Focus" : "专注"}
                   </SaoActionBtn>
                 )}
                 {isTurnBased && onCollapseCapsule && (
@@ -363,14 +418,83 @@ export function SaoOverlayHud({
                 {isEn ? "All due cards in this deck are cleared!" : "当前牌组今日到期卡片已全部复习完毕！"}
               </p>
             </div>
+          ) : activeBlitzProbe && onAnswerBlitz ? (
+            /* Ultra-short AI-distilled Blitz 2-Choice Micro-Probe (0.5x Half Progress) */
+            <div className="space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-1.5">
+                <div className="flex items-center gap-1.5">
+                  <SaoBadge tone="gold">
+                    {isEn ? "⚡ BLITZ · ½ PROGRESS" : "⚡ 极速微题 · ½ 半进度"}
+                  </SaoBadge>
+                  {activeBlitzProbe.zhHint && (
+                    <span className="text-[11px]" style={{ color: "var(--sao-text-sub)" }}>
+                      {activeBlitzProbe.zhHint}
+                    </span>
+                  )}
+                </div>
+                {onSwitchToFullCard && (
+                  <SaoActionBtn size="sm" onClick={onSwitchToFullCard}>
+                    {isEn ? "Full Q" : "看原题"}
+                  </SaoActionBtn>
+                )}
+              </div>
+              <div
+                className={`sao-glass-tile sao-hud-text px-3 py-2.5 font-semibold leading-snug ${qTextSize}`}
+                style={{ color: "var(--sao-text)" }}
+              >
+                <GlanceQuestionText
+                  text={activeBlitzProbe.prompt}
+                  enabled={glanceHighlight}
+                  anchorIdx={0}
+                  variant="sao"
+                />
+              </div>
+              <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+                {activeBlitzProbe.options.map((opt, idx) => {
+                  const picked = idx as 0 | 1;
+                  return (
+                    <button
+                      key={idx}
+                      type="button"
+                      onClick={() => {
+                        playSaoConfirm();
+                        onAnswerBlitz(picked);
+                      }}
+                      className={`flex w-full items-center gap-2 border px-3 py-2 text-left font-medium transition hover:border-[var(--sao-gold-bright)] ${optTextSize}`}
+                      style={{
+                        borderColor: "var(--sao-cyan)",
+                        backgroundColor: "var(--sao-panel-elevated)",
+                        color: "var(--sao-text)",
+                        clipPath: "polygon(6px 0, 100% 0, 100% calc(100% - 6px), calc(100% - 6px) 100%, 0 100%, 0 6px)",
+                      }}
+                    >
+                      <span className="font-mono font-bold" style={{ color: "var(--sao-gold-bright)" }}>
+                        {idx === 0 ? "A" : "B"}
+                      </span>
+                      <span className="sao-hud-text min-w-0 flex-1">{opt}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
           ) : (
             <div className="space-y-2.5">
               {/* Question */}
               <div
-                className="sao-glass-tile sao-hud-text px-3 py-2.5 text-[13px] leading-relaxed"
+                className={`sao-glass-tile sao-hud-text px-3 py-2.5 leading-relaxed ${qTextSize}`}
                 style={{ color: "var(--sao-text)" }}
               >
-                <RichText text={displayedQuestion ?? currentCard.question} revealCloze={revealed} />
+                {currentCard.cardType === "cloze" ? (
+                  <RichText text={displayedQuestion ?? currentCard.question} revealCloze={revealed} />
+                ) : (
+                  <GlanceQuestionText
+                    text={displayedQuestion ?? currentCard.question}
+                    enabled={glanceHighlight}
+                    anchorIdx={readingAnchorIdx}
+                    onSelectAnchor={onSelectReadingAnchor}
+                    variant="sao"
+                  />
+                )}
               </div>
 
               {/* Bilingual support toggle + Peek slide toolbar */}
@@ -404,6 +528,7 @@ export function SaoOverlayHud({
                     const isSelected = selectedOption === origIdx;
                     const isFocused = !revealed && focusedIndex === dispIdx;
                     const isCorrect = currentCard.correctOptionIndex === origIdx;
+                    const isEliminated = !revealed && Boolean(eliminatedIndices?.has(dispIdx));
                     let borderColor = "var(--sao-border)";
                     let bg = "var(--sao-panel-elevated)";
                     let boxShadow: string | undefined;
@@ -425,10 +550,20 @@ export function SaoOverlayHud({
                         key={dispIdx}
                         type="button"
                         onClick={() => {
+                          if (isEliminated) return;
                           playSaoClick();
                           onSelectOption(dispIdx);
                         }}
-                        className="flex w-full items-start gap-2 border px-2.5 py-1.5 text-left text-xs transition"
+                        onContextMenu={(e) => {
+                          if (revealed || !onToggleEliminateOption) return;
+                          e.preventDefault();
+                          playSaoClick();
+                          onToggleEliminateOption(dispIdx);
+                        }}
+                        title={!revealed ? (isEn ? "Right-click or press E to cross out" : "右键或按 E 划掉排除项") : undefined}
+                        className={`flex w-full items-start gap-2 border px-2.5 py-1.5 text-left transition ${optTextSize} ${
+                          isEliminated ? "opacity-40 line-through" : ""
+                        }`}
                         style={{
                           borderColor,
                           backgroundColor: bg,

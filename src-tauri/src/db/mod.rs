@@ -124,6 +124,8 @@ pub struct CardRecord {
     pub curriculum_retired: bool,
     pub step_order: i64,
     pub vocab_meta_json: String,
+    pub blitz_json: String,
+    pub blitz_half_cleared: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -179,6 +181,15 @@ pub struct SubmitReviewInput {
     pub profile_id: String,
     pub flag_for_review: bool,
     pub bury_siblings: bool,
+    #[serde(default)]
+    pub blitz_half_cleared: Option<bool>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CardBlitzPatch {
+    pub card_id: String,
+    pub blitz_json: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -384,6 +395,20 @@ pub fn init_schema(conn: &Connection) -> Result<(), String> {
             [],
         )
         .map_err(|e| format!("Failed adding vocab_meta_json to cards: {e}"))?;
+    }
+    if !table_has_col("cards", "blitz_json") {
+        conn.execute(
+            "ALTER TABLE cards ADD COLUMN blitz_json TEXT NOT NULL DEFAULT ''",
+            [],
+        )
+        .map_err(|e| format!("Failed adding blitz_json to cards: {e}"))?;
+    }
+    if !table_has_col("cards", "blitz_half_cleared") {
+        conn.execute(
+            "ALTER TABLE cards ADD COLUMN blitz_half_cleared INTEGER NOT NULL DEFAULT 0",
+            [],
+        )
+        .map_err(|e| format!("Failed adding blitz_half_cleared to cards: {e}"))?;
     }
     if !table_has_col("review_logs", "was_new") {
         conn.execute(
@@ -619,6 +644,8 @@ pub(crate) fn row_to_card(row: &rusqlite::Row<'_>) -> rusqlite::Result<CardRecor
         curriculum_retired: row.get::<_, Option<i64>>(32)?.unwrap_or(0) != 0,
         step_order: row.get::<_, Option<i64>>(33)?.unwrap_or(0),
         vocab_meta_json: row.get::<_, Option<String>>(34)?.unwrap_or_default(),
+        blitz_json: row.get::<_, Option<String>>(35)?.unwrap_or_default(),
+        blitz_half_cleared: row.get::<_, Option<i64>>(36)?.unwrap_or(0) != 0,
     })
 }
 
@@ -629,7 +656,7 @@ pub(crate) const CARD_SELECT_COLS: &str = "
     fsrs_state, due_at, stability, difficulty, elapsed_days, scheduled_days,
     reps, lapses, last_review, suspended, flagged_for_review, buried_until, created_at, document_id,
     importance, learning_steps, lesson_id, cognitive_tier, curriculum_locked, curriculum_retired, step_order,
-    COALESCE(vocab_meta_json, '')
+    COALESCE(vocab_meta_json, ''), COALESCE(blitz_json, ''), COALESCE(blitz_half_cleared, 0)
 ";
 
 const DECK_SELECT_EXPR: &str = "
@@ -1931,8 +1958,9 @@ fn submit_card_review_inner(
             lapses = ?8,
             last_review = ?9,
             learning_steps = ?10,
-            flagged_for_review = CASE WHEN ?11 = 1 THEN 1 ELSE flagged_for_review END
-         WHERE id = ?12",
+            flagged_for_review = CASE WHEN ?11 = 1 THEN 1 ELSE flagged_for_review END,
+            blitz_half_cleared = COALESCE(?12, blitz_half_cleared)
+         WHERE id = ?13",
         params![
             input.fsrs_state,
             &input.due_at,
@@ -1945,6 +1973,7 @@ fn submit_card_review_inner(
             &input.last_review,
             input.learning_steps,
             if input.flag_for_review { 1 } else { 0 },
+            input.blitz_half_cleared.map(|b| if b { 1i64 } else { 0i64 }),
             &input.card_id
         ],
     )
@@ -2490,6 +2519,7 @@ pub struct OverlayScopeProgress {
     pub total_cards: i64,
     pub due_cards: i64,
     pub completed_cards: i64,
+    pub half_cleared_cards: i64,
     pub mastered_cards: i64,
     pub reviewed_distinct_today: i64,
     pub review_attempts_today: i64,
@@ -2550,17 +2580,18 @@ pub fn get_overlay_scope_progress_inner(
         "SELECT
             COUNT(*) AS total_cards,
             COALESCE(SUM(CASE WHEN c.due_at <= ?{now_idx} AND (c.buried_until IS NULL OR c.buried_until <= ?{now_idx}) THEN 1 ELSE 0 END), 0) AS due_cards,
-            COALESCE(SUM(CASE WHEN c.fsrs_state = 2 AND c.stability >= 7.0 THEN 1 ELSE 0 END), 0) AS mastered_cards
+            COALESCE(SUM(CASE WHEN c.fsrs_state = 2 AND c.stability >= 7.0 THEN 1 ELSE 0 END), 0) AS mastered_cards,
+            COALESCE(SUM(CASE WHEN COALESCE(c.blitz_half_cleared, 0) = 1 THEN 1 ELSE 0 END), 0) AS half_cleared_cards
          FROM cards c
          WHERE {where_sql}"
     );
     let mut card_params = filter_params.clone();
     card_params.push(now_iso);
-    let (total_cards, due_cards, mastered_cards): (i64, i64, i64) = conn
+    let (total_cards, due_cards, mastered_cards, half_cleared_cards): (i64, i64, i64, i64) = conn
         .query_row(
             &card_sql,
             rusqlite::params_from_iter(card_params.iter()),
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
         )
         .map_err(|e| format!("Failed querying overlay scope card progress: {e}"))?;
 
@@ -2588,10 +2619,48 @@ pub fn get_overlay_scope_progress_inner(
         total_cards,
         due_cards,
         completed_cards,
+        half_cleared_cards,
         mastered_cards,
         reviewed_distinct_today,
         review_attempts_today,
     })
+}
+
+pub fn save_card_blitz_batch_inner(
+    conn: &mut Connection,
+    items: &[CardBlitzPatch],
+) -> Result<usize, String> {
+    let tx = conn
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(|e| e.to_string())?;
+    let mut updated = 0usize;
+    {
+        let mut stmt = tx
+            .prepare("UPDATE cards SET blitz_json = ?1 WHERE id = ?2")
+            .map_err(|e| e.to_string())?;
+        for item in items {
+            let changed = stmt
+                .execute(params![&item.blitz_json, &item.card_id])
+                .map_err(|e| e.to_string())?;
+            updated += changed;
+        }
+    }
+    tx.commit().map_err(|e| e.to_string())?;
+    Ok(updated)
+}
+
+#[tauri::command]
+pub fn save_card_blitz_batch(
+    app: AppHandle,
+    db: State<'_, DbState>,
+    items: Vec<CardBlitzPatch>,
+) -> Result<usize, String> {
+    let count = {
+        let mut conn = db.0.lock().unwrap_or_else(|e| e.into_inner());
+        save_card_blitz_batch_inner(&mut conn, &items)?
+    };
+    emit_data_changed(&app);
+    Ok(count)
 }
 
 #[tauri::command]
@@ -3596,6 +3665,7 @@ mod tests {
             profile_id: "turn_based".to_string(),
             flag_for_review: true,
             bury_siblings: true,
+            blitz_half_cleared: None,
         };
 
         let updated =
@@ -4022,5 +4092,68 @@ mod tests {
         assert_eq!(summary.daily_trend.len(), 14);
         assert_eq!(summary.upcoming_due.len(), 7);
         assert_eq!(summary.hourly_counts.len(), 24);
+    }
+
+    #[test]
+    fn blitz_json_and_half_progress_roundtrip() {
+        let mut conn = Connection::open_in_memory().expect("in-memory sqlite");
+        init_schema(&conn).expect("init_schema succeeds");
+        let now_iso = Utc::now().to_rfc3339();
+        conn.execute(
+            "INSERT INTO decks (id, name, description, created_at) VALUES ('d_bl', 'Blitz Deck', '', ?1)",
+            params![&now_iso],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO cards (id, knowledge_point_id, deck_id, card_type, question, due_at, created_at)
+             VALUES ('c_bl1', 'kp1', 'd_bl', 'mcq', 'Long scenario question', ?1, ?1)",
+            params![&now_iso],
+        )
+        .unwrap();
+
+        let patch = CardBlitzPatch {
+            card_id: "c_bl1".to_string(),
+            blitz_json: r#"{"prompt":"CASA applies to simple UIs?","zhHint":"简单界面","options":["Yes","No"],"correctIndex":0}"#.to_string(),
+        };
+        let n = save_card_blitz_batch_inner(&mut conn, &[patch]).unwrap();
+        assert_eq!(n, 1);
+
+        let cards = list_cards_inner(&conn, Some("d_bl"), false, false, None).unwrap();
+        assert_eq!(cards.len(), 1);
+        assert!(cards[0].blitz_json.contains("CASA applies"));
+        assert!(!cards[0].blitz_half_cleared);
+
+        let undo_slot = Mutex::new(None);
+        let future_iso = (Utc::now() + chrono::Duration::hours(12)).to_rfc3339();
+        let updated = submit_card_review_inner(
+            &mut conn,
+            &undo_slot,
+            &SubmitReviewInput {
+                card_id: "c_bl1".to_string(),
+                rating: 3,
+                fsrs_state: 2,
+                due_at: future_iso,
+                stability: 1.5,
+                difficulty: 5.0,
+                elapsed_days: 0,
+                scheduled_days: 1,
+                learning_steps: 0,
+                reps: 1,
+                lapses: 0,
+                last_review: now_iso,
+                elapsed_ms: 3000,
+                mode: "visual".to_string(),
+                profile_id: "realtime".to_string(),
+                flag_for_review: false,
+                bury_siblings: false,
+                blitz_half_cleared: Some(true),
+            },
+            Instant::now(),
+        )
+        .unwrap();
+        assert!(updated.blitz_half_cleared);
+
+        let prog = get_overlay_scope_progress_inner(&conn, &["d_bl".to_string()], Some("all")).unwrap();
+        assert_eq!(prog.half_cleared_cards, 1);
     }
 }

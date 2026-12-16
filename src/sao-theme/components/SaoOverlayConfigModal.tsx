@@ -2,8 +2,12 @@ import { useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   loadOverlayCurriculumPrefs,
+  loadOverlayFocusPrefs,
   saveOverlayCurriculumPrefs,
+  saveOverlayFocusPrefs,
   type OverlayCurriculumPrefs,
+  type OverlayFocusPrefs,
+  type OverlayRealtimeForm,
   type OverlayStudyMode,
   type OverlayThemeId,
   type SessionGoalValue,
@@ -62,6 +66,15 @@ export function SaoOverlayConfigModal({
   const { t, i18n } = useTranslation();
   const isEn = i18n.language.toLowerCase().startsWith("en");
   const [currPrefs, setCurrPrefs] = useState<OverlayCurriculumPrefs>(() => loadOverlayCurriculumPrefs());
+  const [focusPrefs, setFocusPrefs] = useState<OverlayFocusPrefs>(() => loadOverlayFocusPrefs());
+  const updateFocusPref = <K extends keyof OverlayFocusPrefs>(
+    key: K,
+    val: OverlayFocusPrefs[K],
+  ) => {
+    const next = { ...focusPrefs, [key]: val };
+    setFocusPrefs(next);
+    void saveOverlayFocusPrefs(next);
+  };
   const [mixedRatio, setMixedRatio] = useState<number>(() => loadDynamicQuizSettings().mixedStaticPerDynamic);
 
   const updateCurrPrefs = (patch: Partial<OverlayCurriculumPrefs>) => {
@@ -311,6 +324,84 @@ export function SaoOverlayConfigModal({
             </div>
           </div>
         )}
+
+        {/* Real-Time Focus & Dual-Form Strategy */}
+        <div
+          className="space-y-2.5 border-t pt-3"
+          style={{ borderColor: "var(--sao-border)" }}
+        >
+          <div className="text-[11px] font-medium" style={{ color: "var(--sao-text)" }}>
+            {isEn
+              ? "Real-Time Anti-Distraction & English Focus"
+              : "实时游戏防分心与双形态策略"}
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5">
+            {(
+              [
+                ["full", isEn ? "Full Card" : "完整真题"],
+                ["blitz", isEn ? "⚡ Blitz 2-Choice (½)" : "⚡ AI 极速微题 (2选1 · ½进度)"],
+                ["audio_only", isEn ? "Audio Focus" : "仅听觉磨耳朵"],
+              ] as [OverlayRealtimeForm, string][]
+            ).map(([val, lbl]) => (
+              <SaoActionBtn
+                key={val}
+                size="sm"
+                variant={focusPrefs.realtimeForm === val ? "gold" : "default"}
+                onClick={() => updateFocusPref("realtimeForm", val)}
+              >
+                {lbl}
+              </SaoActionBtn>
+            ))}
+          </div>
+          <div className="flex flex-wrap gap-1.5">
+            <SaoActionBtn
+              size="sm"
+              variant={focusPrefs.autoSwitchFullOnBreak ? "primary" : "default"}
+              onClick={() =>
+                updateFocusPref("autoSwitchFullOnBreak", !focusPrefs.autoSwitchFullOnBreak)
+              }
+            >
+              {isEn ? "Full Card on Safe Break" : "空档/暂停自动切完整题"}
+            </SaoActionBtn>
+            <SaoActionBtn
+              size="sm"
+              variant={focusPrefs.focusBurstEnabled ? "primary" : "default"}
+              onClick={() => updateFocusPref("focusBurstEnabled", !focusPrefs.focusBurstEnabled)}
+            >
+              {isEn ? "Focus Burst Dimmer (Alt+F)" : "脉冲专注暗幕 (Alt+F)"}
+            </SaoActionBtn>
+            <SaoActionBtn
+              size="sm"
+              variant={focusPrefs.focusContrast ? "primary" : "default"}
+              onClick={() => updateFocusPref("focusContrast", !focusPrefs.focusContrast)}
+            >
+              {isEn ? "92% Solid Dark Backing" : "92% 高对比深色实底"}
+            </SaoActionBtn>
+            <SaoActionBtn
+              size="sm"
+              variant={focusPrefs.fontScale === "large" ? "primary" : "default"}
+              onClick={() =>
+                updateFocusPref("fontScale", focusPrefs.fontScale === "large" ? "normal" : "large")
+              }
+            >
+              {isEn ? "Large Reading Font" : "大字护眼模式"}
+            </SaoActionBtn>
+            <SaoActionBtn
+              size="sm"
+              variant={focusPrefs.glanceHighlight ? "primary" : "default"}
+              onClick={() => updateFocusPref("glanceHighlight", !focusPrefs.glanceHighlight)}
+            >
+              {isEn ? "English Trap & Anchor Highlight" : "英语题眼高亮 + 逐句锚点"}
+            </SaoActionBtn>
+            <SaoActionBtn
+              size="sm"
+              variant={focusPrefs.autoReadQuestion ? "primary" : "default"}
+              onClick={() => updateFocusPref("autoReadQuestion", !focusPrefs.autoReadQuestion)}
+            >
+              {isEn ? "Auto-Read Core Question" : "切题自动轻声读问句"}
+            </SaoActionBtn>
+          </div>
+        </div>
 
         {/* Order & Goal */}
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">

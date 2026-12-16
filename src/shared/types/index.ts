@@ -237,6 +237,8 @@ export interface CardRecord {
   curriculumRetired?: boolean;
   stepOrder?: number;
   vocabMetaJson?: string;
+  blitzJson?: string;
+  blitzHalfCleared?: boolean;
 }
 
 export interface UpsertCardInput {
@@ -261,6 +263,8 @@ export interface UpsertCardInput {
   curriculumRetired?: boolean;
   stepOrder?: number;
   vocabMetaJson?: string;
+  blitzJson?: string;
+  blitzHalfCleared?: boolean;
 }
 
 export interface CurriculumLessonRecord {
@@ -429,6 +433,7 @@ export interface SubmitReviewInput {
   profileId: string;
   flagForReview: boolean;
   burySiblings: boolean;
+  blitzHalfCleared?: boolean;
 }
 
 export interface TodayStats {

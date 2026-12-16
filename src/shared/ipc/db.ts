@@ -320,9 +320,20 @@ export interface OverlayScopeProgress {
   totalCards: number;
   dueCards: number;
   completedCards: number;
+  halfClearedCards?: number;
   masteredCards: number;
   reviewedDistinctToday: number;
   reviewAttemptsToday: number;
+}
+
+export interface CardBlitzPatch {
+  cardId: string;
+  blitzJson: string;
+}
+
+export async function saveCardBlitzBatch(items: CardBlitzPatch[]): Promise<number> {
+  if (!isTauriRuntime() || items.length === 0) return 0;
+  return invoke<number>("save_card_blitz_batch", { items });
 }
 
 export async function getOverlayScopeProgress(
@@ -334,6 +345,7 @@ export async function getOverlayScopeProgress(
       totalCards: 0,
       dueCards: 0,
       completedCards: 0,
+      halfClearedCards: 0,
       masteredCards: 0,
       reviewedDistinctToday: 0,
       reviewAttemptsToday: 0,

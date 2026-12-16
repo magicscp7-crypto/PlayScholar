@@ -101,6 +101,8 @@ export interface SchedulerOptions {
   examDaysRemaining?: number | null;
   crunchMode?: boolean;
   requestRetention?: number;
+  /** When passed via in-game Blitz micro-probe, scale the scheduled interval by 0.5x (half progress). */
+  blitzHalfStep?: boolean;
 }
 
 export function createScheduler(options: SchedulerOptions = {}) {
@@ -133,7 +135,22 @@ export function scheduleCardReview(
 ): RecordLogItem {
   const scheduler = createScheduler(options);
   const outcomes = scheduler.repeat(card, now);
-  return outcomes[grade];
+  const res = outcomes[grade];
+  if (options?.blitzHalfStep && grade !== Rating.Again) {
+    const deltaMs = Math.max(60_000, res.card.due.getTime() - now.getTime());
+    const halfDeltaMs = Math.max(60_000, Math.round(deltaMs * 0.5));
+    const scaledDays = Math.max(0, Math.round(res.card.scheduled_days * 0.5));
+    return {
+      ...res,
+      card: {
+        ...res.card,
+        due: new Date(now.getTime() + halfDeltaMs),
+        scheduled_days: scaledDays,
+        stability: Number((res.card.stability * 0.65).toFixed(4)),
+      },
+    };
+  }
+  return res;
 }
 
 import type { CardRecord, DeckRecord } from "../types";
