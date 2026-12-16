@@ -1409,12 +1409,29 @@ pub fn save_curriculum_outline_inner(
     )
     .map_err(|e| e.to_string())?;
 
+    let mut lesson_id_remap: std::collections::HashMap<String, String> =
+        std::collections::HashMap::new();
+
     for (m_idx, module_in) in modules.iter().enumerate() {
-        let mod_id = module_in
+        let candidate_mod_id = module_in
             .id
             .clone()
             .filter(|s| !s.trim().is_empty())
             .unwrap_or_else(|| format!("{}_{m_idx}", generate_id("mod")));
+        let mod_exists: bool = tx
+            .query_row(
+                "SELECT 1 FROM curriculum_modules WHERE id = ?1",
+                params![&candidate_mod_id],
+                |_| Ok(true),
+            )
+            .optional()
+            .unwrap_or(None)
+            .unwrap_or(false);
+        let mod_id = if mod_exists {
+            format!("{}_{m_idx}", generate_id("mod"))
+        } else {
+            candidate_mod_id
+        };
         tx.execute(
             "INSERT INTO curriculum_modules (id, deck_id, title, description, order_index, created_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
@@ -1430,11 +1447,27 @@ pub fn save_curriculum_outline_inner(
         .map_err(|e| e.to_string())?;
 
         for (l_idx, lesson_in) in module_in.lessons.iter().enumerate() {
-            let lesson_id = lesson_in
+            let candidate_lesson_id = lesson_in
                 .id
                 .clone()
                 .filter(|s| !s.trim().is_empty())
                 .unwrap_or_else(|| format!("{}_{m_idx}_{l_idx}", generate_id("lesson")));
+            let lesson_exists: bool = tx
+                .query_row(
+                    "SELECT 1 FROM curriculum_lessons WHERE id = ?1",
+                    params![&candidate_lesson_id],
+                    |_| Ok(true),
+                )
+                .optional()
+                .unwrap_or(None)
+                .unwrap_or(false);
+            let lesson_id = if lesson_exists {
+                let fresh = format!("{}_{m_idx}_{l_idx}", generate_id("lesson"));
+                lesson_id_remap.insert(candidate_lesson_id, fresh.clone());
+                fresh
+            } else {
+                candidate_lesson_id
+            };
             let status = if prev_lesson_id.is_none() || prev_lesson_completed {
                 "available"
             } else {
@@ -1474,6 +1507,32 @@ pub fn save_curriculum_outline_inner(
             prev_lesson_id = Some(lesson_id);
             prev_lesson_completed = false;
             global_lesson_order += 1;
+        }
+    }
+
+    // If any colliding lesson IDs were remapped, rewrite their keys inside decks.curriculum_meta_json.lessonKpMap
+    if !lesson_id_remap.is_empty() {
+        if let Ok(mut meta_val) = serde_json::from_str::<serde_json::Value>(&merged_meta) {
+            if let Some(kp_map) = meta_val
+                .get_mut("lessonKpMap")
+                .and_then(|v| v.as_object_mut())
+            {
+                let mut additions: Vec<(String, serde_json::Value)> = Vec::new();
+                for (old_id, new_id) in &lesson_id_remap {
+                    if let Some(val) = kp_map.get(old_id).cloned() {
+                        additions.push((new_id.clone(), val));
+                    }
+                }
+                for (new_id, val) in additions {
+                    kp_map.insert(new_id, val);
+                }
+                if let Ok(updated_meta) = serde_json::to_string(&meta_val) {
+                    let _ = tx.execute(
+                        "UPDATE decks SET curriculum_meta_json = ?1 WHERE id = ?2",
+                        params![&updated_meta, deck_id],
+                    );
+                }
+            }
         }
     }
 
@@ -1798,11 +1857,25 @@ pub fn import_curriculum_tree_inner(
     let mut salt_counter = 0usize;
 
     for (m_idx, module_in) in tree.modules.iter().enumerate() {
-        let mod_id = module_in
+        let candidate_mod_id = module_in
             .id
             .clone()
             .filter(|s| !s.trim().is_empty())
             .unwrap_or_else(|| format!("{}_{m_idx}", generate_id("mod")));
+        let mod_exists: bool = tx
+            .query_row(
+                "SELECT 1 FROM curriculum_modules WHERE id = ?1",
+                params![&candidate_mod_id],
+                |_| Ok(true),
+            )
+            .optional()
+            .unwrap_or(None)
+            .unwrap_or(false);
+        let mod_id = if mod_exists {
+            format!("{}_{m_idx}", generate_id("mod"))
+        } else {
+            candidate_mod_id
+        };
         tx.execute(
             "INSERT INTO curriculum_modules (id, deck_id, title, description, order_index, created_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
@@ -1818,11 +1891,25 @@ pub fn import_curriculum_tree_inner(
         .map_err(|e| e.to_string())?;
 
         for (l_idx, lesson_in) in module_in.lessons.iter().enumerate() {
-            let lesson_id = lesson_in
+            let candidate_lesson_id = lesson_in
                 .id
                 .clone()
                 .filter(|s| !s.trim().is_empty())
                 .unwrap_or_else(|| format!("{}_{m_idx}_{l_idx}", generate_id("lesson")));
+            let lesson_exists: bool = tx
+                .query_row(
+                    "SELECT 1 FROM curriculum_lessons WHERE id = ?1",
+                    params![&candidate_lesson_id],
+                    |_| Ok(true),
+                )
+                .optional()
+                .unwrap_or(None)
+                .unwrap_or(false);
+            let lesson_id = if lesson_exists {
+                format!("{}_{m_idx}_{l_idx}", generate_id("lesson"))
+            } else {
+                candidate_lesson_id
+            };
             let status = if prev_lesson_id.is_none() {
                 "available"
             } else {
@@ -3324,5 +3411,50 @@ mod tests {
         assert_eq!(progress.total_cards, 1);
         assert_eq!(progress.due_count, 1);
         assert_eq!(progress.flagged_count, 1);
+    }
+
+    #[test]
+    fn curriculum_outline_remaps_colliding_lesson_ids() {
+        let mut conn = Connection::open_in_memory().expect("in-memory sqlite");
+        crate::db::init_schema(&conn).expect("init_schema succeeds");
+        conn.execute(
+            "INSERT INTO decks (id, name, description, created_at) VALUES ('deck_a', 'Course A', '', '2026-01-01T00:00:00Z')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO decks (id, name, description, created_at) VALUES ('deck_b', 'Course B', '', '2026-01-01T00:00:00Z')",
+            [],
+        )
+        .unwrap();
+
+        let outline = vec![OutlineModuleInput {
+            id: Some("mod_cw_0".to_string()),
+            title: "Module 1".to_string(),
+            description: Some("Desc".to_string()),
+            lessons: vec![OutlineLessonInput {
+                id: Some("les_cw_0_0".to_string()),
+                title: "Lesson 1".to_string(),
+                subtitle: None,
+                lesson_kind: Some("standard".to_string()),
+                estimated_minutes: Some(5),
+                document_id: None,
+                page_start: Some(1),
+                page_end: Some(3),
+            }],
+        }];
+        let meta = r#"{"lessonKpMap":{"les_cw_0_0":["kp_1","kp_2"]}}"#;
+
+        let ov_a = save_curriculum_outline_inner(&mut conn, "deck_a", meta, &outline, false).unwrap();
+        assert_eq!(ov_a.modules[0].lessons[0].id, "les_cw_0_0");
+
+        // Saving the exact same deterministic IDs into deck_b must NOT hit UNIQUE constraint failed
+        let ov_b = save_curriculum_outline_inner(&mut conn, "deck_b", meta, &outline, false).unwrap();
+        let remapped_id = &ov_b.modules[0].lessons[0].id;
+        assert_ne!(remapped_id, "les_cw_0_0");
+
+        // And appending again to deck_a must also succeed without UNIQUE constraint failure
+        let ov_a2 = save_curriculum_outline_inner(&mut conn, "deck_a", meta, &outline, true).unwrap();
+        assert_eq!(ov_a2.total_lessons, 2);
     }
 }
