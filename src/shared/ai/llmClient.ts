@@ -42,6 +42,51 @@ function tryParseJsonSlice(slice: string): { ok: true; value: unknown } | { ok: 
   }
 }
 
+/**
+ * Scans `text` for balanced top-level `{ ... }` slices while respecting JSON string literals
+ * and escape sequences, preventing trailing notes (containing `}` or extra JSON blocks) from
+ * causing `Unexpected non-whitespace character after JSON`.
+ */
+function extractBalancedJsonSlices(text: string): string[] {
+  const slices: string[] = [];
+  let depth = 0;
+  let start = -1;
+  let inString = false;
+  let escaped = false;
+
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i];
+    if (inString) {
+      if (escaped) {
+        escaped = false;
+      } else if (ch === "\\") {
+        escaped = true;
+      } else if (ch === '"') {
+        inString = false;
+      }
+      continue;
+    }
+
+    if (ch === '"') {
+      inString = true;
+      continue;
+    }
+    if (ch === "{") {
+      if (depth === 0) start = i;
+      depth += 1;
+    } else if (ch === "}") {
+      if (depth > 0) {
+        depth -= 1;
+        if (depth === 0 && start !== -1) {
+          slices.push(text.slice(start, i + 1));
+          start = -1;
+        }
+      }
+    }
+  }
+  return slices;
+}
+
 export function extractJsonObject(raw: string): unknown {
   const trimmed = raw.trim();
 
@@ -65,12 +110,23 @@ export function extractJsonObject(raw: string): unknown {
 
   let lastParseErr: unknown = null;
   for (const candidate of candidates) {
+    // Pass A: greedy first '{' to last '}' (fast path for normal responses)
     const start = candidate.indexOf("{");
     const end = candidate.lastIndexOf("}");
-    if (start === -1 || end === -1 || end <= start) continue;
-    const res = tryParseJsonSlice(candidate.slice(start, end + 1));
-    if (res.ok) return res.value;
-    lastParseErr = res.error;
+    if (start !== -1 && end > start) {
+      const res = tryParseJsonSlice(candidate.slice(start, end + 1));
+      if (res.ok) return res.value;
+      lastParseErr = res.error;
+    }
+
+    // Pass B: string-aware balanced top-level `{ ... }` scanner (handles trailing text/braces
+    // or concatenated JSON objects that trigger `Unexpected non-whitespace character after JSON`)
+    const balanced = extractBalancedJsonSlices(candidate).sort((a, b) => b.length - a.length);
+    for (const slice of balanced) {
+      const res = tryParseJsonSlice(slice);
+      if (res.ok) return res.value;
+      lastParseErr = res.error;
+    }
   }
 
   if (lastParseErr) {

@@ -150,4 +150,20 @@ describe("llmClient reasoning model temperature compatibility & Anthropic adapte
     expect(parsed.steps).toHaveLength(1);
     expect(parsed.steps[0].bodyMarkdown).toContain("```mermaid");
   });
+
+  it("extracts valid JSON object even when trailing notes contain braces or a second JSON block", () => {
+    const rawWithTrailingBraces = [
+      "```json",
+      '{"items": [{"cardId": "c1", "prompt": "Test {brace} inside string?"}]}',
+      "```",
+      "Note: format uses {{c1::cloze}} syntax {extra}.",
+    ].join("\n");
+    const parsed1 = extractJsonObject(rawWithTrailingBraces) as { items: Array<{ cardId: string }> };
+    expect(parsed1.items[0].cardId).toBe("c1");
+
+    const concatenated = '{"a": 1, "b": 2}\n{"extra": true}';
+    const parsed2 = extractJsonObject(concatenated) as { a: number; b: number };
+    expect(parsed2.a).toBe(1);
+    expect(parsed2.b).toBe(2);
+  });
 });
