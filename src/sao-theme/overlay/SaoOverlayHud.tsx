@@ -78,6 +78,8 @@ interface SaoOverlayHudProps {
   onToggleEliminateOption?: (dispIdx: number) => void;
   activeBlitzProbe?: BlitzMicroProbe | null;
   onAnswerBlitz?: (pickedIdx: 0 | 1) => void;
+  activeAudioOnlyMode?: boolean;
+  onReplayAudioPrompt?: () => void;
   onSwitchToFullCard?: () => void;
   onStartDrag: (e: React.MouseEvent) => void;
   onGuardClickCapture: (e: React.MouseEvent) => void;
@@ -139,6 +141,8 @@ export function SaoOverlayHud({
   onToggleEliminateOption,
   activeBlitzProbe = null,
   onAnswerBlitz,
+  activeAudioOnlyMode = false,
+  onReplayAudioPrompt,
   onSwitchToFullCard,
   onStartDrag,
   onGuardClickCapture,
@@ -417,6 +421,54 @@ export function SaoOverlayHud({
               <p className="mt-1 text-xs" style={{ color: "var(--sao-text-sub)" }}>
                 {isEn ? "All due cards in this deck are cleared!" : "当前牌组今日到期卡片已全部复习完毕！"}
               </p>
+            </div>
+          ) : activeAudioOnlyMode ? (
+            /* Minimal Audio-Only Listening Strip (keeps eyes 100% on real-time game) */
+            <div className="space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <SaoBadge tone="cyan">
+                    {isEn ? "🎧 AUDIO FOCUS" : "🎧 仅听觉磨耳朵"}
+                  </SaoBadge>
+                  <span className="text-[11px]" style={{ color: "var(--sao-text-sub)" }}>
+                    {isEn ? "Listening without visual clutter" : "纯听觉读题，不占视线"}
+                  </span>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  {onReplayAudioPrompt && (
+                    <SaoActionBtn size="sm" variant="primary" onClick={onReplayAudioPrompt}>
+                      {isEn ? "Replay" : "重听"}
+                    </SaoActionBtn>
+                  )}
+                  {onSwitchToFullCard && (
+                    <SaoActionBtn size="sm" onClick={onSwitchToFullCard}>
+                      {isEn ? "Show Card" : "看原题"}
+                    </SaoActionBtn>
+                  )}
+                </div>
+              </div>
+              <div className="grid grid-cols-2 gap-1.5">
+                <SaoActionBtn
+                  size="sm"
+                  variant="danger"
+                  onClick={() => {
+                    playSaoClick();
+                    onGrade(Rating.Again);
+                  }}
+                >
+                  {isEn ? "Again (Missed)" : "没听懂 / 重来"}
+                </SaoActionBtn>
+                <SaoActionBtn
+                  size="sm"
+                  variant="gold"
+                  onClick={() => {
+                    playSaoConfirm();
+                    onGrade(Rating.Good);
+                  }}
+                >
+                  {isEn ? "Got It (Good)" : "听懂了 / 下一题"}
+                </SaoActionBtn>
+              </div>
             </div>
           ) : activeBlitzProbe && onAnswerBlitz ? (
             /* Ultra-short AI-distilled Blitz 2-Choice Micro-Probe (0.5x Half Progress) */

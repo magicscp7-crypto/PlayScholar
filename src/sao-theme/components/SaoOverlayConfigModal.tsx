@@ -338,35 +338,66 @@ export function SaoOverlayConfigModal({
           <div className="flex flex-wrap items-center gap-1.5">
             {(
               [
-                ["full", isEn ? "Full Card" : "完整真题"],
-                ["blitz", isEn ? "⚡ Blitz 2-Choice (½)" : "⚡ AI 极速微题 (2选1 · ½进度)"],
-                ["audio_only", isEn ? "Audio Focus" : "仅听觉磨耳朵"],
-              ] as [OverlayRealtimeForm, string][]
-            ).map(([val, lbl]) => (
+                [
+                  "full",
+                  isEn ? "Full Card" : "完整真题",
+                  isEn
+                    ? "Always show full 4-option MCQ / Cloze cards during gameplay."
+                    : "局内始终显示原版完整 4 选 1 / 填空题。",
+                ],
+                [
+                  "blitz",
+                  isEn ? "⚡ Blitz 2-Choice (½)" : "⚡ AI 极速微题 (2选1 · ½进度)",
+                  isEn
+                    ? "Show AI-distilled <=10-word 2-choice micro-probes in active play (0.5x FSRS progress)."
+                    : "操作期显示 ≤10 词英文 + 2 选 1 极速微题（答对按 0.5× 排期并记 ½ 半进度；未蒸馏卡自动显示原题）。",
+                ],
+                [
+                  "audio_only",
+                  isEn ? "Audio Focus" : "仅听觉磨耳朵",
+                  isEn
+                    ? "Collapse card into a minimal audio strip and auto-read the core English question."
+                    : "局内自动收折为极简音频条并轻声朗读核心英文问句，彻底解放眼睛（随时可点「看原题」）。",
+                ],
+              ] as [OverlayRealtimeForm, string, string][]
+            ).map(([val, lbl, tip]) => (
               <SaoActionBtn
                 key={val}
                 size="sm"
                 variant={focusPrefs.realtimeForm === val ? "gold" : "default"}
                 onClick={() => updateFocusPref("realtimeForm", val)}
+                title={tip}
               >
                 {lbl}
               </SaoActionBtn>
             ))}
           </div>
           <div className="flex flex-wrap gap-1.5">
-            <SaoActionBtn
-              size="sm"
-              variant={focusPrefs.autoSwitchFullOnBreak ? "primary" : "default"}
-              onClick={() =>
-                updateFocusPref("autoSwitchFullOnBreak", !focusPrefs.autoSwitchFullOnBreak)
-              }
-            >
-              {isEn ? "Full Card on Safe Break" : "空档/暂停自动切完整题"}
-            </SaoActionBtn>
+            {focusPrefs.realtimeForm !== "full" && (
+              <SaoActionBtn
+                size="sm"
+                variant={focusPrefs.autoSwitchFullOnBreak ? "primary" : "default"}
+                onClick={() =>
+                  updateFocusPref("autoSwitchFullOnBreak", !focusPrefs.autoSwitchFullOnBreak)
+                }
+                title={
+                  isEn
+                    ? "Automatically switch back to full 4-option exam cards during pauses, turn-based play, or safe breaks."
+                    : "当进入自动暂停、回合制、死亡/匹配空档或解锁悬浮窗时，自动切回完整 4 选 1 真题拿全额进度。"
+                }
+              >
+                {isEn ? "Full Card on Safe Break" : "空档/暂停自动切完整题"}
+              </SaoActionBtn>
+            )}
             <SaoActionBtn
               size="sm"
               variant={focusPrefs.focusBurstEnabled ? "primary" : "default"}
               onClick={() => updateFocusPref("focusBurstEnabled", !focusPrefs.focusBurstEnabled)}
+              title={
+                isEn
+                  ? "Center the card with 92% solid dark backing and a soft full-screen dimmer during auto-pause or Alt+F."
+                  : "单机自动暂停、手柄专注态或按 Alt+F 时，居中显示 92% 实底卡片并附带全屏微压暗遮罩。"
+              }
             >
               {isEn ? "Focus Burst Dimmer (Alt+F)" : "脉冲专注暗幕 (Alt+F)"}
             </SaoActionBtn>
@@ -374,6 +405,11 @@ export function SaoOverlayConfigModal({
               size="sm"
               variant={focusPrefs.focusContrast ? "primary" : "default"}
               onClick={() => updateFocusPref("focusContrast", !focusPrefs.focusContrast)}
+              title={
+                isEn
+                  ? "Keep 92% solid dark card backing even outside Focus Burst to block busy game backgrounds."
+                  : "平时挂在角落边玩边看时也常驻 92% 深色实底，彻底隔绝花哨的游戏画面干扰。"
+              }
             >
               {isEn ? "92% Solid Dark Backing" : "92% 高对比深色实底"}
             </SaoActionBtn>
@@ -383,6 +419,11 @@ export function SaoOverlayConfigModal({
               onClick={() =>
                 updateFocusPref("fontScale", focusPrefs.fontScale === "large" ? "normal" : "large")
               }
+              title={
+                isEn
+                  ? "Enlarge question (15.5px) and option (14px) fonts for easier glancing."
+                  : "放大悬浮窗题干（15.5px）与选项（14px）字号，降低余光扫读疲劳。"
+              }
             >
               {isEn ? "Large Reading Font" : "大字护眼模式"}
             </SaoActionBtn>
@@ -390,6 +431,11 @@ export function SaoOverlayConfigModal({
               size="sm"
               variant={focusPrefs.glanceHighlight ? "primary" : "default"}
               onClick={() => updateFocusPref("glanceHighlight", !focusPrefs.glanceHighlight)}
+              title={
+                isEn
+                  ? "Dim scenario context, bold the core question, highlight NOT/EXCEPT trap words, and click sentences to set reading anchors."
+                  : "自动降暗情景铺垫、加粗核心问句、醒目标注 NOT/EXCEPT 陷阱词，并支持点击句子设置青色阅读锚点。"
+              }
             >
               {isEn ? "English Trap & Anchor Highlight" : "英语题眼高亮 + 逐句锚点"}
             </SaoActionBtn>
@@ -397,6 +443,11 @@ export function SaoOverlayConfigModal({
               size="sm"
               variant={focusPrefs.autoReadQuestion ? "primary" : "default"}
               onClick={() => updateFocusPref("autoReadQuestion", !focusPrefs.autoReadQuestion)}
+              title={
+                isEn
+                  ? "Read the core English question aloud once on each new card (auto-yields if Voice Loop is active)."
+                  : "每次切到新题自动轻声朗读一遍英文核心问句（若已开启语音循环则自动让位不叠音）。"
+              }
             >
               {isEn ? "Auto-Read Core Question" : "切题自动轻声读问句"}
             </SaoActionBtn>

@@ -2059,6 +2059,14 @@ export function OverlayApp() {
     focusBurstActive ||
     Boolean(smartTriggerStatus?.autoShown) ||
     !overlay.clickThrough;
+  const activeAudioOnlyMode =
+    Boolean(currentCard) &&
+    !currentCurrMeta &&
+    !revealed &&
+    focusPrefs.realtimeForm === "audio_only" &&
+    forceFullCardId !== currentCard?.id &&
+    !(focusPrefs.autoSwitchFullOnBreak && isInSafeBreak);
+
   const activeBlitzProbe = useMemo(() => {
     if (!currentCard || currentCurrMeta || revealed) return null;
     if (focusPrefs.realtimeForm !== "blitz") return null;
@@ -2112,17 +2120,31 @@ export function OverlayApp() {
   }, [currentCard, revealed, activeBlitzProbe, focusedIndex, handleToggleEliminateOption]);
 
   // Lightweight one-shot auto-read of core English question on card advance
+  // (runs when autoReadQuestion is toggled OR when Audio-Only mode is active)
   const lastAutoReadCardIdRef = useRef<string | null>(null);
-  useEffect(() => {
-    if (!focusPrefs.autoReadQuestion || voiceLoopActive || !overlay.visible || !currentCard) return;
-    if (lastAutoReadCardIdRef.current === currentCard.id) return;
-    lastAutoReadCardIdRef.current = currentCard.id;
+  const speakCorePromptNow = useCallback(() => {
+    if (!currentCard) return;
     const textToSpeak = activeBlitzProbe
       ? activeBlitzProbe.prompt
       : extractCoreAudioPrompt(currentCard.question);
     if (!textToSpeak.trim()) return;
     void speakText(textToSpeak, voiceSettings).catch(() => {});
-  }, [focusPrefs.autoReadQuestion, voiceLoopActive, overlay.visible, currentCard, activeBlitzProbe, voiceSettings]);
+  }, [currentCard, activeBlitzProbe, voiceSettings]);
+
+  useEffect(() => {
+    const shouldAutoSpeak = focusPrefs.autoReadQuestion || activeAudioOnlyMode;
+    if (!shouldAutoSpeak || voiceLoopActive || !overlay.visible || !currentCard) return;
+    if (lastAutoReadCardIdRef.current === currentCard.id) return;
+    lastAutoReadCardIdRef.current = currentCard.id;
+    speakCorePromptNow();
+  }, [
+    focusPrefs.autoReadQuestion,
+    activeAudioOnlyMode,
+    voiceLoopActive,
+    overlay.visible,
+    currentCard,
+    speakCorePromptNow,
+  ]);
 
   // Blitz 2-choice answer handler: 0.5x half-step FSRS & half-progress credit
   const handleAnswerBlitz = useCallback(
@@ -2920,6 +2942,8 @@ export function OverlayApp() {
         onToggleEliminateOption={handleToggleEliminateOption}
         activeBlitzProbe={activeBlitzProbe}
         onAnswerBlitz={(picked) => void handleAnswerBlitz(picked)}
+        activeAudioOnlyMode={activeAudioOnlyMode}
+        onReplayAudioPrompt={speakCorePromptNow}
         onSwitchToFullCard={() => currentCard && setForceFullCardId(currentCard.id)}
         onStartDrag={handleStartDrag}
         onGuardClickCapture={handleGuardClickCapture}

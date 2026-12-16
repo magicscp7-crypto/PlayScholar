@@ -747,43 +747,63 @@ export function OverlayConfigModal({
                 <div className="flex flex-wrap gap-1.5 text-xs">
                   {(
                     [
-                      [
-                        "autoSwitchFullOnBreak",
-                        i18n.language.toLowerCase().startsWith("en")
-                          ? "Full Card on Break"
-                          : "空档/暂停自动切完整题",
-                      ],
+                      ...(focusPrefs.realtimeForm !== "full"
+                        ? ([
+                            [
+                              "autoSwitchFullOnBreak",
+                              i18n.language.toLowerCase().startsWith("en")
+                                ? "Full Card on Break"
+                                : "空档/暂停自动切完整题",
+                              i18n.language.toLowerCase().startsWith("en")
+                                ? "Switch back to full 4-option cards during pauses or safe breaks."
+                                : "暂停/回合制/空档期自动切回完整真题拿全额进度。",
+                            ],
+                          ] as const)
+                        : []),
                       [
                         "focusBurstEnabled",
                         i18n.language.toLowerCase().startsWith("en")
                           ? "Focus Burst (Alt+F)"
                           : "脉冲专注暗幕 (Alt+F)",
+                        i18n.language.toLowerCase().startsWith("en")
+                          ? "Center card with 92% solid dark backing and full-screen dimmer on pause or Alt+F."
+                          : "暂停或按 Alt+F 时居中显示 92% 实底卡片与全屏微压暗。",
                       ],
                       [
                         "focusContrast",
                         i18n.language.toLowerCase().startsWith("en")
                           ? "92% Solid Dark"
                           : "92% 高对比实底",
+                        i18n.language.toLowerCase().startsWith("en")
+                          ? "Keep 92% solid dark backing at all times to block busy backgrounds."
+                          : "平时也常驻 92% 深色实底，隔绝花哨背景干扰。",
                       ],
                       [
                         "glanceHighlight",
                         i18n.language.toLowerCase().startsWith("en")
                           ? "English Glance Highlight"
                           : "英语题眼高亮+锚点",
+                        i18n.language.toLowerCase().startsWith("en")
+                          ? "Bold core question, highlight NOT/EXCEPT traps, click sentences for reading anchors."
+                          : "加粗核心问句、标注 NOT/EXCEPT 陷阱词，点击句子打阅读锚点。",
                       ],
                       [
                         "autoReadQuestion",
                         i18n.language.toLowerCase().startsWith("en")
                           ? "Auto-Read Question"
                           : "切题自动读问句",
+                        i18n.language.toLowerCase().startsWith("en")
+                          ? "Read core English question once per new card (yields to Voice Loop)."
+                          : "切到新题自动轻声朗读核心英文问句（与语音循环不冲突）。",
                       ],
                     ] as const
-                  ).map(([key, lbl]) => {
+                  ).map(([key, lbl, tip]) => {
                     const active = Boolean(focusPrefs[key]);
                     return (
                       <button
                         key={key}
                         type="button"
+                        title={tip}
                         onClick={() => updateFocusPref(key, !active)}
                         className="rounded-md border px-2 py-1 text-[11px] transition"
                         style={{
