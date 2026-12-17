@@ -143,6 +143,13 @@ struct StudyStats {
     total_reviews: i64,
 }
 
+fn app_identifier() -> String {
+    option_env!("TAURI_CONFIG")
+        .and_then(|s| serde_json::from_str::<Value>(s).ok())
+        .and_then(|v| v["identifier"].as_str().map(str::to_owned))
+        .unwrap_or_else(|| "com.playscholar.app".to_owned())
+}
+
 fn resolve_db_path() -> Result<PathBuf, String> {
     let mut args = env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -172,7 +179,7 @@ fn resolve_db_path() -> Result<PathBuf, String> {
         let appdata = env::var("APPDATA")
             .map_err(|_| "APPDATA environment variable is not set".to_string())?;
         Ok(PathBuf::from(appdata)
-            .join("com.playscholar.app")
+            .join(app_identifier())
             .join("playscholar.db"))
     }
 
@@ -183,7 +190,7 @@ fn resolve_db_path() -> Result<PathBuf, String> {
         Ok(PathBuf::from(home)
             .join(".local")
             .join("share")
-            .join("com.playscholar.app")
+            .join(app_identifier())
             .join("playscholar.db"))
     }
 }
@@ -973,7 +980,12 @@ fn tool_get_study_stats(conn: &Connection, args: &Value) -> Result<Value, String
         }
     };
 
-    serde_json::to_value(stats).map_err(|e| e.to_string())
+    let mut out=serde_json::to_value(stats).map_err(|e|e.to_string())?;
+    if let Ok(today)=playscholar_lib::db::stats::summary(conn,scoped_deck){
+        out["today"]=serde_json::to_value(today).map_err(|e|e.to_string())?;
+        if let Ok(n)=conn.query_row("SELECT count(*) FROM actual_reviews r JOIN cards c ON c.id=r.card_id JOIN decks d ON d.id=c.deck_id WHERE (?1 IS NULL AND d.deck_kind='review') OR d.id=?1",[scoped_deck],|r|r.get::<_,i64>(0)){out["total_reviews"]=serde_json::json!(n);}
+    }
+    Ok(out)
 }
 
 fn tool_get_curriculum_overview(conn: &Connection, args: &Value) -> Result<Value, String> {
@@ -1105,6 +1117,18 @@ fn handle_rpc(conn: &mut Connection, line: &str) -> Option<Value> {
     Some(resp)
 }
 
+// Opening another client must not run desktop crash recovery on active sessions.
+fn prepare_database(conn: &Connection, path: &std::path::Path) -> Result<(), String> {
+    conn.execute_batch("PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;").map_err(|e| e.to_string())?;
+    let migrated:bool = conn.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='study_epoch')",[], |r|r.get(0)).map_err(|e|e.to_string())?;
+    if migrated { return Ok(()); }
+    if app_identifier()=="com.playscholar.preview2" && conn.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='cards')",[],|r|r.get::<_,bool>(0)).map_err(|e|e.to_string())? {
+        let backup=path.with_file_name(format!("before-stats-{}.db",Utc::now().timestamp_millis()));
+        conn.execute("VACUUM INTO ?1",[backup.to_string_lossy().as_ref()]).map_err(|e|e.to_string())?;
+    }
+    playscholar_lib::db::init_schema(conn)
+}
+
 fn main() {
     let db_path = match resolve_db_path() {
         Ok(p) => p,
@@ -1131,7 +1155,7 @@ fn main() {
         }
     };
 
-    if let Err(e) = playscholar_lib::db::init_schema(&conn) {
+    if let Err(e) = prepare_database(&conn,&db_path) {
         eprintln!("[playscholar-mcp] Failed to initialize schema: {e}");
         std::process::exit(1);
     }
@@ -1173,6 +1197,18 @@ mod tests {
         let conn = Connection::open_in_memory().expect("open in-memory db");
         playscholar_lib::db::init_schema(&conn).expect("init_schema");
         conn
+    }
+
+    #[test]
+    fn stats_client_does_not_end_active_timer() {
+        let db=Connection::open_in_memory().unwrap();
+        let path=std::path::Path::new(":memory:");
+        prepare_database(&db,path).unwrap();
+        playscholar_lib::db::stats::focus(&db,"timer","free",100,500,false).unwrap();
+        prepare_database(&db,path).unwrap();
+        assert!(!db.query_row("SELECT closed FROM study_sessions WHERE id='timer'",[],|r|r.get::<_,bool>(0)).unwrap());
+        let stats=tool_get_study_stats(&db,&json!({})).unwrap();
+        assert_eq!(stats["today"]["attempts"],0);
     }
 
     #[test]

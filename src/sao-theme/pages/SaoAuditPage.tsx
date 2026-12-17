@@ -1,3 +1,4 @@
+import { useReading } from "../../shared/study/activity";
 import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
@@ -111,6 +112,7 @@ export function SaoAuditPage({
     studyDepth: "exam",
   });
   const [previewImg, setPreviewImg] = useState<{ page: number; url: string } | null>(null);
+  useReading(activeDeckId,previewImg?.page);
 
   const flash = (msg: string) => {
     setNotice(msg);
@@ -1295,7 +1297,7 @@ export function SaoAuditPage({
           cancelLabel={isEn ? "Close" : "关闭"}
           onCancel={() => setPreviewImg(null)}
         >
-          <img src={previewImg.url} alt={`Page ${previewImg.page}`} className="max-h-[60vh] w-full object-contain" />
+          <img data-reading src={previewImg.url} alt={`Page ${previewImg.page}`} className="max-h-[60vh] w-full object-contain" />
         </SaoSystemAlert>
       )}
     </div>

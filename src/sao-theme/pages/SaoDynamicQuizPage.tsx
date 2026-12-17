@@ -1,3 +1,4 @@
+import { useAttempt, elapsed } from "../../shared/study/activity";
 import { useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { RichText } from "../../shared/components/RichText";
@@ -127,6 +128,7 @@ export function SaoDynamicQuizPage({
 
   const current = queue[0] ?? null;
 
+  const watch = useAttempt(current?.id);
   const handleSubmit = async (optIdx: number) => {
     if (!current || submitted) return;
     playSaoClick();
@@ -150,7 +152,8 @@ export function SaoDynamicQuizPage({
       isCorrect,
       confidence: "confident",
       rating: isCorrect ? 3 : 1,
-      elapsedMs: 4000,
+      trace:watch.current.sample(current.id,"dynamic",isCorrect),
+      elapsedMs: elapsed(watch.current.sample(current.id,"dynamic")),
       surface: "main",
       fsrsState: isCorrect ? 2 : 1,
       dueAt: new Date(Date.now() + (isCorrect ? 86400_000 : 3600_000)).toISOString(),

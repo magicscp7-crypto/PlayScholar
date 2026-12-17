@@ -90,6 +90,8 @@ export interface ProfileHotkeys {
 }
 
 export interface GameProfileRecord {
+  overlayLayout?: import("../ipc/overlay").OverlayThemeId | null;
+  allowCollapse?: boolean | null;
   id: string;
   name: string;
   archetype: ProfileArchetype;
@@ -132,6 +134,8 @@ export interface GamepadBindings {
 }
 
 export interface OverlayRuntimeState {
+  gate?:import("../components/TodoPanel").TaskGate|null;
+  policy?:import("../components/TodoPanel").Policy;
   visible: boolean;
   clickThrough: boolean;
   tempUnlocked: boolean;

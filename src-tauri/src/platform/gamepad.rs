@@ -313,6 +313,10 @@ mod imp {
 
                         if accumulated_play_ms >= target_ms {
                             accumulated_play_ms = 0;
+                            if state.policy.rest>0&&state.rounds>=state.policy.rest{
+                                app.state::<OverlayStore>().0.lock().unwrap().rounds=0;continue;
+                            }
+                            let exe=crate::platform::get_foreground_executable_with_pid();
                             let paused = send_emulator_pause_if_foreground(&state);
                             let updated = {
                                 let store = app.state::<OverlayStore>();
@@ -322,6 +326,8 @@ mod imp {
                                     guard.auto_pause_card_quota.max(1);
                                 guard.auto_pause_countdown_sec = None;
                                 guard.emulator_paused_by_us = paused;
+                                guard.paused_exe=exe;
+                                guard.gate=crate::db::todos::gate(&app,&guard,"pause");
                                 guard.clone()
                             };
                             emit_overlay_state(&app, &updated);
@@ -419,6 +425,7 @@ mod imp {
                             let mut guard = store.0.lock().unwrap_or_else(|e| e.into_inner());
                             let w = guard.emulator_paused_by_us;
                             guard.gamepad_study_mode = false;
+                            guard.gate=None;
                             guard.auto_pause_remaining_cards = 0;
                             guard.auto_pause_countdown_sec = None;
                             guard.emulator_paused_by_us = false;
@@ -446,8 +453,10 @@ mod imp {
                         let should_send_pause = if next_study {
                             state.auto_pause_on_study
                         } else {
-                            state.emulator_paused_by_us || state.auto_pause_on_study
+                            state.emulator_paused_by_us && state.paused_exe.is_some() && state.paused_exe==crate::platform::get_foreground_executable_with_pid()
                         };
+                        if !next_study&&state.gate.as_ref().is_some_and(|g|g.strength>0){continue}
+                        let selected_exe=crate::platform::get_foreground_executable_with_pid();
                         let pause_sent = if should_send_pause {
                             send_emulator_pause_if_foreground(&state)
                         } else {
@@ -460,6 +469,8 @@ mod imp {
                             guard.gamepad_study_mode = next_study;
                             guard.auto_pause_remaining_cards = 0;
                             guard.auto_pause_countdown_sec = None;
+                            guard.paused_exe=if next_study{selected_exe}else{None};
+                            guard.gate=None;
                             guard.emulator_paused_by_us = if next_study { pause_sent } else { false };
                             guard.clone()
                         };

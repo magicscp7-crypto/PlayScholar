@@ -1,3 +1,4 @@
+import { useExam } from "../../shared/study/activity";
 import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
@@ -192,6 +193,10 @@ export function MockExamPage({ decks, selectedDeckId, onRefreshAll }: MockExamPa
     return Boolean(ans.clozeCorrect);
   };
 
+  const exam = useExam(phase==="running",phase==="report",examCards,currentIdx,answers,c=>{
+    const a=answers[c.id];
+    return (c.cardType==="mcq"?a?.mcqChoice:a?.clozeCorrect)===undefined ? undefined : isCardCorrect(c,a);
+  });
   const report = useMemo(() => {
     if (phase !== "report") return null;
     const total = examCards.length;
@@ -269,7 +274,8 @@ export function MockExamPage({ decks, selectedDeckId, onRefreshAll }: MockExamPa
           reps: res.card.reps,
           lapses: res.card.lapses,
           lastReview: now.toISOString(),
-          elapsedMs: 2000,
+          elapsedMs: 0,
+          trace: {kind:"adjust",exam:exam.current.id},
           mode: "visual",
           profileId: "desktop_card",
           flagForReview: true,
@@ -295,7 +301,8 @@ export function MockExamPage({ decks, selectedDeckId, onRefreshAll }: MockExamPa
           reps: res.card.reps,
           lapses: res.card.lapses,
           lastReview: now.toISOString(),
-          elapsedMs: 2000,
+          elapsedMs: 0,
+          trace: {kind:"adjust",exam:exam.current.id},
           mode: "visual",
           profileId: "desktop_card",
           flagForReview: false,

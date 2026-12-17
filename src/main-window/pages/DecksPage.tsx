@@ -1532,7 +1532,7 @@ export function DecksPage({
                 <input
                   type="file"
                   multiple
-                  accept=".pdf,.pptx"
+                  accept=".pdf,.pptx,.docx,.md,.txt"
                   disabled={Boolean(uploadingSourceMsg)}
                   onChange={(e) => void handleUploadSourceCourseware(e)}
                   className="hidden"

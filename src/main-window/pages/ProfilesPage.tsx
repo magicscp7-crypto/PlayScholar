@@ -1,3 +1,5 @@
+import { profileLabel } from "../../shared/profileDisplay";
+import { ProfileLayoutField, LayoutScope } from "../../shared/components/ProfileLayoutField";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { listen } from "@tauri-apps/api/event";
@@ -78,7 +80,6 @@ import type {
   GamepadBindings,
   GameProfileRecord,
   OverlayRuntimeState,
-  ProfileArchetype,
   ProfileHotkeys,
   SafetyTier,
 } from "../../shared/types";
@@ -352,7 +353,7 @@ export function ProfilesPage({
   onRefreshProfiles,
   onOverlayStateChange,
 }: ProfilesPageProps) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
 
   const [selectedId, setSelectedId] = useState<string>(overlay.activeProfileId || "turn_based");
   const [draft, setDraft] = useState<GameProfileRecord | null>(null);
@@ -880,7 +881,7 @@ export function ProfilesPage({
     const custom: GameProfileRecord = {
       id: "",
       name: t("profilesPage.customProfileDefaultName"),
-      archetype: "action_bar",
+      archetype: "desktop_card",
       isBuiltin: false,
       processNames: [],
       x: 360,
@@ -1150,6 +1151,7 @@ export function ProfilesPage({
             </div>
           </div>
         </div>
+        <LayoutScope override={profiles.find((p) => p.id === overlay.activeProfileId)?.overlayLayout} />
         <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-5">
           {OVERLAY_THEME_PRESETS.map((preset) => {
             const active = overlayTheme === preset.id;
@@ -1254,14 +1256,14 @@ export function ProfilesPage({
                 <div>
                   <div className="flex items-center justify-between gap-1">
                     <span className="text-xs font-medium text-[var(--ps-text)]">
-                      {t(`profilesPage.overlayPresets.${preset.id}.name`)}
+                      {t(`overlayConfig.presets.${preset.id}.name`)}
                     </span>
                   </div>
                   <div
                     className="mt-0.5 font-mono text-[10px]"
                     style={{ color: active ? "var(--ps-accent)" : "var(--ps-text-muted)" }}
                   >
-                    {t(`profilesPage.overlayPresets.${preset.id}.tag`)}
+                    {t(`overlayConfig.presets.${preset.id}.tag`)}
                   </div>
                   <div className="mt-0.5 line-clamp-2 text-[10px] leading-snug text-[var(--ps-text-muted)]">
                     {t(`profilesPage.overlayPresets.${preset.id}.desc`)}
@@ -1306,12 +1308,7 @@ export function ProfilesPage({
           {profiles.map((p) => {
             const isSelected = p.id === draft.id;
             const isActive = p.id === overlay.activeProfileId;
-            const archetypeLabel =
-              p.archetype === "turn_based"
-                ? t("profilesPage.archetypeTurnBased")
-                : p.archetype === "action_bar"
-                  ? t("profilesPage.archetypeActionBar")
-                  : t("profilesPage.archetypeDesktopCard");
+            const layoutLabel = t(`overlayConfig.presets.${p.overlayLayout ?? overlayTheme}.name`);
             return (
               <button
                 key={p.id}
@@ -1331,7 +1328,7 @@ export function ProfilesPage({
                       fontWeight: isSelected ? 600 : 500,
                     }}
                   >
-                    {p.name}
+                    {profileLabel(p.id, p, i18n.language)}
                   </span>
                   {isActive && (
                     <span
@@ -1346,7 +1343,7 @@ export function ProfilesPage({
                   )}
                 </div>
                 <div className="truncate text-[10.5px] text-[var(--ps-text-muted)]">
-                  <span>{archetypeLabel}</span>
+                  <span>{layoutLabel}</span>
                   {p.processNames.length > 0 && (
                     <span className="font-mono"> · {p.processNames.slice(0, 2).join(", ")}</span>
                   )}
@@ -1363,7 +1360,7 @@ export function ProfilesPage({
             <div className="min-w-0 space-y-1">
               <div className="flex flex-wrap items-center gap-2">
                 <h2 className="truncate text-base font-semibold tracking-tight text-[var(--ps-text)]">
-                  {draft.name || t("profilesPage.customProfileDefaultName")}
+                  {profileLabel(draft.id, draft, i18n.language)}
                 </h2>
                 {draft.id === overlay.activeProfileId && (
                   <span
@@ -1379,11 +1376,7 @@ export function ProfilesPage({
               </div>
               <div className="flex flex-wrap items-center gap-2 text-[11px] text-[var(--ps-text-muted)]">
                 <span>
-                  {draft.archetype === "turn_based"
-                    ? t("profilesPage.archetypeTurnBased")
-                    : draft.archetype === "action_bar"
-                      ? t("profilesPage.archetypeActionBar")
-                      : t("profilesPage.archetypeDesktopCard")}
+                  {t(`overlayConfig.presets.${draft.overlayLayout ?? overlayTheme}.name`)}
                 </span>
                 <span>·</span>
                 <span className="font-mono">
@@ -1549,24 +1542,7 @@ export function ProfilesPage({
                       </option>
                     </select>
                   </div>
-                  <div>
-                    <label className="mb-1 block text-[11px] text-[var(--ps-text-secondary)]">
-                      {t("profilesPage.archetypeLabel")}
-                    </label>
-                    <select
-                      value={draft.archetype}
-                      onChange={(e) =>
-                        setDraft({ ...draft, archetype: e.target.value as ProfileArchetype })
-                      }
-                      className="w-full rounded-lg border border-[var(--ps-hairline-strong)] bg-[var(--ps-raised)] px-2.5 py-1.5 text-xs text-[var(--ps-text)] focus-visible:outline-none"
-                    >
-                      <option value="turn_based">{t("profilesPage.archetypeTurnBased")}</option>
-                      <option value="action_bar">{t("profilesPage.archetypeActionBar")}</option>
-                      <option value="desktop_card">
-                        {t("profilesPage.archetypeDesktopCard")}
-                      </option>
-                    </select>
-                  </div>
+                  <ProfileLayoutField profile={draft} globalLayout={overlayTheme} onChange={setDraft} />
                   <div>
                     <label className="mb-1 block text-[11px] text-[var(--ps-text-secondary)]">
                       {t("profilesPage.cardFilterLabel")}

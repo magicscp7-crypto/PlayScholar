@@ -273,7 +273,7 @@ export async function importFullBackupBase64(zipBase64: string): Promise<number>
   return invoke<number>("import_full_backup_base64", { zipBase64 });
 }
 
-export async function submitCardReview(input: SubmitReviewInput): Promise<CardRecord> {
+export async function submitCardReview(input: SubmitReviewInput & {trace?: Partial<import("../study/activity").Trace>}): Promise<CardRecord> {
   return invoke<CardRecord>("submit_card_review", { input });
 }
 

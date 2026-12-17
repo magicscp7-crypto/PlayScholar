@@ -77,6 +77,10 @@ pub struct GameProfileRecord {
     pub id: String,
     pub name: String,
     pub archetype: String,
+    #[serde(default)]
+    pub overlay_layout: Option<String>,
+    #[serde(default)]
+    pub allow_collapse: Option<bool>,
     pub is_builtin: bool,
     pub process_names: Vec<String>,
     pub x: i32,
@@ -155,6 +159,8 @@ pub fn init_profiles_table(conn: &Connection) -> Result<(), String> {
         Ok(())
     }
 
+    ensure_col(conn, "overlay_layout", "TEXT")?;
+    ensure_col(conn, "allow_collapse", "INTEGER")?;
     ensure_col(conn, "safety_tier", "TEXT NOT NULL DEFAULT 'online_strict'")?;
     ensure_col(conn, "emulator_pause_key", "TEXT NOT NULL DEFAULT 'F5'")?;
     ensure_col(conn, "auto_pause_on_study", "INTEGER NOT NULL DEFAULT 0")?;
@@ -231,6 +237,8 @@ fn default_profiles() -> Vec<GameProfileRecord> {
             id: "turn_based".to_string(),
             name: "回合制 / 策略卡牌 (Turn-Based)".to_string(),
             archetype: "turn_based".to_string(),
+            overlay_layout: None,
+            allow_collapse: None,
             is_builtin: true,
             process_names: vec!["Shadowverse.exe".to_string(), "Hearthstone.exe".to_string()],
             x: 32,
@@ -269,6 +277,8 @@ fn default_profiles() -> Vec<GameProfileRecord> {
             id: "action_bar".to_string(),
             name: "实时动作 / 竞技 MOBA (Action Bar)".to_string(),
             archetype: "action_bar".to_string(),
+            overlay_layout: None,
+            allow_collapse: None,
             is_builtin: true,
             process_names: vec!["dwrg.exe".to_string(), "League of Legends.exe".to_string()],
             x: 240,
@@ -307,6 +317,8 @@ fn default_profiles() -> Vec<GameProfileRecord> {
             id: "switch_emulator".to_string(),
             name: "Switch 模拟器 / Ryujinx (手柄盲操)".to_string(),
             archetype: "turn_based".to_string(),
+            overlay_layout: None,
+            allow_collapse: None,
             is_builtin: true,
             process_names: vec![
                 "Ryujinx.exe".to_string(),
@@ -351,6 +363,8 @@ fn default_profiles() -> Vec<GameProfileRecord> {
             id: "desktop_card".to_string(),
             name: "通用桌面 / 伴学模式 (Desktop)".to_string(),
             archetype: "desktop_card".to_string(),
+            overlay_layout: None,
+            allow_collapse: None,
             is_builtin: true,
             process_names: vec![],
             x: 60,
@@ -451,6 +465,8 @@ fn row_to_profile(row: &rusqlite::Row<'_>) -> rusqlite::Result<GameProfileRecord
         id: row.get(0)?,
         name: row.get(1)?,
         archetype: row.get(2)?,
+        overlay_layout: row.get(20)?,
+        allow_collapse: row.get(21)?,
         is_builtin: row.get::<_, i64>(3)? != 0,
         process_names,
         x: row.get(5)?,
@@ -482,7 +498,7 @@ pub fn query_all_profiles(conn: &Connection) -> Result<Vec<GameProfileRecord>, S
                     x, y, width, height, opacity, click_through_default,
                     hover_wakeup_ms, card_filter, hotkeys_json,
                     safety_tier, emulator_pause_key, auto_pause_on_study,
-                    dpad_realtime_enabled, auto_pause_interval_sec, auto_pause_card_quota
+                    dpad_realtime_enabled, auto_pause_interval_sec, auto_pause_card_quota, overlay_layout, allow_collapse
              FROM game_profiles
              ORDER BY is_builtin DESC, created_at ASC",
         )
@@ -507,7 +523,7 @@ pub fn find_profile_by_id(
                 x, y, width, height, opacity, click_through_default,
                 hover_wakeup_ms, card_filter, hotkeys_json,
                 safety_tier, emulator_pause_key, auto_pause_on_study,
-                dpad_realtime_enabled, auto_pause_interval_sec, auto_pause_card_quota
+                dpad_realtime_enabled, auto_pause_interval_sec, auto_pause_card_quota, overlay_layout, allow_collapse
          FROM game_profiles WHERE id = ?1",
         params![profile_id],
         row_to_profile,
@@ -559,7 +575,8 @@ pub fn upsert_game_profile(
                 opacity = ?8, click_through_default = ?9,
                 hover_wakeup_ms = ?10, card_filter = ?11, hotkeys_json = ?12,
                 safety_tier = ?13, emulator_pause_key = ?14, auto_pause_on_study = ?15,
-                dpad_realtime_enabled = ?16, auto_pause_interval_sec = ?17, auto_pause_card_quota = ?18
+                dpad_realtime_enabled = ?16, auto_pause_interval_sec = ?17, auto_pause_card_quota = ?18,
+                overlay_layout = ?20, allow_collapse = ?21
              WHERE id = ?19",
             params![
                 &profile.name,
@@ -580,7 +597,9 @@ pub fn upsert_game_profile(
                 if profile.dpad_realtime_enabled { 1 } else { 0 },
                 profile.auto_pause_interval_sec as i64,
                 profile.auto_pause_card_quota.max(1) as i64,
-                &id
+                &id,
+                &profile.overlay_layout,
+                profile.allow_collapse
             ],
         )
         .map_err(|e| e.to_string())?;
@@ -591,8 +610,8 @@ pub fn upsert_game_profile(
                 x, y, width, height, opacity, click_through_default,
                 hover_wakeup_ms, card_filter, hotkeys_json, created_at,
                 safety_tier, emulator_pause_key, auto_pause_on_study,
-                dpad_realtime_enabled, auto_pause_interval_sec, auto_pause_card_quota
-            ) VALUES (?1, ?2, ?3, 0, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)",
+                dpad_realtime_enabled, auto_pause_interval_sec, auto_pause_card_quota, overlay_layout, allow_collapse
+            ) VALUES (?1, ?2, ?3, 0, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22)",
             params![
                 &id,
                 &profile.name,
@@ -613,7 +632,9 @@ pub fn upsert_game_profile(
                 if profile.auto_pause_on_study { 1 } else { 0 },
                 if profile.dpad_realtime_enabled { 1 } else { 0 },
                 profile.auto_pause_interval_sec as i64,
-                profile.auto_pause_card_quota.max(1) as i64
+                profile.auto_pause_card_quota.max(1) as i64,
+                &profile.overlay_layout,
+                profile.allow_collapse
             ],
         )
         .map_err(|e| e.to_string())?;

@@ -850,6 +850,9 @@ pub(crate) fn restore_backup_zip_bytes(
         *conn_guard = new_conn;
     }
 
+    crate::pomodoro::restore(app);
+    if let Some(store)=app.try_state::<super::UndoStore>(){*store.0.lock().unwrap()=None;}
+    if let Some(store)=app.try_state::<crate::session_feedback::FeedbackStore>(){*store.tracker.lock().unwrap()=Default::default();}
     emit_data_changed(app);
     Ok(restored_files)
 }
@@ -981,6 +984,7 @@ mod tests {
         )
         .unwrap();
 
+        conn.execute("INSERT INTO study_goals VALUES ('goal1','Reading','deck_mastery','deck_sec',80,NULL,'today')", []).unwrap();
         let b64 = export_backup_archive_with(
             |snap_path| {
                 let snap_sql = snap_path.to_string_lossy().replace('\'', "''");
@@ -1021,6 +1025,10 @@ mod tests {
 
         let restored_conn = Connection::open(&restored_path).unwrap();
         init_schema(&restored_conn).unwrap();
+        let target:i64 = restored_conn.query_row(
+            "SELECT target_value FROM study_goals WHERE id='goal1' AND deadline_date IS NULL", [], |r| r.get(0)
+        ).unwrap();
+        assert_eq!(target,80);
 
         let deck_name: String = restored_conn
             .query_row("SELECT name FROM decks WHERE id = 'deck_sec'", [], |r| r.get(0))

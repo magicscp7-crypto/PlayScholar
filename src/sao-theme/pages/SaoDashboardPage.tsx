@@ -1,3 +1,8 @@
+import { StudyOverview } from "../../shared/study/Stats";
+import { showQuestion } from "../../shared/study/activity";
+import { PomodoroPill } from "../../shared/components/PomodoroPill";
+import { RewardsDrawer } from "../../shared/gamification/RewardsDrawer";
+import {TodoPanel} from "../../shared/components/TodoPanel";
 import { useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { RichText } from "../../shared/components/RichText";
@@ -13,6 +18,7 @@ import {
 } from "../../shared/types";
 import type { NavTab } from "../../main-window/tour/tourTypes";
 import { DailyStudySummaryPanel } from "../../main-window/components/DailyStudySummaryPanel";
+import { GoalTrackerPanel } from "../../main-window/components/GoalTrackerPanel";
 import { SaoLinkStartIcon, SaoSwordLearnIcon } from "../icons/SaoIcons";
 import { playSaoClick, playSaoConfirm, playSaoOpen } from "../sound";
 import {
@@ -26,6 +32,7 @@ import {
 } from "../components/SaoPrimitives";
 
 interface SaoDashboardPageProps {
+  profiles: import("../../shared/types").GameProfileRecord[];
   courses: CourseRecord[];
   decks: DeckRecord[];
   dueCards: CardRecord[];
@@ -34,12 +41,14 @@ interface SaoDashboardPageProps {
   onToggleOverlay: () => void;
   onNavigateTab: (tab: NavTab) => void;
   onStartCourseReview: (course: CourseRecord) => void;
+  onStartToday: () => void;
   onOpenOverlayLearn: (courseOrDeckId: string) => void;
   onQuickGrade: (card: CardRecord, grade: Grade) => Promise<void>;
   onDataChanged?: () => void;
 }
 
 export function SaoDashboardPage({
+  profiles,
   courses,
   decks,
   dueCards,
@@ -48,6 +57,7 @@ export function SaoDashboardPage({
   onToggleOverlay,
   onNavigateTab,
   onStartCourseReview,
+  onStartToday,
   onOpenOverlayLearn,
   onQuickGrade,
   onDataChanged,
@@ -153,12 +163,14 @@ export function SaoDashboardPage({
             </div>
             <p className="text-xs" style={{ color: "var(--sao-text-sub)" }}>
               {isEn
-                ? `${progress.dueCount} due today · ${completedLessons}/${totalLessons} micro-lessons · ${progress.reviewedToday} reviewed · ${progress.accuracyPct}% accuracy`
-                : `今日待复习 ${progress.dueCount} 张 · 初学微课 ${completedLessons}/${totalLessons} 节 · 今日已完成 ${progress.reviewedToday} 次 · 正确率 ${progress.accuracyPct}%`}
+                ? `${progress.dueCount} due today · ${completedLessons}/${totalLessons} micro-lessons · ${progress.reviewedToday} reviewed · ${progress.accuracyPct}% FSRS pass rate`
+                : `今日待复习 ${progress.dueCount} 张 · 初学微课 ${completedLessons}/${totalLessons} 节 · 今日复习 ${progress.reviewedToday} 次 · 累计通过率 ${progress.accuracyPct}%`}
             </p>
           </div>
 
           <div className="flex flex-wrap items-center gap-2.5">
+            <PomodoroPill overview />
+            <RewardsDrawer overview />
             <SaoActionBtn onClick={() => onNavigateTab("decks")}>
               {isEn ? "Import Deck" : "导入题库"}
             </SaoActionBtn>
@@ -180,6 +192,9 @@ export function SaoDashboardPage({
           </div>
         </div>
 
+        <StudyOverview decks={decks} courses={courses} sao />
+        <GoalTrackerPanel sao decks={decks} onStart={onStartToday} />
+        <TodoPanel overlay={overlay} profiles={profiles} />
         {/* 5 Telemetry Gauges (Dual-Track: Review + Learn) */}
         <div className="mt-5 grid grid-cols-2 gap-3 lg:grid-cols-5">
           {[
@@ -215,7 +230,7 @@ export function SaoDashboardPage({
               onClick: undefined as (() => void) | undefined,
             },
             {
-              label: isEn ? "Accuracy" : "复习正确率",
+              label: isEn ? "FSRS pass rate" : "复习通过率",
               val: `${progress.accuracyPct}%`,
               sub: isEn ? `${progress.totalReviews} reviews` : `累计 ${progress.totalReviews} 次`,
               tone: "green" as const,
@@ -560,6 +575,7 @@ export function SaoDashboardPage({
               return (
                 <div
                   key={card.id}
+                  ref={showQuestion(card.id)}
                   className="flex flex-col justify-between gap-3 border p-4"
                   style={{
                     borderColor: "var(--sao-border)",

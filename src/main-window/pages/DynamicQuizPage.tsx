@@ -1,3 +1,4 @@
+import { useAttempt, elapsed } from "../../shared/study/activity";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
@@ -128,7 +129,7 @@ export function DynamicQuizPage({
     result: MasteryEvaluationResult;
     isCorrect: boolean;
   } | null>(null);
-  const [questionStartedAt, setQuestionStartedAt] = useState(() => Date.now());
+
   const [savedStaticId, setSavedStaticId] = useState<string | null>(null);
   const [peekImgUrl, setPeekImgUrl] = useState<string | null>(null);
   const [showPeek, setShowPeek] = useState(false);
@@ -164,7 +165,7 @@ export function DynamicQuizPage({
     setRevealed(false);
     setLastEval(null);
     setConfidence("confident");
-    setQuestionStartedAt(Date.now());
+
     setSavedStaticId(null);
     setShowPeek(false);
     setPeekImgUrl(null);
@@ -301,6 +302,7 @@ export function DynamicQuizPage({
     await refreshState({ autoPrefetch: false, keepCurrent: false });
   };
 
+  const watch = useAttempt(activeQuestion?.id);
   const commitAttempt = useCallback(
     async (params: {
       isCorrect: boolean;
@@ -309,7 +311,8 @@ export function DynamicQuizPage({
     }) => {
       if (!activeQuestion || !currentUnit) return;
       const deck = decks.find((d) => d.id === activeQuestion.deckId);
-      const elapsedMs = Math.max(300, Math.min(300_000, Date.now() - questionStartedAt));
+      const trace=watch.current.sample(activeQuestion.id,"dynamic",params.isCorrect);
+      const elapsedMs=elapsed(trace);
       const diagnosedGap = !params.isCorrect
         ? activeQuestion.trapAnalysis ||
           (activeQuestion.cardType === "mcq" &&
@@ -342,6 +345,7 @@ export function DynamicQuizPage({
       });
 
       await submitDynamicAttempt({
+        trace,
         bufferId: activeQuestion.id,
         deckId: activeQuestion.deckId,
         kpId: activeQuestion.kpId,
@@ -386,7 +390,7 @@ export function DynamicQuizPage({
       activeQuestion,
       currentUnit,
       decks,
-      questionStartedAt,
+      watch,
       confidence,
       settings.enabledAngles,
       activeDeckIds,

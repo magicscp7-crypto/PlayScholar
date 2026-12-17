@@ -1,3 +1,4 @@
+import { whenReady } from "../shared/ipc/startup";
 import React from "react";
 import ReactDOM from "react-dom/client";
 import "../shared/i18n";
@@ -17,10 +18,12 @@ void subscribeFontSettingsChanged((next) => {
   void applyFonts(next);
 });
 
-ReactDOM.createRoot(document.getElementById("root")!).render(
-  <React.StrictMode>
-    <ErrorBoundary variant="main">
-      <App />
-    </ErrorBoundary>
-  </React.StrictMode>,
-);
+void whenReady().then(() => {
+  ReactDOM.createRoot(document.getElementById("root")!).render(
+    <React.StrictMode>
+      <ErrorBoundary variant="main">
+        <App />
+      </ErrorBoundary>
+    </React.StrictMode>,
+  );
+});

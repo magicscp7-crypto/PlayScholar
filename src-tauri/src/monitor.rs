@@ -69,31 +69,25 @@ pub fn spawn_background_monitor(app: AppHandle) {
                 {
                     let now = Instant::now();
                     let fb_store = app.state::<FeedbackStore>();
-                    let tracked_pid = {
-                        let mut tracker = fb_store.tracker.lock().unwrap_or_else(|e| e.into_inner());
-                        if let Some((ref exe_name, pid)) = fg_with_pid {
-                            tracker.on_foreground_game(exe_name, pid, now);
-                        }
-                        tracker.tracked_pid()
-                    };
-
-                    if let Some(pid) = tracked_pid {
-                        let alive = platform::is_process_alive(pid);
-                        if !alive {
-                            let cfg = fb_store
-                                .settings
-                                .lock()
-                                .unwrap_or_else(|e| e.into_inner())
-                                .clone();
-                            let report = {
-                                let mut tracker =
-                                    fb_store.tracker.lock().unwrap_or_else(|e| e.into_inner());
-                                tracker.check_process_exit(false, &cfg, now)
-                            };
-                            if let Some(report) = report {
-                                let _ = app.emit(GAME_SESSION_REPORT_EVENT, &report);
+                    let database=app.state::<DbState>();
+                    let cfg=fb_store.settings.lock().unwrap_or_else(|e|e.into_inner()).clone();
+                    let mut tracker=fb_store.tracker.lock().unwrap_or_else(|e|e.into_inner());
+                    let current=tracker.tracked_pid();
+                    let matched=fg_with_pid.as_ref().filter(|(name,pid)|{
+                        Some(*pid)!=current && !is_ignored_shell_exe(name) &&
+                        database.0.lock().ok().and_then(|conn|query_all_profiles(&conn).ok())
+                        .is_some_and(|profiles|profiles.iter().any(|p|p.process_names.iter().any(|n|n.trim().eq_ignore_ascii_case(name))))
+                    });
+                    let exit=current.is_some_and(|pid|!platform::is_process_alive(pid)||matched.is_some());
+                    if exit||matched.is_some()||(current.is_some()&&tick_count%240==0){
+                        let conn=database.0.lock().unwrap_or_else(|e|e.into_inner());
+                        if exit{
+                            if let Some(report)=tracker.close(&conn,&cfg,now){
+                                let _=app.emit(GAME_SESSION_REPORT_EVENT,&report);
                             }
                         }
+                        if let Some((exe_name,pid))=matched{tracker.on_foreground_game(exe_name,*pid,now)}
+                        if let Err(e)=tracker.persist(&conn,false,now){log::warn!("Game session: {e}")}
                     }
                 }
 

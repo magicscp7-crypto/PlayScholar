@@ -784,6 +784,7 @@ fn match_title_keywords(title: &str, keywords: &[String]) -> Option<String> {
 pub fn spawn_smart_trigger_monitor(app: AppHandle) {
     std::thread::spawn(move || {
         let mut sm = SmartTriggerStateMachine::default();
+        let mut match_seen=0u8;let mut match_left=0u8;let mut latched=false;
         let mut last_profile_id = String::new();
         let mut auto_shown = false;
         let mut auto_hushed = false;
@@ -803,6 +804,7 @@ pub fn spawn_smart_trigger_monitor(app: AppHandle) {
             };
 
             if active_profile_id != last_profile_id {
+                match_seen=0;match_left=0;latched=false;
                 last_profile_id = active_profile_id.clone();
                 sm.reset();
                 auto_shown = false;
@@ -935,10 +937,17 @@ pub fn spawn_smart_trigger_monitor(app: AppHandle) {
                             }
                         }
 
+                        let gate_policy=app.state::<OverlayStore>().0.lock().unwrap().policy.clone();
+                        let mut match_signal=false;
                         if cfg.ocr_enabled {
                             if let Ok(ocr) = platform::run_windows_offline_ocr(&bgra, cap_w, cap_h)
                             {
                                 if ocr.engine_available {
+                                    if gate_policy.post>0{
+                                      let words=if gate_policy.keywords.is_empty(){"胜利,失败,Victory,Defeat,结算,本局战绩,MVP,再来一局"}else{&gate_policy.keywords};
+                                      let positive=words.split([',','，']).map(str::trim).filter(|s|!s.is_empty()).map(str::to_string).collect::<Vec<_>>();
+                                      match_signal=match_ocr_keywords(&ocr.full_text,&ocr.words,&positive,&cfg.ocr_exclude_keywords).is_some();
+                                    }
                                     let snippet: String =
                                         ocr.full_text.chars().take(120).collect();
                                     last_ocr_snippet = snippet;
@@ -1001,6 +1010,7 @@ pub fn spawn_smart_trigger_monitor(app: AppHandle) {
 
                                 if let Some((dhash, luma, sat)) = fp {
                                     if matches_visual_sample(sample, dhash, luma, sat) {
+                                        if gate_policy.samples.split([',','，']).any(|v|v.trim()==sample.name&&!v.trim().is_empty()){match_signal=true}
                                         last_heavy_match = Some((
                                             "visual".to_string(),
                                             sample.name.clone(),
@@ -1011,10 +1021,16 @@ pub fn spawn_smart_trigger_monitor(app: AppHandle) {
                                 }
                             }
                         }
+                        if gate_policy.post>0{
+                           if match_signal{match_left=0;match_seen=match_seen.saturating_add(1);
+                             if match_seen>=2&&!latched{latched=true;crate::db::todos::post(&app,false)}
+                           }else{match_seen=0;match_left=match_left.saturating_add(1);if match_left>=2{latched=false}}
+                        }
                     }
                 }
             }
 
+            if app.state::<OverlayStore>().0.lock().unwrap().gate.is_some(){continue}
             // 3. Combine fast signals (Window Title & Idle) with heavy scan result
             let mut matched_source: Option<String> = None;
             let mut matched_keyword: Option<String> = None;

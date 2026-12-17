@@ -1,3 +1,4 @@
+import { useAttempt,useReading,practice } from "../../shared/study/activity";
 import { useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
@@ -758,6 +759,8 @@ export function SaoLearnPage({
   };
 
   const currentStep = steps[stepIdx] ?? null;
+  useReading(effectiveDeckId,activeLesson&&currentStep?.bodyMarkdown?currentStep.id:null);
+  const watch=useAttempt(currentStep?.id);
 
   const handleAdvanceStep = async () => {
     if (!currentStep) return;
@@ -1026,7 +1029,7 @@ export function SaoLearnPage({
             className="border p-4 text-sm leading-relaxed"
             style={{ borderColor: "var(--sao-border)", backgroundColor: "var(--sao-panel-elevated)", color: "var(--sao-text)" }}
           >
-            <RichText text={currentStep.bodyMarkdown || currentStep.microPrompt || currentStep.card?.question || ""} />
+            <div data-reading><RichText text={currentStep.bodyMarkdown || currentStep.microPrompt || currentStep.card?.question || ""} /></div>
           </div>
 
           {currentStep.workedExample && (
@@ -1053,6 +1056,8 @@ export function SaoLearnPage({
                       type="button"
                       onClick={() => {
                         playSaoClick();
+                        if(revealed)return;
+                        void practice({...watch.current.sample(currentStep.card?.id??"step:"+currentStep.id,"learn",corrIdx==null?undefined:isCorr),deck:effectiveDeckId,card:currentStep.card?.id});
                         setSelectedOpt(idx);
                         setRevealed(true);
                       }}

@@ -141,8 +141,8 @@ export function DailyStudySummaryPanel({
           title={isEn ? "Daily Study Debrief & Deep Analytics" : "每日学习总结与深度统计"}
           subtitle={
             isEn
-              ? "Unique cards, effective focus time, rating distribution, 14-day accuracy curve & toughest cards"
-              : "独立卡数、有效专注时长、四档评分结构、14 日量效双曲线与今日顽固错题诊断"
+              ? "Unique cards, FSRS answer time, rating distribution, 14-day pass rate & toughest cards"
+              : "独立卡数、复习作答时长、四档评分结构、14 日量效双曲线与今日顽固错题诊断"
           }
           right={<SaoTabs items={tabItems} activeId={tab} onSelect={setTab} />}
         />
@@ -154,8 +154,8 @@ export function DailyStudySummaryPanel({
             </h2>
             <p className="mt-0.5 text-xs" style={{ color: textSub }}>
               {isEn
-                ? "Unique cards, effective focus time, rating breakdown, 14-day trend & toughest cards"
-                : "独立卡数、有效专注时长、四档评分结构、14 日量效趋势与今日顽固错题"}
+                ? "Unique cards, FSRS answer time, rating breakdown, 14-day trend & toughest cards"
+                : "独立卡数、复习作答时长、四档评分结构、14 日量效趋势与今日顽固错题"}
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-1 rounded-lg border p-1" style={{ borderColor: borderCol }}>
@@ -186,7 +186,7 @@ export function DailyStudySummaryPanel({
           <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
             <div className={cardBg}>
               <div className="text-[11px]" style={{ color: textMuted }}>
-                {isEn ? "Unique Cards Today" : "今日独立卡数"}
+                {isEn ? "Distinct FSRS cards" : "今日独立复习卡数"}
               </div>
               <div className="mt-1 flex items-baseline justify-between gap-2">
                 <span className="font-mono text-2xl font-bold tabular-nums" style={{ color: textMain }}>
@@ -214,7 +214,7 @@ export function DailyStudySummaryPanel({
 
             <div className={cardBg}>
               <div className="text-[11px]" style={{ color: textMuted }}>
-                {isEn ? "Effective Focus Time" : "今日有效专注时长"}
+                {isEn ? "FSRS answer time" : "复习作答时长"}
               </div>
               <div className="mt-1 flex items-baseline justify-between gap-2">
                 <span className="font-mono text-xl font-bold tabular-nums" style={{ color: textMain }}>
@@ -237,14 +237,14 @@ export function DailyStudySummaryPanel({
 
             <div className={cardBg}>
               <div className="text-[11px]" style={{ color: textMuted }}>
-                {isEn ? "Today Accuracy" : "今日复习通过率"}
+                {isEn ? "Today’s FSRS pass rate" : "今日复习通过率"}
               </div>
               <div className="mt-1 flex items-baseline justify-between gap-2">
                 <span className="font-mono text-2xl font-bold tabular-nums" style={{ color: accentGreen }}>
                   {summary.todayAttempts > 0 ? `${summary.todayAccuracyPct}%` : "--"}
                 </span>
                 <span className="font-mono text-[10px]" style={{ color: textSub }}>
-                  MCQ {summary.mcqAttemptsToday > 0 ? `${summary.mcqAccuracyPct}%` : "--"} · Cloze{" "}
+                  {isEn?"MCQ":"选择题"} {summary.mcqAttemptsToday > 0 ? `${summary.mcqAccuracyPct}%` : "--"} · {isEn?"Cloze":"填空题"}{" "}
                   {summary.clozeAttemptsToday > 0 ? `${summary.clozeAccuracyPct}%` : "--"}
                 </span>
               </div>
@@ -347,10 +347,10 @@ export function DailyStudySummaryPanel({
             <div className={`${cardBg} lg:col-span-7`}>
               <div className="mb-2 flex items-center justify-between text-xs">
                 <span className="font-medium" style={{ color: textMain }}>
-                  {isEn ? "24-Hour Focus Rhythm (Today)" : "今日 24 小时专注时段分布"}
+                  {isEn ? "Reviews by hour (today)" : "今日复习时段分布"}
                 </span>
                 <span className="font-mono text-[10px]" style={{ color: textMuted }}>
-                  {isEn ? "Hover bars for hourly accuracy" : "悬停柱体查看各时段通过率"}
+                  {isEn ? "Hover bars for hourly pass rate" : "悬停柱体查看各时段通过率"}
                 </span>
               </div>
               <div className="flex h-24 items-end gap-1 pt-2">
@@ -379,7 +379,7 @@ export function DailyStudySummaryPanel({
                           }}
                           title={
                             isEn
-                              ? `${String(pt.hour).padStart(2, "0")}:00 — ${pt.attempts} attempts (${pt.accuracyPct}% acc)`
+                              ? `${String(pt.hour).padStart(2, "0")}:00 — ${pt.attempts} attempts (${pt.accuracyPct}% passed)`
                               : `${String(pt.hour).padStart(2, "0")}:00 — 作答 ${pt.attempts} 次（通过率 ${pt.accuracyPct}%）`
                           }
                         />
@@ -440,10 +440,10 @@ export function DailyStudySummaryPanel({
           <div className={`${cardBg} lg:col-span-7`}>
             <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-xs">
               <span className="font-medium" style={{ color: textMain }}>
-                {isEn ? "14-Day Volume & Accuracy Curve" : "近 14 日刷题量与通过率双趋势"}
+                {isEn ? "14-Day Review Volume & Pass Rate" : "近 14 日刷题量与通过率双趋势"}
               </span>
               <span className="font-mono text-[10px]" style={{ color: textMuted }}>
-                {isEn ? "Bars = attempts · Line = accuracy %" : "柱形 = 作答数 · 折线 = 通过率%"}
+                {isEn ? "Bars = attempts · Line = pass rate %" : "柱形 = 作答数 · 折线 = 通过率%"}
               </span>
             </div>
             <div className="relative h-36 w-full pt-2">
@@ -472,7 +472,7 @@ export function DailyStudySummaryPanel({
                           }}
                           title={
                             isEn
-                              ? `${pt.date}: ${pt.distinctCards} unique (${pt.attempts} attempts), ${pt.accuracyPct}% acc, ${pt.studyMinutes}m`
+                              ? `${pt.date}: ${pt.distinctCards} unique (${pt.attempts} attempts), ${pt.accuracyPct}% passed, ${pt.studyMinutes}m`
                               : `${pt.date}：${pt.distinctCards} 张独立卡（${pt.attempts} 次）· 通过率 ${pt.accuracyPct}% · ${pt.studyMinutes} 分钟`
                           }
                         />
@@ -556,7 +556,7 @@ export function DailyStudySummaryPanel({
         <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
           <div className={`${cardBg} space-y-3 lg:col-span-4`}>
             <div className="text-xs font-medium" style={{ color: textMain }}>
-              {isEn ? "Accuracy & Speed by Card Type" : "今日分题型表现对比"}
+              {isEn ? "FSRS Pass Rate & Speed by Card Type" : "今日分题型表现对比"}
             </div>
             {[
               {

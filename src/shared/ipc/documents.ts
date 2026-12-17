@@ -27,6 +27,7 @@ export interface AiSettings {
   visionApiKey: string;
   visionModel: string;
   chunkSize: number;
+  externalParserKind?: string;
   externalParserUrl: string;
   externalParserApiKey: string;
   activeProfileId: string;
@@ -64,6 +65,7 @@ export interface KnowledgePointRecord {
   category: string;
   title: string;
   summary: string;
+  sourcePages?: [number,string][];
   sourceExcerpt: string;
   status: "active" | "ignored" | string;
   groundingStatus: "verified" | "weak" | "vision" | "unverified" | string;
@@ -146,6 +148,7 @@ export async function createDocumentWithPages(params: {
   filename: string;
   fileType: string;
   pages: PageUploadInput[];
+  replaceId?:string;
 }): Promise<DocumentRecord> {
   return invoke<DocumentRecord>("create_document_with_pages", params);
 }

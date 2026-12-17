@@ -1,3 +1,10 @@
+import { StudyOverview, GameResult } from "../shared/study/Stats";
+import { finishVisible,showQuestion,answerVisible,elapsed } from "../shared/study/activity";
+import { useDesktopPet } from "../shared/gamification/DesktopPet";
+import { profileLabel } from "../shared/profileDisplay";
+import {RewardsDrawer} from "../shared/gamification/RewardsDrawer";
+import {PomodoroPill} from "../shared/components/PomodoroPill";
+import {TodoPanel} from "../shared/components/TodoPanel";
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
@@ -100,6 +107,7 @@ import {
 import { OverlayConfigModal } from "./components/OverlayConfigModal";
 import { StudyAnalyticsPanel } from "./components/StudyAnalyticsPanel";
 import { DailyStudySummaryPanel } from "./components/DailyStudySummaryPanel";
+import { GoalTrackerPanel } from "./components/GoalTrackerPanel";
 import { listGameProfiles, subscribeProfilesChanged } from "../shared/ipc/profiles";
 import { subscribeGameSessionReport, type GameSessionReport } from "../shared/ipc/feedback";
 import {
@@ -170,6 +178,7 @@ interface AppWorkspaceProps {
 
 function AppWorkspace({ activeTab, setActiveTab }: AppWorkspaceProps) {
   const { t, i18n } = useTranslation();
+  useDesktopPet();
   const { startTour, activeTourId } = useTour();
 
   const [themeSettings, setThemeSettings] = useState<ThemeSettings>(loadThemeSettings);
@@ -631,10 +640,12 @@ function AppWorkspace({ activeTab, setActiveTab }: AppWorkspaceProps) {
       crunchMode: deck?.crunchMode,
       examDaysRemaining: computeExamDaysRemaining(deck?.examDate ?? null),
     });
-    const startedAt = revealedQuickCards[card.id] ?? Date.now() - 2500;
-    const elapsedMs = Math.max(300, Math.min(180_000, Date.now() - startedAt));
+    const picked=quickMcqSelection[card.id];
+    const trace=answerVisible(card.id,deck?.learningMode==="vocab"?"vocab":"review",picked==null?undefined:picked===card.correctOptionIndex);
+    const elapsedMs=elapsed(trace);
 
     await submitCardReview({
+      trace,
       cardId: card.id,
       rating: grade,
       fsrsState: res.card.state,
@@ -653,6 +664,7 @@ function AppWorkspace({ activeTab, setActiveTab }: AppWorkspaceProps) {
       flagForReview: grade === Rating.Again,
       burySiblings: !(deck?.crunchMode ?? false),
     });
+    finishVisible(card.id,trace.id);
     setRevealedQuickCards((prev) => {
       const next = { ...prev };
       delete next[card.id];
@@ -788,6 +800,14 @@ function AppWorkspace({ activeTab, setActiveTab }: AppWorkspaceProps) {
       color: "var(--ps-negative)",
     },
   ];
+
+  const startToday = async () => {
+    await Promise.all([saveOverlayDeckIds([]), saveOverlayCardFilter("all"), saveOverlayStudyMode("static")]);
+    setOverlayDeckIds([]);
+    setOverlayCardFilter("all");
+    setOverlayStudyMode("static");
+    if (!overlay.visible) await handleToggleOverlay();
+  };
 
   const handleStartCourseReview = (course: CourseRecord) => {
     const reviewId = course.reviewDeckId || course.id;
@@ -974,6 +994,7 @@ function AppWorkspace({ activeTab, setActiveTab }: AppWorkspaceProps) {
           }
           onOverlayChanged={setOverlay}
           onStartCourseReview={handleStartCourseReview}
+          onStartToday={startToday}
           onOpenOverlayLearn={(id) => void handleOpenOverlayLearn(id)}
           onQuickGrade={handleQuickFsrsGrade}
           onDataChanged={() => void refreshData()}
@@ -1174,6 +1195,7 @@ function AppWorkspace({ activeTab, setActiveTab }: AppWorkspaceProps) {
           >
             <span className="text-sm font-medium">{currentTabTitle}</span>
             <div className="flex items-center gap-2">
+              <PomodoroPill/><RewardsDrawer/>
               {overlay.visible && (
                 <button
                   onClick={() =>
@@ -1224,6 +1246,8 @@ function AppWorkspace({ activeTab, setActiveTab }: AppWorkspaceProps) {
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2.5">
+                  <PomodoroPill overview />
+                  <RewardsDrawer overview />
                   {overlay.visible && (
                     <button
                       type="button"
@@ -1259,6 +1283,9 @@ function AppWorkspace({ activeTab, setActiveTab }: AppWorkspaceProps) {
                 </div>
               </div>
 
+              <StudyOverview decks={decks} courses={courses} />
+              <GoalTrackerPanel decks={decks} onStart={startToday} />
+              <TodoPanel overlay={overlay} profiles={profiles} />
               {resetNotice && (
                 <div
                   className="rounded-lg border px-4 py-2.5 text-xs"
@@ -1633,13 +1660,13 @@ function AppWorkspace({ activeTab, setActiveTab }: AppWorkspaceProps) {
                               value={p.id}
                               style={{ backgroundColor: "var(--ps-card)", color: "var(--ps-text)" }}
                             >
-                              {p.name}
+                              {profileLabel(p.id, p, i18n.language)}
                             </option>
                           ))}
                         </select>
                       ) : (
                         <span className="truncate font-medium" style={{ color: "var(--ps-text)" }}>
-                          {activeProfile?.name ?? overlay.activeProfileId}
+                          {profileLabel(overlay.activeProfileId, activeProfile, i18n.language)}
                         </span>
                       )}
                     </div>
@@ -1975,6 +2002,7 @@ function AppWorkspace({ activeTab, setActiveTab }: AppWorkspaceProps) {
                       return (
                         <div
                           key={card.id}
+                          ref={showQuestion(card.id)}
                           className="px-5 py-4"
                           style={{ borderColor: "var(--ps-hairline)" }}
                         >
@@ -2218,6 +2246,7 @@ function AppWorkspace({ activeTab, setActiveTab }: AppWorkspaceProps) {
       <ManualBridgeModal />
       <ClassicStreamProgressPill />
       <OverlayConfigModal
+        layoutOverride={activeProfile?.overlayLayout}
         open={showOverlayConfig}
         decks={decks}
         overlayDeckIds={overlayDeckIds}
@@ -2381,12 +2410,7 @@ function AppWorkspace({ activeTab, setActiveTab }: AppWorkspaceProps) {
             className="mt-1.5 text-xs leading-relaxed tabular-nums"
             style={{ color: "var(--ps-text-secondary)" }}
           >
-            {t("mainApp.sessionReport.summary", {
-              game: sessionReport.displayName,
-              min: sessionReport.durationMin,
-              total: sessionReport.reviewedCount,
-              acc: sessionReport.accuracyPct,
-            })}
+            <GameResult report={sessionReport} />
           </p>
           {sessionReport.wrongCount > 0 && (
             <div className="mt-2.5 flex justify-end">

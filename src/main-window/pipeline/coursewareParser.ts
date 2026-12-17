@@ -1,7 +1,9 @@
 import { invoke } from "@tauri-apps/api/core";
+import {tryExternalParserEnrichment,type ParserOptions} from "./external";
+import {readColumns,wordText,textPages} from "./semanticChunker";
 import JSZip from "jszip";
 import * as pdfjsLib from "pdfjs-dist";
-import type { AiSettings, PageUploadInput } from "../../shared/ipc/documents";
+import type { PageUploadInput } from "../../shared/ipc/documents";
 import { isTauriRuntime } from "../../shared/ipc/overlay";
 
 // Configure pdf.js worker via Vite asset URL (zero CDN / offline-ready)
@@ -87,11 +89,7 @@ export async function parsePdfBytes(
       const page = await pdf.getPage(pageNum);
       try {
         const textContent = await page.getTextContent();
-        const rawText = textContent.items
-          .map((item) => ("str" in item ? item.str : ""))
-          .join(" ")
-          .replace(/\s+/g, " ")
-          .trim();
+        const rawText = readColumns(textContent.items.filter(i=>"str" in i));
 
         // Render crisp slide image (~1080px wide) for multimodal vision & source-page peek
         const baseViewport = page.getViewport({ scale: 1.0 });
@@ -241,62 +239,11 @@ export async function parsePptxFile(
  * Optional External High-Precision Parser hook (Docling Serve / MinerU / Custom HTTP).
  * Merges high-accuracy Markdown/formula text per page while keeping local slide screenshots.
  */
-async function tryExternalParserEnrichment(
-  file: File,
-  pages: PageUploadInput[],
-  settings?: Pick<AiSettings, "externalParserUrl" | "externalParserApiKey">,
-): Promise<PageUploadInput[]> {
-  const endpoint = settings?.externalParserUrl?.trim();
-  if (!endpoint) return pages;
-
-  try {
-    const form = new FormData();
-    form.append("files", file, file.name);
-    form.append("file", file, file.name);
-
-    const headers: Record<string, string> = {};
-    if (settings?.externalParserApiKey?.trim()) {
-      headers.Authorization = `Bearer ${settings.externalParserApiKey.trim()}`;
-    }
-
-    const resp = await fetch(endpoint, { method: "POST", headers, body: form });
-    if (!resp.ok) return pages;
-    const data = (await resp.json()) as Record<string, unknown>;
-
-    // Format A: { pages: [{ pageNumber | page_number | page_idx, rawText | text | markdown }] }
-    if (Array.isArray(data.pages)) {
-      const byPage = new Map<number, string>();
-      for (const item of data.pages as Record<string, unknown>[]) {
-        const pn = Number(item.pageNumber ?? item.page_number ?? (typeof item.page_idx === "number" ? item.page_idx + 1 : 0));
-        const txt = String(item.rawText ?? item.text ?? item.markdown ?? "").trim();
-        if (pn > 0 && txt) byPage.set(pn, txt);
-      }
-      if (byPage.size > 0) {
-        return pages.map((p) => {
-          const better = byPage.get(p.pageNumber);
-          return better ? { ...p, rawText: better, needsVision: false } : p;
-        });
-      }
-    }
-
-    // Format B: Docling Serve { document: { md_content: "..." } }
-    const docObj = data.document as Record<string, unknown> | undefined;
-    const mdContent = typeof docObj?.md_content === "string" ? docObj.md_content : null;
-    if (mdContent && pages.length === 1) {
-      return [{ ...pages[0], rawText: mdContent.trim(), needsVision: false }];
-    }
-  } catch {
-    // External parser is optional; keep local parsed pages on any network error
-  }
-
-  return pages;
-}
-
 export async function parseCoursewareFile(
   file: File,
   onProgress?: (current: number, total: number) => void,
-  aiSettings?: Pick<AiSettings, "externalParserUrl" | "externalParserApiKey">,
-): Promise<{ fileType: "pdf" | "pptx"; pages: PageUploadInput[] }> {
+  aiSettings?: ParserOptions,
+): Promise<{ fileType: "pdf" | "pptx" | "docx" | "txt" | "md"; pages: PageUploadInput[] }> {
   const lower = file.name.toLowerCase();
   if (lower.endsWith(".pdf")) {
     const pages = await parsePdfFile(file, onProgress);
@@ -308,5 +255,13 @@ export async function parseCoursewareFile(
     const enriched = await tryExternalParserEnrichment(file, pages, aiSettings);
     return { fileType: "pptx", pages: enriched };
   }
-  throw new Error("Unsupported file format. Please upload .pdf or .pptx.");
+  const fileType=lower.split(".").pop();
+  if(fileType==="docx"||fileType==="md"||fileType==="txt"){
+    const text=fileType==="docx"?wordText(await (await JSZip.loadAsync(file)).file("word/document.xml")!.async("string")):await file.text();
+    const pages=textPages(text);
+    if(!pages.length)throw Error("Empty document / 文档无可读文本");
+    onProgress?.(pages.length,pages.length);
+    return {fileType,pages};
+  }
+  throw Error("PDF · PPTX · DOCX · Markdown · TXT");
 }

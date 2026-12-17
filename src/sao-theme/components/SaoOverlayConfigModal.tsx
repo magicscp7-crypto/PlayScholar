@@ -1,6 +1,9 @@
+import { LayoutScope } from "../../shared/components/ProfileLayoutField";
+import { GoalWidgetSetting } from "../../shared/goals/GoalWidget";
 import { useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
+  OVERLAY_THEME_PRESETS,
   loadOverlayCurriculumPrefs,
   loadOverlayFocusPrefs,
   saveOverlayCurriculumPrefs,
@@ -30,6 +33,7 @@ interface SaoOverlayConfigModalProps {
   overlayOrderMode: StudyOrderMode;
   overlayCardFilter: CardFilter;
   overlayStudyMode: OverlayStudyMode;
+  layoutOverride?: OverlayThemeId | null;
   overlayTheme: OverlayThemeId;
   overlaySessionGoal: SessionGoalValue;
   overlayStyleMode: OverlayStyleMode;
@@ -50,6 +54,7 @@ export function SaoOverlayConfigModal({
   overlayOrderMode,
   overlayCardFilter,
   overlayStudyMode,
+  layoutOverride,
   overlayTheme,
   overlaySessionGoal,
   overlayStyleMode,
@@ -274,25 +279,18 @@ export function SaoOverlayConfigModal({
         {/* Layout Form Factor */}
         <div className="space-y-1.5">
           <div className="text-[11px] font-medium" style={{ color: "var(--sao-text)" }}>
-            {isEn ? "Layout Size" : "悬浮窗尺寸形态"}
+            {t("profilesPage.overlayLayoutTitle")}
           </div>
+          <LayoutScope override={layoutOverride} />
           <div className="flex flex-wrap gap-2">
-            {(
-              [
-                ["compact_card", isEn ? "Compact" : "紧凑卡片"],
-                ["wide_banner", isEn ? "Wide Banner" : "宽幅横条"],
-                ["narrow_sidebar", isEn ? "Sidebar" : "窄侧栏"],
-                ["subtitle_ticker", isEn ? "Subtitle" : "字幕条"],
-                ["focus_reading", isEn ? "Focus" : "专注阅读"],
-              ] as const
-            ).map(([val, lbl]) => (
+            {OVERLAY_THEME_PRESETS.map(({ id, widthPx }) => (
               <SaoActionBtn
-                key={val}
+                key={id}
                 size="sm"
-                variant={overlayTheme === val ? "primary" : "default"}
-                onClick={() => onChangeOverlayTheme(val)}
+                variant={overlayTheme === id ? "primary" : "default"}
+                onClick={() => onChangeOverlayTheme(id)}
               >
-                {lbl}
+                {t(`overlayConfig.presets.${id}.name`)} · {widthPx}px
               </SaoActionBtn>
             ))}
           </div>
@@ -482,6 +480,7 @@ export function SaoOverlayConfigModal({
 
           <div className="space-y-1.5">
             <div className="text-[11px] font-medium" style={{ color: "var(--sao-text)" }}>
+              <GoalWidgetSetting />
               {isEn ? "Session Goal" : "单次目标"}
             </div>
             <div className="flex flex-wrap gap-1.5">

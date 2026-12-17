@@ -348,6 +348,19 @@ export const OVERLAY_THEME_PRESETS: OverlayThemePreset[] = [
   },
 ];
 
+export function resolveOverlayLayout(
+  globalLayout: OverlayThemeId,
+  profileLayout?: OverlayThemeId | null,
+): OverlayThemePreset {
+  return OVERLAY_THEME_PRESETS.find((p) => p.id === profileLayout)
+    ?? OVERLAY_THEME_PRESETS.find((p) => p.id === globalLayout)
+    ?? OVERLAY_THEME_PRESETS[0];
+}
+
+export function optionColumns(layout: OverlayThemeId) {
+  return layout === "subtitle_ticker" ? "grid-cols-4" : layout === "wide_banner" ? "grid-cols-2" : "grid-cols-1";
+}
+
 const OVERLAY_THEME_STORAGE_KEY = "playscholar_overlay_layout_id";
 export const OVERLAY_THEME_CHANGED_EVENT = "playscholar://overlay-theme-changed";
 

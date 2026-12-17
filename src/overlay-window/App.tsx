@@ -1,3 +1,9 @@
+import {StudyStrip} from "../shared/study/Stats";
+import { useAttempt,elapsed,practice,useReading } from "../shared/study/activity";
+import {RewardsDrawer} from "../shared/gamification/RewardsDrawer";
+import {PomodoroPill} from "../shared/components/PomodoroPill";
+import {fitInterval} from "../shared/study/intervalPicker";
+import { GoalWidget } from "../shared/goals/GoalWidget";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { listen } from "@tauri-apps/api/event";
@@ -107,6 +113,8 @@ import {
   loadOverlaySessionGoal,
   loadOverlayStudyMode,
   loadOverlayThemeId,
+  resolveOverlayLayout,
+  optionColumns,
   loadStudyLanguagePrefs,
   notifyCardReviewed,
   saveOverlayCardFilter,
@@ -322,7 +330,7 @@ export function OverlayApp() {
   const overlayVisibleRef = useRef(false);
   const lastAutoPrefetchAtRef = useRef(0);
   const staticSinceDynamicRef = useRef(0);
-  const [overlayTheme, setOverlayTheme] = useState<OverlayThemeId>(loadOverlayThemeId);
+  const [globalLayout, setOverlayTheme] = useState<OverlayThemeId>(loadOverlayThemeId);
   const [sessionGoal, setSessionGoal] = useState<SessionGoalValue>(loadOverlaySessionGoal);
   const [sessionReviewedCount, setSessionReviewedCount] = useState(0);
   const [sessionGoalToast, setSessionGoalToast] = useState(false);
@@ -715,6 +723,7 @@ export function OverlayApp() {
       sortedStatic = sortDueCardsByExamPriority(due, d);
     }
 
+    sortedStatic=await fitInterval(sortedStatic,overlay.policy?.seconds);
     let combinedQueue: CardRecord[];
     const nextCurrMeta = new Map<
       string,
@@ -770,7 +779,7 @@ export function OverlayApp() {
     setDueCards(finalQueue);
     setScopeProgress(nextScopeProg);
     setStats(s);
-  }, [cardFilter, overlayDeckIds, orderMode, overlayStudyMode, curriculumPrefs, t]);
+  }, [cardFilter, overlayDeckIds, orderMode, overlayStudyMode, curriculumPrefs, overlay.policy?.seconds, t]);
 
   const refreshQueueRef = useRef(refreshQueue);
   useEffect(() => {
@@ -989,6 +998,8 @@ export function OverlayApp() {
       DEFAULT_GAME_PROFILES.find((p) => p.id === overlay.activeProfileId) ??
       DEFAULT_GAME_PROFILES[0];
     return {
+      overlayLayout: null,
+      allowCollapse: null,
       id: fallback.id,
       name: fallback.id,
       archetype: fallback.archetype,
@@ -1097,6 +1108,7 @@ export function OverlayApp() {
   }, [overlay.hoverAwake, capsuleCollapsed]);
 
   const currentCard = dueCards[0] ?? null;
+  const watch=useAttempt(currentCard?curriculumMetaRef.current.get(currentCard.id)?.step.id??currentCard.id:undefined,overlay.visible&&!overlay.panicHidden&&!capsuleCollapsed&&!activeVocabDeck,true);
   useEffect(() => {
     currentCardIdRef.current = currentCard?.id ?? null;
     setShowBeat1InReveal(false);
@@ -1131,8 +1143,10 @@ export function OverlayApp() {
     }
   }, [effectivelyUnlocked]);
 
-  const isActionBar = currentProfile.archetype === "action_bar";
-  const isTurnBased = currentProfile.archetype === "turn_based";
+  const layout = resolveOverlayLayout(globalLayout, currentProfile.overlayLayout);
+  const overlayTheme = layout.id;
+  const allowCollapse = currentProfile.allowCollapse ?? currentProfile.archetype === "turn_based";
+  useEffect(() => { setCapsuleCollapsed(false); }, [allowCollapse, overlay.activeProfileId]);
 
   const hudOpacity = Math.min(1, Math.max(0.25, overlay.opacity ?? currentProfile.opacity ?? 0.68));
   const hudBackgroundStyle = useMemo(
@@ -1229,7 +1243,7 @@ export function OverlayApp() {
       const nextCombo = comboRef.current + 1;
       comboRef.current = nextCombo;
       setCombo(nextCombo);
-      setSessionReviewedCount((c) => c + 1);
+
       currentCardIdRef.current = null;
       resetCardUi();
       void notifyCardReviewed().then(setOverlay);
@@ -1244,7 +1258,8 @@ export function OverlayApp() {
       pendingReviewRef.current = null;
       const deck = decks.find((d) => d.id === card.deckId);
       const now = new Date();
-      const elapsedMs = Math.max(200, Date.now() - cardStartedAt);
+      const trace=watch.current.sample(card.id,curriculumMetaRef.current.has(card.id)?"learn":"review",selectedOption==null?undefined:selectedOption===card.correctOptionIndex,"overlay");
+      const elapsedMs=elapsed(trace);
 
       const dynMeta = overlayStudyMode !== "static" ? dynamicMetaRef.current.get(card.id) : undefined;
       if (dynMeta) {
@@ -1322,13 +1337,12 @@ export function OverlayApp() {
         const nextCombo = isCorrect ? comboRef.current + 1 : 0;
         comboRef.current = nextCombo;
         setCombo(nextCombo);
-        if (isCorrect) {
-          setSessionReviewedCount((c) => c + 1);
-        }
+
         resetCardUi();
 
         suppressDataChangedUntilRef.current = Date.now() + 1000;
         await submitDynamicAttempt({
+          trace,
           bufferId: dynMeta.buffer.id,
           deckId: dynMeta.buffer.deckId,
           kpId: dynMeta.buffer.kpId,
@@ -1365,7 +1379,8 @@ export function OverlayApp() {
           misconceptionsJson: JSON.stringify(evalRes.misconceptions),
         });
 
-        void recordGameSessionReview(isCorrect);
+        setSessionReviewedCount((c)=>c+1);
+      void recordGameSessionReview(isCorrect);
         void triggerGamepadRumble(
           isCorrect ? (nextCombo > 0 && nextCombo % 5 === 0 ? "combo" : "correct") : "wrong",
         );
@@ -1420,13 +1435,12 @@ export function OverlayApp() {
       const nextCombo = isCorrect ? comboRef.current + 1 : 0;
       comboRef.current = nextCombo;
       setCombo(nextCombo);
-      if (isCorrect) {
-        setSessionReviewedCount((c) => c + 1);
-      }
+
       resetCardUi();
 
       suppressDataChangedUntilRef.current = Date.now() + 1000;
       await submitCardReview({
+        trace,
         cardId: card.id,
         rating: grade,
         fsrsState: res.card.state,
@@ -1452,6 +1466,7 @@ export function OverlayApp() {
         await completeCurriculumStepAndMaybeLesson(currMeta);
       }
 
+      setSessionReviewedCount((c)=>c+1);
       void recordGameSessionReview(isCorrect);
       void triggerGamepadRumble(
         isCorrect ? (nextCombo > 0 && nextCombo % 5 === 0 ? "combo" : "correct") : "wrong",
@@ -1963,6 +1978,7 @@ export function OverlayApp() {
     undoInFlightRef.current = true;
     try {
       const restored = await undoLastReview(snap.card.id);
+      if(overlay.gamepadStudyMode && overlay.autoPauseIntervalSec>0)void import("@tauri-apps/api/core").then(({invoke})=>invoke("todo_command",{op:"undo_card",value:{}}));
       clearUndoWindow();
       pendingReviewRef.current = null;
       if (overlayStudyMode === "mixed") {
@@ -2006,7 +2022,7 @@ export function OverlayApp() {
     onPanic: () => {},
   });
 
-  const isWideBanner = overlayTheme === "wide_banner" || (overlayTheme === "compact_card" && isActionBar);
+  const isWideBanner = overlayTheme === "wide_banner";
   const isNarrowSidebar = overlayTheme === "narrow_sidebar";
   const isSubtitleTicker = overlayTheme === "subtitle_ticker";
   const isFocusReading = overlayTheme === "focus_reading";
@@ -2055,7 +2071,7 @@ export function OverlayApp() {
     (focusPrefs.focusBurstEnabled &&
       (overlay.emulatorPausedByUs || overlay.gamepadStudyMode));
   const isInSafeBreak =
-    isTurnBased ||
+    currentProfile.archetype === "turn_based" ||
     focusBurstActive ||
     Boolean(smartTriggerStatus?.autoShown) ||
     !overlay.clickThrough;
@@ -2152,8 +2168,9 @@ export function OverlayApp() {
       const card = currentCard;
       if (!card || !activeBlitzProbe) return;
       const now = new Date();
-      const elapsedMs = Math.max(200, Date.now() - cardStartedAt);
       const isCorrect = pickedIdx === activeBlitzProbe.correctIndex;
+      const trace=watch.current.sample(card.id,"review",isCorrect,"overlay");
+      const elapsedMs=elapsed(trace);
       const grade: Grade = isCorrect ? Rating.Good : Rating.Again;
       const deck = decks.find((d) => d.id === card.deckId);
       const res = scheduleCardReview(cardRecordToFsrs(card), grade, now, {
@@ -2193,13 +2210,12 @@ export function OverlayApp() {
       const nextCombo = isCorrect ? comboRef.current + 1 : 0;
       comboRef.current = nextCombo;
       setCombo(nextCombo);
-      if (isCorrect) {
-        setSessionReviewedCount((c) => c + 1);
-      }
+
       resetCardUi();
 
       suppressDataChangedUntilRef.current = Date.now() + 1000;
       await submitCardReview({
+        trace,
         cardId: card.id,
         rating: grade,
         fsrsState: res.card.state,
@@ -2220,6 +2236,7 @@ export function OverlayApp() {
         blitzHalfCleared: isCorrect,
       });
 
+      setSessionReviewedCount((c)=>c+1);
       void recordGameSessionReview(isCorrect);
       void triggerGamepadRumble(isCorrect ? "correct" : "wrong");
       void notifyCardReviewed().then(setOverlay);
@@ -2288,6 +2305,15 @@ export function OverlayApp() {
         currentCurrMeta.step.stepType === "rescue_teach"),
   );
   const teachStep = currentCurrMeta?.step;
+  useReading(currentCard?.deckId,isTeachStep&&overlay.visible&&!overlay.panicHidden&&!capsuleCollapsed?teachStep?.id:null,true);
+  const microRecorded=useRef("");
+  useEffect(()=>{
+    if(teachMicroPickedIdx==null||!teachStep?.microOptions?.length||!currentCard||!isTeachStep)return;
+    if(microRecorded.current===watch.current.id)return;
+    microRecorded.current=watch.current.id;
+    const event=watch.current.sample("step:"+teachStep.id,"learn",teachStep.microAnswerIdx==null?undefined:teachStep.microAnswerIdx===teachMicroPickedIdx,"overlay");
+    void practice({...event,deck:currentCard.deckId}).then(()=>setSessionReviewedCount(c=>c+1));
+  },[teachMicroPickedIdx]);
   const teachSupportAvail = useMemo(() => {
     if (!isTeachStep || !teachStep) {
       return {
@@ -2442,7 +2468,7 @@ export function OverlayApp() {
   actionRef.current = {
     onChoice: (idx: number) => {
       if (!overlay.visible || overlay.panicHidden || !currentCard) return;
-      if (isTurnBased && capsuleCollapsed) {
+      if (allowCollapse && capsuleCollapsed) {
         setCapsuleCollapsed(false);
         return;
       }
@@ -2485,7 +2511,7 @@ export function OverlayApp() {
     },
     onCycle: (delta: number) => {
       if (!overlay.visible || overlay.panicHidden || !currentCard) return;
-      if (isTurnBased && capsuleCollapsed) {
+      if (allowCollapse && capsuleCollapsed) {
         setCapsuleCollapsed(false);
         return;
       }
@@ -2531,7 +2557,7 @@ export function OverlayApp() {
     },
     onFlipOrConfirm: () => {
       if (!overlay.visible || overlay.panicHidden) return;
-      if (isTurnBased && capsuleCollapsed) {
+      if (allowCollapse && capsuleCollapsed) {
         setCapsuleCollapsed(false);
         return;
       }
@@ -2725,15 +2751,10 @@ export function OverlayApp() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [overlay.visible, overlay.panicHidden, effectivelyUnlocked, lastReview]);
 
-  const layoutTargetWidth = isWideBanner
-    ? 776
-    : isSubtitleTicker
-      ? 696
-      : isFocusReading
-        ? 556
-        : isNarrowSidebar
-          ? 308
-          : 412;
+  const layoutTargetWidth = (allowCollapse && capsuleCollapsed && currentCard && !activeVocabDeck
+    ? Math.min(layout.widthPx, 384)
+    : layout.widthPx) + 16;
+
 
   // Auto-fit overlay logical width & height to show the full card without any scrollbar
   useEffect(() => {
@@ -2766,6 +2787,11 @@ export function OverlayApp() {
     };
   }, [
     layoutTargetWidth,
+    overlay.activeProfileId,
+    overlay.visible,
+    activeVocabDeck?.id,
+    themeSettings,
+    currentProfile,
     overlayTheme,
     capsuleCollapsed,
     moreMenuOpen,
@@ -2903,7 +2929,8 @@ export function OverlayApp() {
               : null
         }
         effectivelyUnlocked={effectivelyUnlocked}
-        isTurnBased={isTurnBased}
+        roundCount={sessionReviewedCount}
+        allowCollapse={allowCollapse}
         capsuleCollapsed={capsuleCollapsed}
         onExpandCapsule={() => setCapsuleCollapsed(false)}
         onCollapseCapsule={() => setCapsuleCollapsed(true)}
@@ -2974,8 +3001,8 @@ export function OverlayApp() {
     );
   }
 
-  // Archetype 1 Collapsed Capsule Mode (Turn-Based Games)
-  if (isTurnBased && capsuleCollapsed && currentCard) {
+  // Collapsing is independent of the selected layout.
+  if (allowCollapse && capsuleCollapsed && currentCard) {
     return (
       <div className="box-border flex h-screen w-full items-start justify-center p-1">
         <div
@@ -2984,7 +3011,7 @@ export function OverlayApp() {
           onClickCapture={handleGuardClickCapture}
           onMouseDown={handleStartDrag}
           style={hudBackgroundStyle}
-          className={`ps-hud-surface ${isActionBar ? "ps-hud-surface--flat" : ""} flex w-full max-w-sm cursor-grab items-center justify-between gap-2 rounded-full px-3.5 py-2 active:cursor-grabbing`}
+          className={`ps-hud-surface ${isWideBanner ? "ps-hud-surface--flat" : ""} flex w-full max-w-sm cursor-grab items-center justify-between gap-2 rounded-full px-3.5 py-2 active:cursor-grabbing`}
         >
           <span className="ps-hud-text truncate text-[13px] text-[#F3F5F8]">
             <RichText
@@ -3023,10 +3050,11 @@ export function OverlayApp() {
     <div className="box-border flex min-h-screen w-full items-start justify-center overflow-hidden p-1">
       <div
         ref={cardRef}
+        data-reading={isTeachStep?"":undefined}
         onClickCapture={handleGuardClickCapture}
         onWheel={handleWheelCycle}
         style={hudBackgroundStyle}
-        className={`ps-hud-surface ${isActionBar ? "ps-hud-surface--flat" : ""} relative flex w-full flex-col transition-[opacity,transform] duration-150 ${
+        className={`ps-hud-surface ${isWideBanner ? "ps-hud-surface--flat" : ""} relative flex w-full flex-col transition-[opacity,transform] duration-150 ${
           isWideBanner
             ? "max-w-[760px] rounded-xl px-4 py-2.5"
             : isSubtitleTicker
@@ -3034,8 +3062,8 @@ export function OverlayApp() {
               : isFocusReading
                 ? "max-w-[540px] rounded-2xl p-4"
                 : isNarrowSidebar
-                  ? "max-w-[292px] rounded-xl p-2.5"
-                  : "max-w-[396px] rounded-2xl p-3.5"
+                  ? "max-w-[295px] rounded-xl p-2.5"
+                  : "max-w-[400px] rounded-2xl p-3.5"
         }`}
       >
         {/* Minimal 2px HUD XP Progress Bar */}
@@ -3046,6 +3074,7 @@ export function OverlayApp() {
           />
         </div>
 
+        <StudyStrip count={sessionReviewedCount} />
         {/* Single-Row Adaptive Header */}
         <div
           className={`${isSubtitleTicker ? "mb-1.5" : "mb-2"} flex shrink-0 items-center justify-between gap-2 text-[11px] text-zinc-300`}
@@ -3064,6 +3093,7 @@ export function OverlayApp() {
             >
               {progressDisplay.badgeText}
             </span>
+            {overlay.visible && <><GoalWidget /><PomodoroPill hud/><RewardsDrawer hud/></>}
             {voiceLoopActive && voiceSettings.voiceStyle === "shadowing" && shadowPhaseLabel ? (
               <span className="inline-flex min-w-0 max-w-[220px] items-center gap-1 truncate rounded bg-sky-500/20 px-1.5 py-0.5 text-[11px] tabular-nums text-sky-200">
                 {voicePhase?.icon === "mic" ? (
@@ -3136,7 +3166,7 @@ export function OverlayApp() {
                 {t("overlay.unlockedPill")}
               </span>
             )}
-            {isTurnBased && (
+            {allowCollapse && (
               <button
                 onClick={() => setCapsuleCollapsed(true)}
                 className="rounded p-1 hover:bg-white/10"
@@ -4103,13 +4133,7 @@ export function OverlayApp() {
                   </div>
                 ) : (
                   <div
-                    className={`grid ${
-                      isSubtitleTicker
-                        ? "grid-cols-4 gap-1"
-                        : isWideBanner
-                          ? "grid-cols-2 gap-1.5"
-                          : "grid-cols-1 gap-1.5"
-                    }`}
+                    className={`grid ${optionColumns(overlayTheme)} ${isSubtitleTicker ? "gap-1" : "gap-1.5"}`}
                   >
                     {optionOrder.map((origIdx, dispIdx) => {
                       const opt = currentCard.options?.[origIdx] ?? "";

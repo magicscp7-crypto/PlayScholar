@@ -1,3 +1,5 @@
+import { LayoutScope } from "../../shared/components/ProfileLayoutField";
+import { GoalWidgetSetting } from "../../shared/goals/GoalWidget";
 import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Check, Gamepad2, Settings2, X } from "lucide-react";
@@ -27,6 +29,7 @@ interface OverlayConfigModalProps {
   overlayStudyMode: OverlayStudyMode;
   overlayOrderMode: StudyOrderMode;
   overlayCardFilter: CardFilter;
+  layoutOverride?: OverlayThemeId | null;
   overlayTheme: OverlayThemeId;
   sessionGoal: SessionGoalValue;
   mixedStaticPerDynamic: number;
@@ -49,6 +52,7 @@ export function OverlayConfigModal({
   overlayStudyMode,
   overlayOrderMode,
   overlayCardFilter,
+  layoutOverride,
   overlayTheme,
   sessionGoal,
   mixedStaticPerDynamic,
@@ -903,8 +907,9 @@ export function OverlayConfigModal({
             style={{ borderTop: "1px solid var(--ps-hairline)" }}
           >
             <span className="block text-xs font-medium">
-              {t("overlayConfig.overlayLayout")}
+              {t("profilesPage.overlayLayoutTitle")}
             </span>
+            <LayoutScope override={layoutOverride} />
             <div className="grid grid-cols-2 gap-2">
               {OVERLAY_THEME_PRESETS.map((preset) => {
                 const active = overlayTheme === preset.id;
@@ -949,6 +954,7 @@ export function OverlayConfigModal({
             </div>
           </section>
 
+          <GoalWidgetSetting />
           {/* 4. Session Micro-Goal */}
           <section
             className="space-y-2 pt-4"

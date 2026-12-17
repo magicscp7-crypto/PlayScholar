@@ -1,3 +1,4 @@
+import { GameResult } from "../shared/study/Stats";
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
@@ -114,6 +115,7 @@ export interface SaoAppShellProps {
   onResetOverlayPos: () => void;
   onOverlayChanged: (next: OverlayRuntimeState) => void;
   onStartCourseReview: (course: CourseRecord) => void;
+  onStartToday: () => void;
   onOpenOverlayLearn: (deckOrCourseId: string) => void;
   onQuickGrade: (card: CardRecord, grade: Grade) => Promise<void>;
   onDataChanged: () => void;
@@ -331,6 +333,7 @@ export function SaoAppShell(props: SaoAppShellProps) {
       {/* Right Main Holographic Stage */}
       <div className="relative z-10 flex min-w-0 flex-1 flex-col gap-3">
         <SaoStatusBar
+          overview={props.activeTab === "dashboard"}
           activeTabLabel={tabLabelMap[props.activeTab] ?? t("appName")}
           progress={props.progress}
           runtimeInfo={props.runtimeInfo}
@@ -354,6 +357,7 @@ export function SaoAppShell(props: SaoAppShellProps) {
         <main className="flex-1 overflow-y-auto px-2 py-1">
           {props.activeTab === "dashboard" ? (
             <SaoDashboardPage
+              profiles={props.profiles}
               courses={props.courses}
               decks={props.decks}
               dueCards={props.dueCards}
@@ -362,6 +366,7 @@ export function SaoAppShell(props: SaoAppShellProps) {
               onToggleOverlay={props.onToggleOverlay}
               onNavigateTab={props.setActiveTab}
               onStartCourseReview={props.onStartCourseReview}
+              onStartToday={props.onStartToday}
               onOpenOverlayLearn={props.onOpenOverlayLearn}
               onQuickGrade={props.onQuickGrade}
               onDataChanged={props.onDataChanged}
@@ -426,6 +431,7 @@ export function SaoAppShell(props: SaoAppShellProps) {
                 />
               ) : props.activeTab === "profiles" ? (
                 <SaoProfilesPage
+                  globalLayout={props.overlayTheme}
                   profiles={props.profiles}
                   overlay={props.overlay}
                   onOverlayChanged={props.onOverlayChanged}
@@ -448,6 +454,7 @@ export function SaoAppShell(props: SaoAppShellProps) {
       {/* SAO Overlay Config Modal */}
       {showOverlayConfig && (
         <SaoOverlayConfigModal
+          layoutOverride={props.profiles.find((p) => p.id === props.overlay.activeProfileId)?.overlayLayout}
           decks={props.decks}
           overlayDeckIds={props.overlayDeckIds}
           overlayOrderMode={props.overlayOrderMode}
@@ -644,12 +651,7 @@ export function SaoAppShell(props: SaoAppShellProps) {
                 </button>
               </div>
               <p className="leading-relaxed" style={{ color: "var(--sao-text)" }}>
-                {t("mainApp.sessionReport.summary", {
-                  game: props.sessionReport.displayName,
-                  min: props.sessionReport.durationMin,
-                  total: props.sessionReport.reviewedCount,
-                  acc: props.sessionReport.accuracyPct,
-                })}
+                <GameResult report={props.sessionReport} />
               </p>
               {props.sessionReport.wrongCount > 0 && (
                 <div className="flex justify-end">

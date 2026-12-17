@@ -23,6 +23,9 @@ pub fn bind_profile_hotkeys(
 ) -> Vec<String> {
     let gs = app.global_shortcut();
     let _ = gs.unregister_all();
+    if !panic_hidden && app.state::<OverlayStore>().0.try_lock().is_ok_and(|g|g.policy.post>0){
+       let _=gs.on_shortcut("Control+Shift+F9",|a,_,event|if event.state()==ShortcutState::Pressed{crate::db::todos::post(a,true)});
+    }
 
     if !overlay_visible && !panic_hidden {
         return Vec::new();

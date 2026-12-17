@@ -1,3 +1,5 @@
+import {ReadingOption} from "../../shared/study/Stats";
+import {ParserPresets} from "../../main-window/components/ParserPresets";
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { loadAiStreamEnabled, saveAiStreamEnabled } from "../../shared/ai/llmClient";
@@ -341,7 +343,7 @@ export function SaoSettingsPage({
 
   return (
     <div className="sao-animate-enter mx-auto max-w-[1120px] space-y-5">
-      {/* Header & Tabs */}
+      <ReadingOption />
       <SaoHoloPanel className="space-y-4 p-5">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
@@ -568,6 +570,7 @@ export function SaoSettingsPage({
                   : "可选接入 MinerU / Docling 等高精度 PDF 解析服务，以及每次 AI 盘点的分页切片大小"
               }
             />
+            <ParserPresets value={ai} change={setAi}/>
             <div className="grid grid-cols-1 gap-3 text-xs sm:grid-cols-3">
               <div>
                 <label className="mb-1 block" style={{ color: "var(--sao-text-sub)" }}>

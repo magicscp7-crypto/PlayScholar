@@ -13,6 +13,7 @@ export interface FeedbackSettings {
 }
 
 export interface GameSessionReport {
+  studyMs:number;elapsedMs:number;mastered:number;improved:number;
   exeName: string;
   displayName: string;
   durationMin: number;

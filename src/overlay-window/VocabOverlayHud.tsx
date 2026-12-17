@@ -1,3 +1,5 @@
+import {StudyStrip} from "../shared/study/Stats";
+import { useAttempt,elapsed,practice,record } from "../shared/study/activity";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import {
@@ -29,6 +31,7 @@ import {
   notifyCardReviewed,
   setOverlayClickThrough,
   triggerPanicMode,
+  optionColumns,
   type OverlayThemeId,
 } from "../shared/ipc/overlay";
 import type { SaoVariant } from "../shared/preferences/theme";
@@ -77,7 +80,7 @@ interface VocabOverlayHudProps {
 }
 
 type UndoAction =
-  | { kind: "review"; card: CardRecord; queueIdx: number; wasSnowball: boolean }
+  | { kind: "review"; card: CardRecord; queueIdx: number; wasSnowball: boolean; attemptId:string }
   | { kind: "suspend"; card: CardRecord; queueIdx: number };
 
 const DRILL_MODE_TABS: { id: VocabDrillMode; label: string }[] = [
@@ -102,6 +105,7 @@ export function VocabOverlayHud({
   );
   const [allDeckCards, setAllDeckCards] = useState<CardRecord[]>([]);
   const [queue, setQueue] = useState<CardRecord[]>([]);
+  const [roundCount,round]=useState(0);
   const [queueIdx, setQueueIdx] = useState(0);
   const [learnedNewToday, setLearnedNewToday] = useState(0);
   const [dueReviewTotal, setDueReviewTotal] = useState(0);
@@ -123,7 +127,7 @@ export function VocabOverlayHud({
 
   // Track cards that already failed once in this session so snowball retries don't double-penalize FSRS
   const snowballCardIdsRef = useRef<Set<string>>(new Set());
-  const cardShownAtRef = useRef<number>(Date.now());
+
   const undoTimerRef = useRef<number | null>(null);
   const lastSpokenCardKeyRef = useRef<string>("");
 
@@ -184,6 +188,7 @@ export function VocabOverlayHud({
   }, [loadVocabDeck]);
 
   const currentCard = queue[queueIdx] ?? null;
+  const watch=useAttempt(currentCard?.id+":"+queueIdx,overlay.visible&&!overlay.panicHidden,true);
   const currentMeta = useMemo(
     () => (currentCard ? parseVocabCardMeta(currentCard) : null),
     [currentCard],
@@ -243,7 +248,7 @@ export function VocabOverlayHud({
     const key = `${currentCard.id}:${queueIdx}`;
     if (lastSpokenCardKeyRef.current === key) return;
     lastSpokenCardKeyRef.current = key;
-    cardShownAtRef.current = Date.now();
+
     void handlePlayHeadword();
   }, [currentCard, queueIdx, overlay.visible, overlay.panicHidden, handlePlayHeadword]);
 
@@ -273,7 +278,8 @@ export function VocabOverlayHud({
 
   const submitVocabGrade = useCallback(
     async (card: CardRecord, grade: Grade, isMcqFlow: boolean) => {
-      const elapsedMs = Math.max(200, Date.now() - cardShownAtRef.current);
+      const trace={...watch.current.sample(card.id,"vocab",isMcqFlow?grade!==Rating.Again:undefined,"overlay"),deck:card.deckId,card:card.id,rating:grade};
+      const elapsedMs=elapsed(trace);
       const isSnowballRetry = snowballCardIdsRef.current.has(card.id);
       const isWrong = grade === Rating.Again;
 
@@ -296,6 +302,7 @@ export function VocabOverlayHud({
         const nextCard = scheduled.card;
         try {
           await submitCardReview({
+            trace,
             cardId: card.id,
             rating: grade,
             fsrsState: nextCard.state,
@@ -324,7 +331,10 @@ export function VocabOverlayHud({
         }
       }
 
+      if(isSnowballRetry)await practice(trace);
+      round(n=>n+1);
       scheduleUndoClear({
+        attemptId:trace.id,
         kind: "review",
         card,
         queueIdx,
@@ -404,6 +414,8 @@ export function VocabOverlayHud({
       return;
     }
 
+    round(n=>Math.max(0,n-1));
+    if (undoAction.wasSnowball)await record({op:"undo",id:undoAction.attemptId,start:0,end:0});
     if (!undoAction.wasSnowball) {
       try {
         await undoLastReview(undoAction.card.id);
@@ -579,7 +591,7 @@ export function VocabOverlayHud({
 
   const progressPct =
     queue.length > 0 ? Math.min(100, Math.round((queueIdx / queue.length) * 100)) : 100;
-  const isWideLayout = overlayTheme === "wide_banner" || overlayTheme === "focus_reading";
+
 
   const accentText = isSao ? "text-[var(--sao-cyan)]" : "text-[var(--ps-hud-accent)]";
   const accentBg = isSao
@@ -588,6 +600,7 @@ export function VocabOverlayHud({
 
   const hudBody = (
     <div className="flex w-full flex-col overflow-hidden select-none">
+      <StudyStrip count={roundCount} />
       {/* Top Header & Progress */}
       <div
         data-tauri-drag-region
@@ -814,7 +827,7 @@ export function VocabOverlayHud({
 
             {/* Instant 4-Choice MCQ Options (2x2 in banner/focus, 1-col in compact/sidebar) */}
             {(effectiveMode === "mcq" || effectiveMode === "listen") && mcqSet && (
-              <div className={`grid gap-1.5 ${isWideLayout ? "grid-cols-2" : "grid-cols-1"}`}>
+              <div className={`grid gap-1.5 ${optionColumns(overlayTheme)}`}>
                 {mcqSet.options.map((opt, idx) => {
                   const isCorrect = idx === mcqSet.correctIndex;
                   const isSelected = idx === selectedOption;

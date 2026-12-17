@@ -1,3 +1,4 @@
+import { useExam } from "../../shared/study/activity";
 import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { RichText } from "../../shared/components/RichText";
@@ -98,6 +99,7 @@ export function SaoMockExamPage({
     return { correct, total: examCards.length, pct, wrongCards };
   }, [examCards, answers]);
 
+  useExam(running,finished,examCards,currentIdx,answers,c=>answers[c.id]===undefined?undefined:isCardCorrect(c));
   const current = examCards[currentIdx] ?? null;
 
   return (

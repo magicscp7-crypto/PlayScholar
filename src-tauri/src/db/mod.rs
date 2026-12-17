@@ -2,6 +2,11 @@ pub mod backup;
 pub mod curriculum;
 pub mod documents;
 pub mod dynamic;
+pub mod goals;
+pub mod stats;
+pub mod gamification;
+pub mod todos;
+pub mod sources;
 pub mod profiles;
 
 use chrono::{Duration, Local, NaiveDate, TimeZone, Utc};
@@ -163,6 +168,8 @@ pub struct UpsertCardInput {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SubmitReviewInput {
+    #[serde(default)]
+    pub trace: stats::Trace,
     pub card_id: String,
     pub rating: i64,
     pub fsrs_state: i64,
@@ -242,7 +249,7 @@ pub(crate) fn emit_data_changed(app: &AppHandle) {
 
 static NEXT_ID_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-fn generate_id(prefix: &str) -> String {
+pub(crate) fn generate_id(prefix: &str) -> String {
     let ts = Utc::now().timestamp_nanos_opt().unwrap_or_default();
     let seq = NEXT_ID_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     format!("{prefix}_{ts:x}_{seq:x}")
@@ -272,7 +279,12 @@ pub fn init_db(app: &AppHandle) -> Result<Connection, String> {
     fs::create_dir_all(&app_dir).map_err(|e| format!("Failed to create app_data_dir: {e}"))?;
 
     let db_path = app_dir.join("playscholar.db");
-    let conn = Connection::open(db_path).map_err(|e| format!("SQLite open failed: {e}"))?;
+    let existed=db_path.exists();
+    let conn = Connection::open(&db_path).map_err(|e| format!("SQLite open failed: {e}"))?;
+    if existed && app.config().identifier=="com.playscholar.preview2" && !conn.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='study_epoch')",[],|r|r.get::<_,bool>(0)).map_err(|e|e.to_string())? {
+        let backup=app_dir.join(format!("before-stats-{}.db",Utc::now().timestamp_millis()));
+        conn.execute("VACUUM INTO ?1",[backup.to_string_lossy().as_ref()]).map_err(|e|format!("Backup: {e}"))?;
+    }
     init_schema(&conn)?;
     Ok(conn)
 }
@@ -420,9 +432,16 @@ pub fn init_schema(conn: &Connection) -> Result<(), String> {
 
     profiles::init_profiles_table(conn)?;
     documents::init_documents_tables(conn)?;
+    sources::init(conn).map_err(|e|e.to_string())?;
     dynamic::init_dynamic_tables(conn)?;
     curriculum::init_curriculum_tables(conn)?;
     seed_starter_deck_if_empty(conn)?;
+    crate::pomodoro::init(conn).map_err(|e|e.to_string())?;
+    todos::init(conn).map_err(|e|e.to_string())?;
+    goals::init(conn).map_err(|e| format!("Study goals migration failed: {e}"))?;
+    conn.execute_batch(include_str!("rewards.sql")).map_err(|e|e.to_string())?;
+    stats::init(conn).map_err(|e|format!("Statistics migration: {e}"))?;
+    goals::baseline(conn).map_err(|e|e.to_string())?;
     let _ = conn.execute_batch("PRAGMA user_version = 1;");
     Ok(())
 }
@@ -867,6 +886,7 @@ pub fn delete_course_inner(conn: &mut Connection, course_id: &str) -> Result<Vec
         .map_err(|e| e.to_string())?;
     tx.execute("DELETE FROM courses WHERE id = ?1", params![course_id])
         .map_err(|e| e.to_string())?;
+    goals::record_change(&tx, None)?;
     tx.commit().map_err(|e| e.to_string())?;
     Ok(doc_ids)
 }
@@ -1047,7 +1067,7 @@ pub fn get_vocab_daily_new_counts(
     let mut stmt = conn
         .prepare(
             "SELECT c.deck_id, COUNT(DISTINCT r.card_id)
-             FROM review_logs r
+             FROM actual_reviews r
              INNER JOIN cards c ON c.id = r.card_id
              WHERE r.was_new = 1 AND r.reviewed_at >= ?1 AND r.reviewed_at < ?2
              GROUP BY c.deck_id",
@@ -1295,6 +1315,7 @@ pub fn delete_deck_inner(conn: &mut Connection, deck_id: &str) -> Result<Vec<Str
         }
     }
 
+    goals::record_change(&tx, None)?;
     tx.commit().map_err(|e| e.to_string())?;
     Ok(doc_ids_to_cleanup)
 }
@@ -1404,7 +1425,8 @@ pub fn upsert_card(
     db: State<'_, DbState>,
     input: UpsertCardInput,
 ) -> Result<CardRecord, String> {
-    let conn = db.0.lock().unwrap_or_else(|e| e.into_inner());
+    let guard = db.0.lock().unwrap_or_else(|e| e.into_inner());
+    let conn = guard.unchecked_transaction().map_err(|e| e.to_string())?;
     let now = Utc::now().to_rfc3339();
     let id = input.id.unwrap_or_else(|| generate_id("card"));
     let kp_id = input
@@ -1518,6 +1540,8 @@ pub fn upsert_card(
         )
         .map_err(|e| e.to_string())?;
 
+    goals::record_change(&conn, None)?;
+    conn.commit().map_err(|e| e.to_string())?;
     emit_data_changed(&app);
     Ok(card)
 }
@@ -1656,6 +1680,7 @@ pub fn import_cards_batch(
         inserted += 1;
     }
 
+    goals::record_change(&tx, None)?;
     tx.commit().map_err(|e| e.to_string())?;
     emit_data_changed(&app);
     Ok(inserted)
@@ -1664,8 +1689,11 @@ pub fn import_cards_batch(
 #[tauri::command]
 pub fn delete_card(app: AppHandle, db: State<'_, DbState>, card_id: String) -> Result<(), String> {
     let conn = db.0.lock().unwrap_or_else(|e| e.into_inner());
-    conn.execute("DELETE FROM cards WHERE id = ?1", params![&card_id])
+    let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+    tx.execute("DELETE FROM cards WHERE id = ?1", params![&card_id])
         .map_err(|e| e.to_string())?;
+    goals::record_change(&tx, None)?;
+    tx.commit().map_err(|e| e.to_string())?;
     emit_data_changed(&app);
     Ok(())
 }
@@ -1678,11 +1706,14 @@ pub fn toggle_card_flag(
     flagged: bool,
 ) -> Result<(), String> {
     let conn = db.0.lock().unwrap_or_else(|e| e.into_inner());
-    conn.execute(
+    let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+    tx.execute(
         "UPDATE cards SET flagged_for_review = ?1 WHERE id = ?2",
         params![if flagged { 1 } else { 0 }, &card_id],
     )
     .map_err(|e| e.to_string())?;
+    goals::record_change(&tx, None)?;
+    tx.commit().map_err(|e| e.to_string())?;
     emit_data_changed(&app);
     Ok(())
 }
@@ -1713,11 +1744,14 @@ pub fn toggle_card_suspended(
     suspended: bool,
 ) -> Result<(), String> {
     let conn = db.0.lock().unwrap_or_else(|e| e.into_inner());
-    conn.execute(
+    let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+    tx.execute(
         "UPDATE cards SET suspended = ?1 WHERE id = ?2",
         params![if suspended { 1 } else { 0 }, &card_id],
     )
     .map_err(|e| e.to_string())?;
+    goals::record_change(&tx, None)?;
+    tx.commit().map_err(|e| e.to_string())?;
     emit_data_changed(&app);
     Ok(())
 }
@@ -1741,6 +1775,7 @@ pub fn batch_delete_cards(
             .execute("DELETE FROM cards WHERE id = ?1", params![id])
             .map_err(|e| e.to_string())?;
     }
+    goals::record_change(&tx, None)?;
     tx.commit().map_err(|e| e.to_string())?;
     emit_data_changed(&app);
     Ok(deleted)
@@ -1769,6 +1804,7 @@ pub fn batch_move_cards(
             )
             .map_err(|e| e.to_string())?;
     }
+    goals::record_change(&tx, None)?;
     tx.commit().map_err(|e| e.to_string())?;
     emit_data_changed(&app);
     Ok(moved)
@@ -1799,11 +1835,11 @@ pub fn get_study_analytics(
     {
         let sql = if scoped.is_some() {
             "SELECT date(r.reviewed_at, 'localtime') AS d, COUNT(*)
-             FROM review_logs r JOIN cards c ON c.id = r.card_id
+             FROM actual_reviews r JOIN cards c ON c.id = r.card_id
              WHERE c.deck_id = ?1 GROUP BY d"
         } else {
             "SELECT date(r.reviewed_at, 'localtime') AS d, COUNT(*)
-             FROM review_logs r
+             FROM actual_reviews r
              JOIN cards c ON c.id = r.card_id
              JOIN decks d ON d.id = c.deck_id
              WHERE COALESCE(d.deck_kind, 'review') = 'review'
@@ -1896,6 +1932,11 @@ fn submit_card_review_inner(
         .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
         .map_err(|e| e.to_string())?;
 
+    let adjust=input.trace.kind=="adjust";
+    if input.trace.repeated(&tx).map_err(|e|e.to_string())? || (adjust && tx.query_row("SELECT EXISTS(SELECT 1 FROM study_adjustments WHERE exam=?1 AND card=?2)",params![input.trace.exam,input.card_id],|r|r.get::<_,bool>(0)).map_err(|e|e.to_string())?) {
+        return tx.query_row(&format!("SELECT {CARD_SELECT_COLS} FROM cards WHERE id=?1"),[&input.card_id],row_to_card).map_err(|e|e.to_string());
+    }
+    goals::begin_day(&tx).map_err(|e|e.to_string())?;
     let (kp_id, prev_state): (String, PreviousCardFsrsState) = tx
         .query_row(
             "SELECT knowledge_point_id,
@@ -1991,6 +2032,10 @@ fn submit_card_review_inner(
     }
 
     let log_id = generate_id("rev");
+    if adjust{
+        tx.execute("INSERT INTO study_adjustments VALUES(?1,?2,?3)",params![log_id,input.trace.exam,input.card_id]).map_err(|e|e.to_string())?;
+    }
+    let elapsed=input.trace.elapsed(input.elapsed_ms);
     let was_new = if prev_state.reps == 0 { 1 } else { 0 };
     tx.execute(
         "INSERT INTO review_logs (id, card_id, rating, state, elapsed_ms, mode, profile_id, reviewed_at, was_new)
@@ -2000,7 +2045,7 @@ fn submit_card_review_inner(
             &input.card_id,
             input.rating,
             input.fsrs_state,
-            input.elapsed_ms,
+            elapsed,
             &input.mode,
             &input.profile_id,
             &input.last_review,
@@ -2009,6 +2054,12 @@ fn submit_card_review_inner(
     )
     .map_err(|e| e.to_string())?;
 
+    if !adjust && elapsed>=400 && input.fsrs_state==2 && input.stability>=7.0 && !(prev_state.fsrs_state==2 && prev_state.stability>=7.0){
+      for (kind,xp) in [("mastered",10),("weak",15)]{
+       if kind=="weak" && !prev_state.flagged_for_review && prev_state.fsrs_state!=3{continue}
+       tx.execute("INSERT INTO reward_ledger(kind,source,reason,xp,dust) SELECT ?1,?2,?3,?4,?4 WHERE NOT EXISTS(SELECT 1 FROM reward_ledger WHERE kind=?1 AND reason=?3)",params![kind,log_id,input.card_id,xp]).map_err(|e|e.to_string())?;
+      }
+    }
     let updated = tx
         .query_row(
             &format!("SELECT {CARD_SELECT_COLS} FROM cards WHERE id = ?1"),
@@ -2017,7 +2068,21 @@ fn submit_card_review_inner(
         )
         .map_err(|e| e.to_string())?;
 
+    if !adjust {
+        let mut event=input.trace.clone();
+        event.card=Some(input.card_id.clone());
+        event.deck=Some(updated.deck_id.clone());
+        event.question=input.card_id.clone();
+        event.rating=Some(input.rating);
+        if event.kind.is_empty(){event.kind="review".into()}
+        if event.surface.is_empty(){event.surface="main".into()}
+        let mastered=input.fsrs_state==2 && input.stability>=7.0 && !(prev_state.fsrs_state==2 && prev_state.stability>=7.0);
+        let improved=(prev_state.flagged_for_review || prev_state.fsrs_state==3)&&!updated.flagged_for_review&&input.fsrs_state!=3;
+        event.insert(&tx,Some(&log_id),Some(&kp_id),(mastered,improved,was_new==1)).map_err(|e|e.to_string())?;
+    }
+    goals::record_change(&tx, None)?;
     tx.commit().map_err(|e| e.to_string())?;
+    if adjust{return Ok(updated)}
 
     let mut guard = undo_slot.lock().unwrap_or_else(|e| e.into_inner());
     *guard = Some(ReviewUndoSnapshot {
@@ -2116,6 +2181,8 @@ fn undo_last_review_inner(
         )
         .map_err(|e| e.to_string())?;
 
+    goals::reconcile_previous(&tx,0).map_err(|e|e.to_string())?;
+    goals::record_change(&tx, Some(&snapshot.log_id))?;
     tx.commit().map_err(|e| e.to_string())?;
 
     let mut guard = undo_slot.lock().unwrap_or_else(|e| e.into_inner());
@@ -2169,7 +2236,7 @@ pub fn get_today_stats_inner(conn: &Connection) -> Result<TodayStats, String> {
 
     let reviewed_today: i64 = conn
         .query_row(
-            "SELECT COUNT(*) FROM review_logs r
+            "SELECT COUNT(*) FROM actual_reviews r
              JOIN cards c ON c.id = r.card_id
              JOIN decks d ON d.id = c.deck_id
              WHERE COALESCE(d.deck_kind, 'review') = 'review' AND r.reviewed_at >= ?1",
@@ -2202,7 +2269,7 @@ pub fn get_today_stats_inner(conn: &Connection) -> Result<TodayStats, String> {
     let total_cards: i64 = conn
         .query_row(
             "SELECT COUNT(*) FROM cards
-             WHERE suspended = 0
+             WHERE suspended = 0 AND curriculum_locked = 0 AND curriculum_retired = 0
                AND deck_id IN (SELECT id FROM decks WHERE COALESCE(deck_kind, 'review') = 'review')",
             [],
             |r| r.get(0),
@@ -2264,7 +2331,7 @@ pub fn get_study_progress_inner(
         if let Some(d_id) = scoped_deck {
             let total: i64 = conn
                 .query_row(
-                    "SELECT COUNT(*) FROM cards WHERE suspended = 0 AND deck_id = ?1",
+                    "SELECT COUNT(*) FROM cards WHERE suspended = 0 AND curriculum_locked = 0 AND curriculum_retired = 0 AND deck_id = ?1",
                     params![d_id],
                     |r| r.get(0),
                 )
@@ -2305,7 +2372,7 @@ pub fn get_study_progress_inner(
             let total: i64 = conn
                 .query_row(
                     "SELECT COUNT(*) FROM cards
-                     WHERE suspended = 0
+                     WHERE suspended = 0 AND curriculum_locked = 0 AND curriculum_retired = 0
                        AND deck_id IN (SELECT id FROM decks WHERE COALESCE(deck_kind, 'review') = 'review')",
                     [],
                     |r| r.get(0),
@@ -2358,7 +2425,7 @@ pub fn get_study_progress_inner(
         if let Some(d_id) = scoped_deck {
             let today: i64 = conn
                 .query_row(
-                    "SELECT COUNT(*) FROM review_logs r
+                    "SELECT COUNT(*) FROM actual_reviews r
                      JOIN cards c ON c.id = r.card_id
                      WHERE c.deck_id = ?1 AND r.reviewed_at >= ?2",
                     params![d_id, &today_start],
@@ -2367,7 +2434,7 @@ pub fn get_study_progress_inner(
                 .unwrap_or(0);
             let total_r: i64 = conn
                 .query_row(
-                    "SELECT COUNT(*) FROM review_logs r
+                    "SELECT COUNT(*) FROM actual_reviews r
                      JOIN cards c ON c.id = r.card_id
                      WHERE c.deck_id = ?1",
                     params![d_id],
@@ -2376,7 +2443,7 @@ pub fn get_study_progress_inner(
                 .unwrap_or(0);
             let passed: i64 = conn
                 .query_row(
-                    "SELECT COUNT(*) FROM review_logs r
+                    "SELECT COUNT(*) FROM actual_reviews r
                      JOIN cards c ON c.id = r.card_id
                      WHERE c.deck_id = ?1 AND r.rating >= 3",
                     params![d_id],
@@ -2387,7 +2454,7 @@ pub fn get_study_progress_inner(
         } else {
             let today: i64 = conn
                 .query_row(
-                    "SELECT COUNT(*) FROM review_logs r
+                    "SELECT COUNT(*) FROM actual_reviews r
                      JOIN cards c ON c.id = r.card_id
                      JOIN decks d ON d.id = c.deck_id
                      WHERE COALESCE(d.deck_kind, 'review') = 'review' AND r.reviewed_at >= ?1",
@@ -2397,7 +2464,7 @@ pub fn get_study_progress_inner(
                 .unwrap_or(0);
             let total_r: i64 = conn
                 .query_row(
-                    "SELECT COUNT(*) FROM review_logs r
+                    "SELECT COUNT(*) FROM actual_reviews r
                      JOIN cards c ON c.id = r.card_id
                      JOIN decks d ON d.id = c.deck_id
                      WHERE COALESCE(d.deck_kind, 'review') = 'review'",
@@ -2407,7 +2474,7 @@ pub fn get_study_progress_inner(
                 .unwrap_or(0);
             let passed: i64 = conn
                 .query_row(
-                    "SELECT COUNT(*) FROM review_logs r
+                    "SELECT COUNT(*) FROM actual_reviews r
                      JOIN cards c ON c.id = r.card_id
                      JOIN decks d ON d.id = c.deck_id
                      WHERE COALESCE(d.deck_kind, 'review') = 'review' AND r.rating >= 3",
@@ -2451,7 +2518,7 @@ pub fn get_study_progress_inner(
         if let Some(d_id) = scoped_deck {
             collect_rows(
                 "SELECT date(r.reviewed_at, 'localtime') AS d, COUNT(*)
-                 FROM review_logs r
+                 FROM actual_reviews r
                  JOIN cards c ON c.id = r.card_id
                  WHERE c.deck_id = ?1
                  GROUP BY d",
@@ -2460,7 +2527,7 @@ pub fn get_study_progress_inner(
         } else {
             collect_rows(
                 "SELECT date(r.reviewed_at, 'localtime') AS d, COUNT(*)
-                 FROM review_logs r
+                 FROM actual_reviews r
                  JOIN cards c ON c.id = r.card_id
                  JOIN decks d ON d.id = c.deck_id
                  WHERE COALESCE(d.deck_kind, 'review') = 'review'
@@ -2600,7 +2667,7 @@ pub fn get_overlay_scope_progress_inner(
         "SELECT
             COUNT(DISTINCT r.card_id) AS reviewed_distinct_today,
             COUNT(*) AS review_attempts_today
-         FROM review_logs r
+         FROM actual_reviews r
          JOIN cards c ON c.id = r.card_id
          WHERE {where_sql} AND r.reviewed_at >= ?{today_idx}"
     );
@@ -2787,7 +2854,7 @@ pub fn get_daily_study_summary_inner(
             COALESCE(SUM(CASE WHEN c.card_type = 'cloze' THEN 1 ELSE 0 END), 0),
             COALESCE(SUM(CASE WHEN c.card_type = 'cloze' AND r.rating >= 3 THEN 1 ELSE 0 END), 0),
             COALESCE(SUM(CASE WHEN c.card_type = 'cloze' THEN MIN(MAX(r.elapsed_ms, 0), 120000) ELSE 0 END), 0)
-         FROM review_logs r
+         FROM actual_reviews r
          JOIN cards c ON c.id = r.card_id
          WHERE {deck_clause} AND r.reviewed_at >= ?2 AND r.reviewed_at < ?3"
     );
@@ -2891,7 +2958,7 @@ pub fn get_daily_study_summary_inner(
             COUNT(*),
             COALESCE(SUM(CASE WHEN r.rating >= 3 THEN 1 ELSE 0 END), 0),
             COALESCE(SUM(MIN(MAX(r.elapsed_ms, 0), 120000)), 0)
-         FROM review_logs r
+         FROM actual_reviews r
          JOIN cards c ON c.id = r.card_id
          WHERE {deck_clause} AND r.reviewed_at >= ?2 AND r.reviewed_at < ?3"
     );
@@ -2914,7 +2981,7 @@ pub fn get_daily_study_summary_inner(
     let mut hourly_passed = [0i64; 24];
     let hourly_sql = format!(
         "SELECT r.reviewed_at, r.rating
-         FROM review_logs r
+         FROM actual_reviews r
          JOIN cards c ON c.id = r.card_id
          WHERE {deck_clause} AND r.reviewed_at >= ?2 AND r.reviewed_at < ?3"
     );
@@ -2960,7 +3027,7 @@ pub fn get_daily_study_summary_inner(
     > = std::collections::HashMap::new();
     let trend_sql = format!(
         "SELECT r.card_id, r.reviewed_at, r.rating, r.elapsed_ms
-         FROM review_logs r
+         FROM actual_reviews r
          JOIN cards c ON c.id = r.card_id
          WHERE {deck_clause} AND r.reviewed_at >= ?2 AND r.reviewed_at < ?3"
     );
@@ -3057,7 +3124,7 @@ pub fn get_daily_study_summary_inner(
             (SELECT COUNT(*) FROM cards c2
              WHERE c2.deck_id = d.id AND c2.suspended = 0 AND c2.curriculum_locked = 0 AND c2.curriculum_retired = 0
                AND c2.due_at <= ?4)
-         FROM review_logs r
+         FROM actual_reviews r
          JOIN cards c ON c.id = r.card_id
          JOIN decks d ON d.id = c.deck_id
          WHERE {deck_clause} AND r.reviewed_at >= ?2 AND r.reviewed_at < ?3
@@ -3099,7 +3166,7 @@ pub fn get_daily_study_summary_inner(
             SUM(CASE WHEN r.rating = 1 THEN 1 ELSE 0 END) AS again_cnt,
             COUNT(*) AS total_cnt,
             c.flagged_for_review
-         FROM review_logs r
+         FROM actual_reviews r
          JOIN cards c ON c.id = r.card_id
          JOIN decks d ON d.id = c.deck_id
          WHERE {deck_clause} AND r.reviewed_at >= ?2 AND r.reviewed_at < ?3
@@ -3435,7 +3502,11 @@ pub fn reset_study_progress(
         .map_err(|e| e.to_string())?
     };
 
+    tx.execute("DELETE FROM study_attempts WHERE (?1 IS NULL OR deck=?1) AND kind!='dynamic'",[scoped_deck]).map_err(|e|e.to_string())?;
+    tx.execute("DELETE FROM study_intervals WHERE kind='read' AND (?1 IS NULL OR deck=?1)",[scoped_deck]).map_err(|e|e.to_string())?;
+    tx.execute("DELETE FROM study_sessions WHERE kind='exam' AND NOT EXISTS(SELECT 1 FROM study_attempts WHERE exam=study_sessions.id)",[]).map_err(|e|e.to_string())?;
     reset_deck_curriculum_state(&tx, scoped_deck)?;
+    goals::record_change(&tx, None)?;
 
     tx.commit().map_err(|e| e.to_string())?;
     emit_data_changed(&app);
@@ -3455,7 +3526,7 @@ pub fn list_review_logs_for_optimizer_inner(
         let mut stmt = conn
             .prepare(
                 "SELECT rl.card_id, rl.rating, rl.reviewed_at
-                 FROM review_logs rl
+                 FROM actual_reviews rl
                  INNER JOIN cards c ON c.id = rl.card_id
                  WHERE c.deck_id = ?1 AND c.curriculum_retired = 0
                  ORDER BY rl.card_id ASC, rl.reviewed_at ASC",
@@ -3477,7 +3548,7 @@ pub fn list_review_logs_for_optimizer_inner(
         let mut stmt = conn
             .prepare(
                 "SELECT rl.card_id, rl.rating, rl.reviewed_at
-                 FROM review_logs rl
+                 FROM actual_reviews rl
                  INNER JOIN cards c ON c.id = rl.card_id
                  INNER JOIN decks d ON d.id = c.deck_id
                  WHERE c.curriculum_retired = 0 AND COALESCE(d.deck_kind, 'review') = 'review'
@@ -3648,6 +3719,7 @@ mod tests {
         let undo_slot = Mutex::new(None);
         let t0 = Instant::now();
         let input = SubmitReviewInput {
+            trace: Default::default(),
             card_id: "seed_2".to_string(),
             rating: 1,
             fsrs_state: 1,
@@ -3720,6 +3792,11 @@ mod tests {
         .expect("undo succeeds");
 
         assert_eq!(restored.fsrs_state, before.fsrs_state);
+        let event_count: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM study_events r JOIN study_events u ON r.source_id=u.source_id
+             WHERE r.kind='review' AND u.kind='undo'", [], |r| r.get(0)
+        ).unwrap();
+        assert_eq!(event_count, 1);
         assert_eq!(restored.due_at, before.due_at);
         assert!((restored.stability - before.stability).abs() < 1e-9);
         assert!((restored.difficulty - before.difficulty).abs() < 1e-9);
@@ -4129,6 +4206,7 @@ mod tests {
             &mut conn,
             &undo_slot,
             &SubmitReviewInput {
+                trace: Default::default(),
                 card_id: "c_bl1".to_string(),
                 rating: 3,
                 fsrs_state: 2,

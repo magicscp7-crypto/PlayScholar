@@ -1,3 +1,5 @@
+import { profileLabel } from "../../shared/profileDisplay";
+import { ProfileLayoutField } from "../../shared/components/ProfileLayoutField";
 import { useEffect, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { useTranslation } from "react-i18next";
@@ -52,7 +54,6 @@ import type {
   GamepadBindings,
   MouseSideMode,
   OverlayRuntimeState,
-  ProfileArchetype,
   ProfileHotkeys,
   SafetyTier,
 } from "../../shared/types";
@@ -122,6 +123,7 @@ function assignGamepadSlotUnique(
 }
 
 interface SaoProfilesPageProps {
+  globalLayout: import("../../shared/ipc/overlay").OverlayThemeId;
   profiles: GameProfileRecord[];
   overlay: OverlayRuntimeState;
   onOverlayChanged: (next: OverlayRuntimeState) => void;
@@ -241,6 +243,7 @@ const SAO_KEYMAP_TEMPLATES: Array<{
 ];
 
 export function SaoProfilesPage({
+  globalLayout,
   profiles,
   overlay,
   onOverlayChanged,
@@ -437,7 +440,7 @@ export function SaoProfilesPage({
     const newProfile: GameProfileRecord = {
       id,
       name: isEn ? `Custom Profile ${profiles.length + 1}` : `自定义预设 ${profiles.length + 1}`,
-      archetype: "turn_based",
+      archetype: "desktop_card",
       isBuiltin: false,
       processNames: [],
       x: 40,
@@ -584,7 +587,7 @@ export function SaoProfilesPage({
                     className="min-w-0 flex-1 text-left"
                   >
                     <div className="flex items-center gap-1.5">
-                      <span className="truncate text-xs font-semibold">{p.name}</span>
+                      <span className="truncate text-xs font-semibold">{profileLabel(p.id, p, i18n.language)}</span>
                       {isActive && <SaoBadge tone="green">{isEn ? "Active" : "当前激活"}</SaoBadge>}
                     </div>
                     <div className="mt-0.5 font-mono text-[10px]" style={{ color: "var(--sao-text-sub)" }}>
@@ -627,7 +630,7 @@ export function SaoProfilesPage({
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <div className="flex flex-wrap items-center gap-2">
-                    <h2 className="text-base font-semibold">{draft.name}</h2>
+                    <h2 className="text-base font-semibold">{profileLabel(draft.id, draft, i18n.language)}</h2>
                     {overlay.activeProfileId === draft.id && (
                       <SaoBadge tone="green">{isEn ? "Active" : "当前激活"}</SaoBadge>
                     )}
@@ -704,20 +707,7 @@ export function SaoProfilesPage({
                     </SaoSelect>
                   </div>
 
-                  <div>
-                    <label className="mb-1 block text-[11px]" style={{ color: "var(--sao-text-sub)" }}>
-                      {isEn ? "Overlay Archetype" : "悬浮窗形态"}
-                    </label>
-                    <SaoSelect
-                      value={draft.archetype}
-                      onChange={(e) => setDraft({ ...draft, archetype: e.target.value as ProfileArchetype })}
-                      className="w-full"
-                    >
-                      <option value="turn_based">{isEn ? "Turn-Based Capsule" : "回合制折叠胶囊"}</option>
-                      <option value="action_bar">{isEn ? "Action Bar Strip" : "动作游戏极简横条"}</option>
-                      <option value="desktop_card">{isEn ? "Desktop Study Card" : "桌面自由卡片"}</option>
-                    </SaoSelect>
-                  </div>
+                  <ProfileLayoutField sao profile={draft} globalLayout={globalLayout} onChange={setDraft} />
 
                   <div>
                     <label className="mb-1 block text-[11px]" style={{ color: "var(--sao-text-sub)" }}>

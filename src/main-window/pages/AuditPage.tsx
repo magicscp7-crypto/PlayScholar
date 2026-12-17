@@ -1,3 +1,6 @@
+import { useReading } from "../../shared/study/activity";
+import {semanticChunks} from "../pipeline/semanticChunker";
+import {QualityReview} from "../components/QualityReview";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
@@ -315,6 +318,7 @@ export function AuditPage({
     [deckDocuments, activeDocId],
   );
 
+  useReading(activeDoc?.deckId,selectedPageNum);
   const handleDeleteDocument = async (doc: DocumentRecord) => {
     const confirmed = window.confirm(
       t("auditPage.confirmDeleteDoc", { name: doc.filename }),
@@ -353,7 +357,7 @@ export function AuditPage({
   );
 
   const selectedPagePoints = useMemo(
-    () => points.filter((kp) => kp.pageNumber === selectedPageNum),
+    () => points.filter(kp=>kp.pageNumber===selectedPageNum||kp.sourcePages?.some(s=>s[0]===selectedPageNum)),
     [points, selectedPageNum],
   );
 
@@ -361,22 +365,20 @@ export function AuditPage({
     const map = new Map<number, CardRecord[]>();
     if (!activeDoc) return map;
     const validDocIds = new Set(deckDocuments.map((d) => d.id));
+    const sources=new Map(points.map(k=>[k.id,k.sourcePages]));
     for (const card of deckCards) {
       if (!doesCardMatchDocument(card, activeDoc, validDocIds)) continue;
-      const list = map.get(card.pageNumber);
-      if (list) {
-        list.push(card);
-      } else {
-        map.set(card.pageNumber, [card]);
+      const source=sources.get(card.knowledgePointId);
+      for(const n of source?.length?source.map(s=>s[0]):[card.pageNumber]){
+        const list=map.get(n)??[];
+        list.push(card);map.set(n,list);
       }
     }
     return map;
-  }, [activeDoc, deckCards, deckDocuments]);
+  }, [activeDoc, deckCards, deckDocuments,points]);
 
   const totalMatchedCards = useMemo(() => {
-    let sum = 0;
-    for (const list of matchedCardsByPage.values()) sum += list.length;
-    return sum;
+    return new Set([...matchedCardsByPage.values()].flat().map(c=>c.id)).size;
   }, [matchedCardsByPage]);
 
   const uncoveredPagesByCards = useMemo(
@@ -503,7 +505,9 @@ export function AuditPage({
         aiSettings,
       );
       setBusyMessage(t("auditPage.savingPages"));
+      const prior=deckDocuments.find(d=>d.deckId===targetDeckId&&d.filename===file.name);
       const doc = await createDocumentWithPages({
+        replaceId:prior && confirm("增量更新同名课件并保留学习记录？取消将新建副本。\nUpdate existing source? Cancel to create a copy.")?prior.id:undefined,
         deckId: targetDeckId,
         filename: file.name,
         fileType: parsed.fileType,
@@ -549,16 +553,16 @@ export function AuditPage({
       }
 
       const chunkSize = Math.max(5, Math.min(25, settings.chunkSize || 15));
-      const totalBatches = Math.ceil(targets.length / chunkSize);
+      const batches=semanticChunks(targets,chunkSize);
+      const totalBatches=batches.length;
       cancelPipelineRef.current = false;
 
-      for (let i = 0; i < targets.length; i += chunkSize) {
+      for(const [index,chunk] of batches.entries()){
         if (cancelPipelineRef.current) {
           setSuccessMessage(t("auditPage.auditStopped"));
           return;
         }
-        const batchIndex = Math.floor(i / chunkSize) + 1;
-        const chunk = targets.slice(i, i + chunkSize);
+        const batchIndex=index+1;
         const startP = chunk[0].pageNumber;
         const endP = chunk[chunk.length - 1].pageNumber;
         const stageLabel = onlyUncovered
@@ -651,12 +655,12 @@ export function AuditPage({
         throw new Error(t("auditPage.reverseAuditNeedStage1"));
       }
       const chunkSize = Math.max(5, Math.min(20, settings.chunkSize || 12));
-      const totalBatches = Math.ceil(contentPages.length / chunkSize);
+      const batches=semanticChunks(contentPages,chunkSize);
+      const totalBatches=batches.length;
       let totalAdded = 0;
 
-      for (let i = 0; i < contentPages.length; i += chunkSize) {
-        const batchIndex = Math.floor(i / chunkSize) + 1;
-        const chunk = contentPages.slice(i, i + chunkSize);
+      for(const [index,chunk] of batches.entries()){
+        const batchIndex=index+1;
         const pageSet = new Set(chunk.map((c) => c.pageNumber));
         const chunkExisting = points.filter((kp) => pageSet.has(kp.pageNumber));
         const startP = chunk[0].pageNumber;
@@ -997,7 +1001,7 @@ export function AuditPage({
             <span>{t("auditPage.uploadBtn")}</span>
             <input
               type="file"
-              accept=".pdf,.pptx"
+              accept=".pdf,.pptx,.docx,.md,.txt"
               disabled={Boolean(busyMessage)}
               onChange={(e) => void handleUploadFile(e)}
               className="hidden"
@@ -1006,6 +1010,7 @@ export function AuditPage({
         </div>
       </header>
 
+      {activeDocId && <QualityReview cards={deckCards.filter(c=>c.documentId===activeDocId)} points={points} pages={pages} go={setSelectedPageNum}/>}
       {studyMode === "learn" && (
         <div className="flex items-center gap-2 rounded-xl border border-[var(--ps-accent)]/25 bg-[var(--ps-accent-soft)] px-3.5 py-2 text-xs text-[var(--ps-text-secondary)]">
           <GraduationCap className="h-3.5 w-3.5 shrink-0 text-[var(--ps-accent)]" />
@@ -1711,15 +1716,18 @@ export function AuditPage({
 
                 {selectedPageImg ? (
                   <img
-                    src={selectedPageImg}
+                    data-reading src={selectedPageImg}
                     alt={t("auditPage.slideAlt", { page: selectedPage.pageNumber })}
                     className="w-full rounded-lg border border-zinc-800 object-contain"
                   />
                 ) : (
                   <div className="rounded-lg border border-dashed border-zinc-800 p-8 text-center text-xs text-zinc-500">
-                    {t("auditPage.noCachedImage")}
+                    {!selectedPage.rawText && t("auditPage.noCachedImage")}
                   </div>
                 )}
+                {selectedPage.rawText&&<div className="my-2 max-h-72 overflow-auto whitespace-pre-wrap break-words text-xs leading-relaxed">
+                  {highlightSource(selectedPage.rawText,selectedPagePoints.flatMap(k=>k.sourcePages?.filter(s=>s[0]===selectedPageNum).map(s=>s[1])??[k.sourceExcerpt]))}
+                </div>}
               </div>
 
               {studyMode === "learn" ? (
@@ -1910,6 +1918,7 @@ export function AuditPage({
                               : "border-[var(--ps-hairline)] bg-[var(--ps-card)] opacity-50"
                           }`}
                         >
+                          <div className="flex flex-wrap gap-2 mb-1">{kp.sourcePages?.map(([n,s])=><button key={n} onClick={()=>setSelectedPageNum(n)} className="underline">P{n} <mark>{s.slice(0,80)}</mark></button>)}</div>
                           <div className="flex items-start justify-between gap-2">
                             <div className="min-w-0 space-y-1">
                               <div className="flex flex-wrap items-center gap-2">
@@ -2003,6 +2012,7 @@ export function AuditPage({
                               {card.cardType.toUpperCase()}
                             </span>
                             <span>{card.sourceTitle}</span>
+                            {points.find(k=>k.id===card.knowledgePointId)?.sourcePages?.map(([n,s])=><button className="underline" title={s} key={n} onClick={()=>setSelectedPageNum(n)}>P{n}</button>)}
                           </div>
                           <div className="line-clamp-2 text-zinc-200">
                             <RichText text={card.question} revealCloze={false} />
@@ -2020,4 +2030,14 @@ export function AuditPage({
       )}
     </div>
   );
+}
+
+function highlightSource(text:string,quotes:string[]){
+ const matches=quotes.filter(Boolean).map(s=>({i:text.indexOf(s),s})).filter(x=>x.i>=0).sort((a,b)=>a.i-b.i);
+ const parts=[];let cursor=0;
+ for(const {i,s} of matches){
+  if(i<cursor)continue;
+  parts.push(text.slice(cursor,i),<mark key={i}>{s}</mark>);cursor=i+s.length;
+ }
+ return [...parts,text.slice(cursor)];
 }

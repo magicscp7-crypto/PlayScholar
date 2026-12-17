@@ -1,3 +1,4 @@
+import {anchoredText} from "./semanticChunker";
 import { z } from "zod";
 import type {
   AiSettings,
@@ -306,7 +307,7 @@ export async function runStage1ChunkAudit(
     for (const p of pages) {
       userContent.push({
         type: "text",
-        text: `--- 第 ${p.pageNumber} 页提取文字 ---\n${p.rawText || "(无提取文字，请直接识别下方页面截图)"}`,
+        text: `--- 第 ${p.pageNumber} 页提取文字 ---\n${anchoredText(p.rawText) || "(无提取文字，请直接识别下方页面截图)"}`,
       });
       const dataUrl = await getPageImageDataUrl(p.documentId, p.pageNumber);
       if (dataUrl) {

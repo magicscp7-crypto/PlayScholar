@@ -104,6 +104,12 @@ pub struct OverlayRuntimeState {
     pub auto_pause_countdown_sec: Option<u32>,
     pub auto_pause_remaining_cards: u32,
     pub emulator_paused_by_us: bool,
+    #[serde(default)] pub gate:Option<crate::db::todos::Gate>,
+    #[serde(default)] pub policy:crate::db::todos::Policy,
+    #[serde(skip)] pub matches:u32,
+    #[serde(skip)] pub last_match:i64,
+    #[serde(skip)] pub rounds:u32,
+    #[serde(skip)] pub paused_exe:Option<(String,u32)>,
     pub active_process_names: Vec<String>,
     pub active_hotkeys: ProfileHotkeys,
     pub active_card_filter: String,
@@ -138,7 +144,7 @@ impl Default for OverlayRuntimeState {
             auto_pause_card_quota: 1,
             auto_pause_countdown_sec: None,
             auto_pause_remaining_cards: 0,
-            emulator_paused_by_us: false,
+            emulator_paused_by_us: false,gate:None,policy:Default::default(),matches:0,last_match:0,rounds:0,paused_exe:None,
             active_process_names: Vec::new(),
             active_hotkeys: ProfileHotkeys::default(),
             active_card_filter: "all".to_string(),
@@ -210,7 +216,10 @@ pub fn apply_profile_record(app: &AppHandle, profile: &GameProfileRecord) -> Ove
     let store = app.state::<OverlayStore>();
     let mut snapshot = {
         let mut guard = store.0.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.emulator_paused_by_us{cancel_gate(app,&mut guard)}
         guard.active_profile_id = profile.id.clone();
+        guard.gate=None;guard.matches=0;guard.last_match=0;guard.rounds=0;guard.paused_exe=None;
+        guard.policy=crate::db::todos::policy(&app.state::<DbState>().0.lock().unwrap(),&profile.id);
         guard.opacity = profile.opacity.clamp(0.25, 1.0);
         guard.click_through = profile.click_through_default;
         guard.temp_unlocked = false;
@@ -272,6 +281,7 @@ pub fn set_overlay_visible(
 ) -> Result<OverlayRuntimeState, String> {
     let mut snapshot = {
         let mut guard = store.0.lock().unwrap_or_else(|e| e.into_inner());
+        if !visible && (guard.gate.is_some()||guard.emulator_paused_by_us){cancel_gate(&app,&mut guard);}
         guard.visible = visible;
         if visible {
             guard.panic_hidden = false;
@@ -452,6 +462,7 @@ pub fn set_gamepad_enabled(
         let mut guard = store.0.lock().unwrap_or_else(|e| e.into_inner());
         guard.gamepad_enabled = enabled;
         if !enabled {
+            cancel_gate(&app,&mut guard);
             guard.gamepad_study_mode = false;
             guard.auto_pause_countdown_sec = None;
             guard.auto_pause_remaining_cards = 0;
@@ -513,6 +524,7 @@ pub fn set_gamepad_study_mode(
 ) -> OverlayRuntimeState {
     let snapshot = {
         let mut guard = store.0.lock().unwrap_or_else(|e| e.into_inner());
+        if !enabled&&guard.emulator_paused_by_us{cancel_gate(&app,&mut guard);}
         guard.gamepad_study_mode = enabled;
         guard.clone()
     };
@@ -529,6 +541,7 @@ pub fn trigger_panic_mode(
         let mut guard = store.0.lock().unwrap_or_else(|e| e.into_inner());
         guard.panic_hidden = !guard.panic_hidden;
         if guard.panic_hidden {
+            cancel_gate(&app,&mut guard);
             guard.visible = false;
             guard.click_through = true;
             guard.temp_unlocked = false;
@@ -610,11 +623,20 @@ pub fn notify_card_reviewed(
     app: AppHandle,
     store: State<'_, OverlayStore>,
 ) -> OverlayRuntimeState {
+    advance_pause(app,store,true)
+}
+fn cancel_gate(app:&AppHandle,s:&mut OverlayRuntimeState){
+ if s.emulator_paused_by_us {let _=app.emit("playscholar://manual-resume",());}
+ s.gate=None;s.emulator_paused_by_us=false;s.gamepad_study_mode=false;s.auto_pause_remaining_cards=0;s.paused_exe=None;
+}
+pub fn advance_pause(app:AppHandle,store:State<'_,OverlayStore>,review:bool)->OverlayRuntimeState{
     let (should_resume, should_hide_overlay, mut snapshot) = {
         let mut guard = store.0.lock().unwrap_or_else(|e| e.into_inner());
-        if guard.gamepad_study_mode && guard.auto_pause_remaining_cards > 0 {
-            guard.auto_pause_remaining_cards = guard.auto_pause_remaining_cards.saturating_sub(1);
-            if guard.auto_pause_remaining_cards == 0 {
+        if guard.gamepad_study_mode && (!review||guard.auto_pause_remaining_cards > 0) {
+            if review{guard.auto_pause_remaining_cards = guard.auto_pause_remaining_cards.saturating_sub(1);}
+            if guard.auto_pause_remaining_cards == 0 && guard.gate.as_ref().is_none_or(|g|g.strength==0) {
+                guard.rounds+=1;
+                guard.gate=None;
                 let was_paused = guard.emulator_paused_by_us;
                 guard.gamepad_study_mode = false;
                 guard.emulator_paused_by_us = false;
@@ -636,12 +658,10 @@ pub fn notify_card_reviewed(
         }
     };
 
-    if should_resume {
-        let _ = send_emulator_pause_if_foreground(&snapshot);
-        let _ = app.emit(
-            "playscholar://gamepad-debug",
-            "答题完成：已自动恢复模拟器",
-        );
+    if should_resume && !snapshot.panic_hidden {
+        if snapshot.paused_exe.is_none()||snapshot.paused_exe!=platform::get_foreground_executable_with_pid()||!send_emulator_pause_if_foreground(&snapshot){
+          let _=app.emit("playscholar://manual-resume",());
+        }
     }
 
     if should_hide_overlay {

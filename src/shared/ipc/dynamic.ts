@@ -358,7 +358,7 @@ export async function clearBufferedQuestions(deckIds?: string[]): Promise<number
   });
 }
 
-export async function submitDynamicAttempt(input: SubmitDynamicAttemptInput): Promise<void> {
+export async function submitDynamicAttempt(input: SubmitDynamicAttemptInput & {trace?: import("../study/activity").Trace}): Promise<void> {
   if (!isTauriRuntime()) return;
   await invoke("submit_dynamic_attempt", { input });
 }

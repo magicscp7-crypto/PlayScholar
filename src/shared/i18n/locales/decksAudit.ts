@@ -49,7 +49,7 @@ const zh: Record<string, unknown> = {
     appendClipboard: "+ 追加剪贴板",
     appendClipboardTitle: "从剪贴板追加下一批卡片（自动补 --- 分隔线）",
     formatAuto: "自动识别",
-    uploadSourceCourseware: "+ 上传原课件 PDF/PPTX（可多选）",
+    uploadSourceCourseware: "+ 上传原课件 PDF / PPTX / DOCX / MD / TXT（可多选）",
     linkSourcePrefix: "关联原课件（可多选，按 ",
     linkSourceCode: "[课件名 P.页码]",
     linkSourceSuffix: " 自动匹配；未标前缀默认归属首份）",
@@ -58,7 +58,7 @@ const zh: Record<string, unknown> = {
     copyPromptWithCount: "复制制卡提示词（已绑定 {{count}} 份课件）",
     copyPrompt: "复制制卡提示词",
     clearSelection: "清空选择",
-    noCachedDocs: "暂未缓存原课件，可点上方「+ 上传原课件 PDF/PPTX（可多选）」本地切图缓存，或不关联直接纯文字导入。",
+    noCachedDocs: "暂未缓存原课件，可点上方「+ 上传原课件 PDF / PPTX / DOCX / MD / TXT（可多选）」本地切图缓存，或不关联直接纯文字导入。",
     defaultTag: "默认",
     matchedCount: "匹配 {{count}}",
     importTextareaPlaceholder:
@@ -91,8 +91,8 @@ const zh: Record<string, unknown> = {
   },
   auditPage: {
     title: "逐页考点覆盖核查与制卡",
-    subtitle: "上传 PDF / PPTX → 本地提取与原页缓存 → 阶段一逐页盘点核查 → 阶段二双轨卡片入库。",
-    uploadBtn: "上传 PDF / PPTX",
+    subtitle: "上传 PDF / PPTX / DOCX / MD / TXT → 本地提取与原页缓存 → 阶段一逐页盘点核查 → 阶段二双轨卡片入库。",
+    uploadBtn: "上传 PDF / PPTX / DOCX / MD / TXT",
     confirmDeleteDoc:
       "确定删除课件「{{name}}」？\n将清理该课件的原页图片缓存与考点清单（已生成的复习卡片仍保留在牌组中）。",
     deletedDoc: "已删除课件「{{name}}」。",
@@ -144,7 +144,7 @@ const zh: Record<string, unknown> = {
     depthExamOption: "Exam 应试（S/A/B 级）",
     depthCramOption: "Cram 突击（仅 S/A 级）",
     saveEvidence: "保存应试证据",
-    noDocs: "当前所选牌组尚未上传课件。点击右上角「上传 PDF / PPTX」即可关联到该牌组并开始逐页考点核查与制卡。",
+    noDocs: "当前所选牌组尚未上传课件。点击右上角「上传 PDF / PPTX / DOCX / MD / TXT」即可关联到该牌组并开始逐页考点核查与制卡。",
     deleteDocTitle: "删除此课件",
     btnAuditUncovered: "① 仅盘点未覆盖页 ({{count}})",
     btnAuditUncoveredTitle: "仅对尚未有导入卡片覆盖且未盘点的页码运行盘点",
@@ -231,7 +231,7 @@ const zh: Record<string, unknown> = {
     searchPlaceholder: "搜索错题题干、解析或来源...",
     clearAll: "全部标为已消化",
     noSlideImageHint:
-      "该卡片为手动/文本导入卡，无原课件图片；通过「覆盖核对表」上传 PDF/PPTX 生成的卡片将在此自动对照展示高清原页。",
+      "该卡片为手动/文本导入卡，无原课件图片；通过「覆盖核对表」上传 PDF / PPTX / DOCX / MD / TXT 生成的卡片将在此自动对照展示高清原页。",
     typeMcq: "选择题",
     typeCloze: "挖空卡",
     quickEditTitle: "快速修正题干/解析",
@@ -365,7 +365,7 @@ const en: Record<string, unknown> = {
     appendClipboard: "+ Paste Clipboard",
     appendClipboardTitle: "Append cards from clipboard (adds --- separator)",
     formatAuto: "Auto Detect",
-    uploadSourceCourseware: "+ Upload Source PDF/PPTX",
+    uploadSourceCourseware: "+ Upload Source PDF / PPTX / DOCX / MD / TXT",
     linkSourcePrefix: "Link source slides (multi-select; matches ",
     linkSourceCode: "[Filename P.n]",
     linkSourceSuffix: " automatically; unprefixed cards bind to the first)",
@@ -374,7 +374,7 @@ const en: Record<string, unknown> = {
     copyPromptWithCount: "Copy AI Prompt ({{count}} linked)",
     copyPrompt: "Copy AI Prompt",
     clearSelection: "Clear",
-    noCachedDocs: "No cached courseware yet. Upload PDF/PPTX above for slide previews, or import plain text directly.",
+    noCachedDocs: "No cached courseware yet. Upload PDF / PPTX / DOCX / MD / TXT above for slide previews, or import plain text directly.",
     defaultTag: "Default",
     matchedCount: "Matched {{count}}",
     importTextareaPlaceholder:
@@ -407,8 +407,8 @@ const en: Record<string, unknown> = {
   },
   auditPage: {
     title: "Page-by-Page Coverage Audit & Card Pipeline",
-    subtitle: "Upload PDF/PPTX → Local slide cache → Stage 1 page-by-page audit → Stage 2 dual-track card generation.",
-    uploadBtn: "Upload PDF / PPTX",
+    subtitle: "Upload PDF / PPTX / DOCX / MD / TXT → Local slide cache → Stage 1 page-by-page audit → Stage 2 dual-track card generation.",
+    uploadBtn: "Upload PDF / PPTX / DOCX / MD / TXT",
     confirmDeleteDoc:
       "Delete courseware \"{{name}}\"?\nThis removes its cached slide images and knowledge points (existing cards stay in the deck).",
     deletedDoc: "Deleted \"{{name}}\".",
@@ -547,7 +547,7 @@ const en: Record<string, unknown> = {
     searchPlaceholder: "Search question, explanation, or source...",
     clearAll: "Clear All",
     noSlideImageHint:
-      "Manual/text card has no slide image. Cards generated from PDF/PPTX in Coverage Audit display the original slide here.",
+      "Manual/text card has no slide image. Cards generated from PDF / PPTX / DOCX / MD / TXT in Coverage Audit display the original slide here.",
     typeMcq: "MCQ",
     typeCloze: "Cloze",
     quickEditTitle: "Quick Edit",

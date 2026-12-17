@@ -44,6 +44,10 @@ pub struct GameSessionReport {
     pub exe_name: String,
     pub display_name: String,
     pub duration_min: u32,
+    pub elapsed_ms: i64,
+    pub study_ms: i64,
+    pub improved: i64,
+    pub mastered: i64,
     pub reviewed_count: u32,
     pub correct_count: u32,
     pub wrong_count: u32,
@@ -52,6 +56,7 @@ pub struct GameSessionReport {
 
 #[derive(Debug, Clone)]
 struct ActiveGameSession {
+    key: String,
     exe_name: String,
     pid: u32,
     started_at: Instant,
@@ -115,6 +120,7 @@ impl GameSessionTracker {
             }
         }
         self.active = Some(ActiveGameSession {
+            key: crate::db::generate_id("game"),
             exe_name: trimmed.to_string(),
             pid,
             started_at: now,
@@ -122,6 +128,54 @@ impl GameSessionTracker {
             correct_count: 0,
             wrong_count: 0,
         });
+    }
+
+    pub fn persist(
+        &mut self,
+        db: &Connection,
+        end: bool,
+        instant: Instant,
+    ) -> rusqlite::Result<()> {
+        let Some(s) = self.active.as_mut() else {
+            return Ok(());
+        };
+        let b = chrono::Utc::now().timestamp_millis();
+        let a = b - instant.saturating_duration_since(s.started_at).as_millis() as i64;
+        crate::db::stats::session(
+            db,
+            &s.key,
+            "game",
+            a,
+            b,
+            end,
+            Some(&exe_to_display_name(&s.exe_name)),
+        )?;
+        Ok(())
+    }
+    pub fn close(
+        &mut self,
+        db: &Connection,
+        cfg: &FeedbackSettings,
+        instant: Instant,
+    ) -> Option<GameSessionReport> {
+        self.persist(db, true, instant).ok()?;
+        let key = self.active.as_ref()?.key.clone();
+        let m = crate::db::stats::report(db, &key).ok()?;
+        let s = self.active.as_mut()?;
+        s.reviewed_count = m.attempts as u32;
+        s.correct_count = m.correct as u32;
+        s.wrong_count = (m.objective - m.correct) as u32;
+        let mut r = self.check_process_exit(false, cfg, instant)?;
+        r.elapsed_ms = m.elapsed;
+        r.study_ms = m.total.unwrap_or(0);
+        r.mastered = m.mastered;
+        r.improved = m.improved;
+        r.accuracy_pct = if m.objective > 0 {
+            (100.0 * m.correct as f64 / m.objective as f64).round() as u32
+        } else {
+            0
+        };
+        Some(r)
     }
 
     pub fn record_review(&mut self, is_correct: bool, _now: Instant) {
@@ -152,13 +206,17 @@ impl GameSessionTracker {
 
         let elapsed_secs = now.saturating_duration_since(session.started_at).as_secs();
         let duration_min = ((elapsed_secs + 30) / 60).max(1) as u32;
-        let accuracy_pct = ((session.correct_count as f64 / session.reviewed_count as f64) * 100.0)
-            .round() as u32;
+        let accuracy_pct =
+            ((session.correct_count as f64 / session.reviewed_count as f64) * 100.0).round() as u32;
 
         Some(GameSessionReport {
             display_name: exe_to_display_name(&session.exe_name),
             exe_name: session.exe_name,
             duration_min,
+            elapsed_ms: 0,
+            study_ms: 0,
+            improved: 0,
+            mastered: 0,
             reviewed_count: session.reviewed_count,
             correct_count: session.correct_count,
             wrong_count: session.wrong_count,

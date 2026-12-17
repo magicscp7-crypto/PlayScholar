@@ -1,3 +1,4 @@
+import { useReading,practice,showQuestion,answerVisible,elapsed } from "../../shared/study/activity";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
@@ -942,6 +943,7 @@ export function LearnPage({
     return id ? checkSteps.find((c) => c.id === id) ?? null : null;
   }, [checkQueueIds, checkIdx, checkSteps]);
 
+  useReading(activeLearnDeckId,activeLesson?.id);
   const handleCompleteLessonNow = useCallback(
     async (extraRetriedIds: string[] = []) => {
       if (!activeLesson) return;
@@ -995,7 +997,8 @@ export function LearnPage({
     const missedOrGuess = !isCorrect || confidence === "guess";
     setCardWasWrong(missedOrGuess);
 
-    const { grade } = resolveConfidenceGrade({ isCorrect, confidence, elapsedMs: 1200 });
+    const trace=answerVisible(card.id+":"+checkIdx,"learn",isCorrect);
+    const { grade } = resolveConfidenceGrade({ isCorrect, confidence, elapsedMs: elapsed(trace) });
     const now = new Date();
     const res = scheduleCardReview(cardRecordToFsrs(card), grade, now, {
       crunchMode: activeLearnDeck?.crunchMode ?? activeCourse?.crunchMode,
@@ -1017,7 +1020,7 @@ export function LearnPage({
       reps: res.card.reps,
       lapses: res.card.lapses,
       lastReview: now.toISOString(),
-      elapsedMs: 1200,
+      elapsedMs: elapsed(trace),trace,
       mode: "visual",
       profileId: "main_learn",
       flagForReview: !isCorrect,
@@ -1032,6 +1035,7 @@ export function LearnPage({
   const handleClozeGrade = async (grade: Grade) => {
     if (!currentCheckStep?.card) return;
     const card = currentCheckStep.card;
+    const trace=answerVisible(card.id+":"+checkIdx,"learn");
     const missedOrGuess = grade === Rating.Again || confidence === "guess";
     const now = new Date();
     const res = scheduleCardReview(cardRecordToFsrs(card), grade, now, {
@@ -1054,7 +1058,7 @@ export function LearnPage({
       reps: res.card.reps,
       lapses: res.card.lapses,
       lastReview: now.toISOString(),
-      elapsedMs: 1200,
+      elapsedMs: elapsed(trace),trace,
       mode: "visual",
       profileId: "main_learn",
       flagForReview: grade === Rating.Again,
@@ -1739,7 +1743,7 @@ export function LearnPage({
                       <span>{t("learn.uploadCourseware")}</span>
                       <input
                         type="file"
-                        accept=".pdf,.pptx"
+                        accept=".pdf,.pptx,.docx,.md,.txt"
                         disabled={Boolean(busyMessage)}
                         onChange={(e) => void handleWizardUploadSlides(e)}
                         className="hidden"
@@ -2399,7 +2403,7 @@ export function LearnPage({
           </aside>
 
           {/* Right Coherent Interactive Lecture Sheet */}
-          <div data-tour="learn-lecture" className="min-w-0 flex-1 space-y-5">
+          <div data-reading data-tour="learn-lecture" className="min-w-0 flex-1 space-y-5">
             {activeLesson ? (
               <>
                 {/* Lesson Sheet Header */}
@@ -2635,7 +2639,7 @@ export function LearnPage({
                                     <RichText text={stripStepPrefix(st.microPrompt)} revealCloze />
                                   </div>
                                   {st.microOptions && st.microOptions.length > 0 && (
-                                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                                    <div ref={showQuestion("step:"+st.id)} className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                                       {st.microOptions.map((opt, idx) => {
                                         const picked = pickedMicro === idx;
                                         const isRight = idx === (st.microAnswerIdx ?? 0);
@@ -2644,6 +2648,8 @@ export function LearnPage({
                                             key={idx}
                                             type="button"
                                             onClick={() => {
+                                              if(pickedMicro!=null)return;
+                                              void practice({...answerVisible("step:"+st.id,"learn",st.microAnswerIdx==null?undefined:isRight),deck:activeLearnDeckId});
                                               setMicroPickedByStep((p) => ({ ...p, [st.id]: idx }));
                                               setRevealedTeachIds((p) => ({ ...p, [st.id]: true }));
                                               if (!st.completed) {
@@ -2830,7 +2836,7 @@ export function LearnPage({
                         </div>
 
                         {currentCheckStep?.card ? (
-                          <div className="space-y-4">
+                          <div ref={showQuestion(currentCheckStep.card.id+":"+checkIdx)} className="space-y-4">
                             <div className="flex flex-wrap items-center justify-between gap-2">
                               <div className="flex items-center gap-2">
                                 <span className="rounded bg-[var(--ps-info-soft)] px-2 py-0.5 text-[11px] font-medium text-[var(--ps-info)]">

@@ -49,6 +49,8 @@ pub struct AiSettings {
     #[serde(default)]
     pub external_parser_url: String,
     #[serde(default)]
+    pub external_parser_kind: String,
+    #[serde(default)]
     pub external_parser_api_key: String,
     #[serde(default)]
     pub active_profile_id: String,
@@ -69,6 +71,7 @@ impl Default for AiSettings {
             vision_api_key: String::new(),
             vision_model: "qwen-vl-plus".to_string(),
             chunk_size: 15,
+            external_parser_kind: String::new(),
             external_parser_url: String::new(),
             external_parser_api_key: String::new(),
             active_profile_id: String::new(),
@@ -114,6 +117,7 @@ pub struct KnowledgePointRecord {
     pub category: String,
     pub title: String,
     pub summary: String,
+    pub source_pages: Vec<(i64,String)>,
     pub source_excerpt: String,
     pub status: String,
     pub grounding_status: String,
@@ -452,8 +456,10 @@ pub fn create_document_with_pages(
     filename: String,
     file_type: String,
     pages: Vec<PageUploadInput>,
+    replace_id: Option<String>,
 ) -> Result<DocumentRecord, String> {
-    let doc_id = format!("doc_{:x}", Utc::now().timestamp_nanos_opt().unwrap_or_default());
+    let doc_id=replace_id.clone().unwrap_or_else(||super::generate_id("doc"));
+    if !doc_id.chars().all(|c|c.is_ascii_alphanumeric()||c=='_') || pages.is_empty(){return Err("Invalid document".into())}
     let now = Utc::now().to_rfc3339();
     let total_pages = pages.len() as i64;
     let img_dir = pages_dir_for_doc(&app, &doc_id)?;
@@ -470,6 +476,10 @@ pub fn create_document_with_pages(
         .unwrap_or_default();
     let tx = conn.transaction().map_err(|e| e.to_string())?;
 
+    if replace_id.is_some(){
+        let n=tx.execute("UPDATE documents SET total_pages=?1 WHERE id=?2 AND deck_id=?3 AND filename=?4",params![total_pages,doc_id,deck_id,filename]).map_err(|e|e.to_string())?;
+        if n!=1{return Err("Document mismatch".into())}
+    } else {
     tx.execute(
         "INSERT INTO documents (id, deck_id, course_id, filename, file_type, total_pages, parse_status, created_at)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'parsed', ?7)",
@@ -477,7 +487,10 @@ pub fn create_document_with_pages(
     )
     .map_err(|e| e.to_string())?;
 
+    }
+    let keep=super::sources::revise(&tx,&doc_id,&pages).map_err(|e|e.to_string())?;
     for page in pages {
+        if keep.contains(&page.page_number){continue}
         let mut image_path_str: Option<String> = None;
         if let Some(b64) = page.image_base64 {
             let clean = b64
@@ -485,14 +498,14 @@ pub fn create_document_with_pages(
                 .map(|(_, rest)| rest)
                 .unwrap_or(b64.as_str());
             if let Ok(bytes) = BASE64.decode(clean) {
-                let target = img_dir.join(format!("page_{}.jpg", page.page_number));
+                let target = img_dir.join(format!("{}_{}.jpg",super::generate_id("img"), page.page_number));
                 if fs::write(&target, bytes).is_ok() {
                     image_path_str = Some(target.to_string_lossy().into_owned());
                 }
             }
         }
 
-        let page_id = format!("{doc_id}_p{}", page.page_number);
+        let page_id=super::generate_id("page");
         tx.execute(
             "INSERT INTO document_pages (
                 id, document_id, page_number, raw_text, image_path, page_role, needs_vision, audited, kp_count
@@ -725,6 +738,7 @@ pub fn list_knowledge_points(
                 category: r.get(4)?,
                 title: r.get(5)?,
                 summary: r.get(6)?,
+                source_pages:conn.prepare("SELECT page_number,excerpt FROM knowledge_point_sources WHERE kp_id=?1 ORDER BY page_number")?.query_map([r.get::<_,String>(0)?],|s|Ok((s.get(0)?,s.get(1)?)))?.collect::<rusqlite::Result<Vec<_>>>()?,
                 source_excerpt: r.get(7)?,
                 status: r.get(8)?,
                 grounding_status: r.get(9)?,
@@ -763,6 +777,7 @@ pub fn save_chunk_audit_result(
     let mut existing_by_key: std::collections::HashMap<(i64, String), (String, i64, String)> =
         std::collections::HashMap::new();
     for page_num in &replace_pages {
+        super::sources::detach(&tx,&document_id,*page_num).map_err(|e|e.to_string())?;
         let mut stmt = tx
             .prepare(
                 "SELECT id, title, importance, status FROM knowledge_points
@@ -884,6 +899,7 @@ pub fn save_chunk_audit_result(
         .map_err(|e| e.to_string())?;
     }
 
+    super::sources::merge(&tx,&document_id).map_err(|e|e.to_string())?;
     tx.commit().map_err(|e| e.to_string())?;
     Ok(())
 }

@@ -94,6 +94,8 @@ pub struct EnqueueBufferedQuestionInput {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SubmitDynamicAttemptInput {
+    #[serde(default)]
+    pub trace: super::stats::Trace,
     pub buffer_id: Option<String>,
     pub deck_id: String,
     pub kp_id: String,
@@ -949,6 +951,7 @@ pub fn apply_dynamic_attempt_tx(
         .map_err(|e| e.to_string())?;
     let now = Utc::now().to_rfc3339();
 
+    if input.trace.repeated(&tx).map_err(|e|e.to_string())? {return Ok(())}
     if let Some(ref buf_id) = input.buffer_id {
         tx.execute(
             "UPDATE dynamic_question_buffer SET status = 'consumed', consumed_at = ?1 WHERE id = ?2",
@@ -1036,13 +1039,22 @@ pub fn apply_dynamic_attempt_tx(
             &input.confidence,
             input.rating,
             &input.diagnosed_gap,
-            input.elapsed_ms,
+            input.trace.elapsed(input.elapsed_ms),
             &input.surface,
             &now
         ],
     )
     .map_err(|e| e.to_string())?;
 
+    let mut event=input.trace.clone();
+    event.deck=Some(input.deck_id.clone());
+    event.kind="dynamic".into();
+    event.surface=input.surface.clone();
+    event.question=format!("dynamic:{}",input.buffer_id.as_deref().unwrap_or(&log_id));
+    event.correct=input.user_choice.map(|_|input.is_correct);
+    event.rating=Some(input.rating);
+    event.insert(&tx,Some(&log_id),Some(&input.kp_id),(false,false,false)).map_err(|e|e.to_string())?;
+    super::goals::record_change(&tx,None)?;
     // Trim consumed/discarded buffer rows older than the latest 200 to keep DB lean
     let _ = tx.execute(
         "DELETE FROM dynamic_question_buffer
@@ -1274,6 +1286,7 @@ pub fn reset_dynamic_mastery(
     deck_id: Option<String>,
 ) -> Result<usize, String> {
     let conn = db.0.lock().unwrap_or_else(|e| e.into_inner());
+    let conn=conn.unchecked_transaction().map_err(|e|e.to_string())?;
     let affected = if let Some(d_id) = deck_id.filter(|s| !s.trim().is_empty() && s != "all") {
         let n = conn
             .execute("DELETE FROM kp_mastery WHERE deck_id = ?1", params![&d_id])
@@ -1295,6 +1308,8 @@ pub fn reset_dynamic_mastery(
         let _ = conn.execute("DELETE FROM dynamic_attempt_logs", []);
         n
     };
+    super::goals::record_change(&conn,None)?;
+    conn.commit().map_err(|e|e.to_string())?;
     emit_data_changed(&app);
     Ok(affected)
 }
@@ -1373,6 +1388,7 @@ mod tests {
         .unwrap();
 
         let attempt = SubmitDynamicAttemptInput {
+            trace: Default::default(),
             buffer_id: Some("buf1".to_string()),
             deck_id: "d1".to_string(),
             kp_id: "kp1".to_string(),

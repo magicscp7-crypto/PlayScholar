@@ -1,3 +1,5 @@
+import {RewardsDrawer} from "../../shared/gamification/RewardsDrawer";
+import {PomodoroPill} from "../../shared/components/PomodoroPill";
 import { useTranslation } from "react-i18next";
 import type { SaoVariant } from "../../shared/preferences/theme";
 import type { StudyProgressSummary } from "../../shared/types";
@@ -12,6 +14,7 @@ import {
 import { SaoHealthBar, SaoOrbButton } from "./SaoPrimitives";
 
 interface SaoStatusBarProps {
+  overview: boolean;
   activeTabLabel: string;
   progress: StudyProgressSummary;
   runtimeInfo: AppRuntimeInfo;
@@ -23,6 +26,7 @@ interface SaoStatusBarProps {
 }
 
 export function SaoStatusBar({
+  overview,
   activeTabLabel,
   progress,
   runtimeInfo,
@@ -100,6 +104,7 @@ export function SaoStatusBar({
 
       {/* Right: Clean Quiet Utility Orbs Only */}
       <div className="flex items-center gap-2">
+        {!overview && <><PomodoroPill /><RewardsDrawer /></>}
         <SaoOrbButton
           size={34}
           onClick={onToggleVariant}

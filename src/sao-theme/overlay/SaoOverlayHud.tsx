@@ -1,3 +1,7 @@
+import {StudyStrip} from "../../shared/study/Stats";
+import {GoalWidget} from "../../shared/goals/GoalWidget";
+import {PomodoroPill} from "../../shared/components/PomodoroPill";
+import {RewardsDrawer} from "../../shared/gamification/RewardsDrawer";
 import type { RefObject } from "react";
 import { useTranslation } from "react-i18next";
 import { RichText } from "../../shared/components/RichText";
@@ -5,7 +9,7 @@ import { GlanceQuestionText } from "../../overlay-window/GlanceQuestionText";
 import type { BlitzMicroProbe } from "../../main-window/pipeline/blitzDistiller";
 import type { OverlayFontScale } from "../../shared/ipc/overlay";
 import { Rating, type Grade } from "../../shared/fsrs/scheduler";
-import type { OverlayThemeId } from "../../shared/ipc/overlay";
+import { optionColumns, type OverlayThemeId } from "../../shared/ipc/overlay";
 import type { SaoVariant } from "../../shared/preferences/theme";
 import type { CardRecord, CurriculumStepRecord, OverlayRuntimeState } from "../../shared/types";
 import {
@@ -42,7 +46,8 @@ interface SaoOverlayHudProps {
   voicePhaseText?: string | null;
   effectivelyUnlocked: boolean;
   // Parity features
-  isTurnBased?: boolean;
+  roundCount?:number;
+  allowCollapse?: boolean;
   capsuleCollapsed?: boolean;
   onExpandCapsule?: () => void;
   onCollapseCapsule?: () => void;
@@ -112,7 +117,8 @@ export function SaoOverlayHud({
   voiceLoopActive,
   voicePhaseText = null,
   effectivelyUnlocked,
-  isTurnBased = false,
+  roundCount=0,
+  allowCollapse = false,
   capsuleCollapsed = false,
   onExpandCapsule,
   onCollapseCapsule,
@@ -179,8 +185,8 @@ export function SaoOverlayHud({
         : overlayTheme === "focus_reading"
           ? "max-w-[540px]"
           : overlayTheme === "narrow_sidebar"
-            ? "max-w-[300px]"
-            : "max-w-[408px]";
+            ? "max-w-[295px]"
+            : "max-w-[400px]";
 
   const isMcq =
     !isTeachStep &&
@@ -206,8 +212,8 @@ export function SaoOverlayHud({
     ["--sao-panel-elevated" as string]: `rgba(8, 22, 46, ${tileAlpha.toFixed(3)})`,
   };
 
-  // Collapsed Capsule Mode (Turn-Based Games)
-  if (isTurnBased && capsuleCollapsed && currentCard) {
+  // Collapsed capsule
+  if (allowCollapse && capsuleCollapsed && currentCard) {
     return (
       <div
         data-sao-variant={saoVariant}
@@ -254,11 +260,13 @@ export function SaoOverlayHud({
     >
       <div
         ref={cardRef}
+        data-reading={isTeachStep?"":undefined}
         onClickCapture={onGuardClickCapture}
         className={`sao-holo-panel sao-holo-panel--gold relative w-full ${
-          focusBurstActive ? "max-w-[540px]" : widthClass
+          widthClass
         }`}
       >
+        <StudyStrip count={roundCount} />
         <span className="sao-corner sao-corner--tl" aria-hidden="true" />
         <span className="sao-corner sao-corner--tr" aria-hidden="true" />
         <span className="sao-corner sao-corner--bl" aria-hidden="true" />
@@ -277,6 +285,7 @@ export function SaoOverlayHud({
                 <span className="shrink-0" title={progressTooltip}>
                   <SaoBadge tone="cyan">{progressBadgeText}</SaoBadge>
                 </span>
+                {overlay.visible && <><GoalWidget/><PomodoroPill hud/><RewardsDrawer hud/></>}
                 {currentCard?.blitzHalfCleared && (
                   <SaoBadge tone="gold" className="shrink-0">
                     {isEn ? "½ Blitz" : "½ 半进度"}
@@ -306,7 +315,7 @@ export function SaoOverlayHud({
                     {focusBurstActive ? (isEn ? "Exit Focus" : "退出专注") : isEn ? "Focus" : "专注"}
                   </SaoActionBtn>
                 )}
-                {isTurnBased && onCollapseCapsule && (
+                {allowCollapse && onCollapseCapsule && (
                   <SaoActionBtn size="sm" onClick={onCollapseCapsule}>
                     {isEn ? "Min" : "折叠"}
                   </SaoActionBtn>
@@ -574,7 +583,7 @@ export function SaoOverlayHud({
 
               {/* MCQ Options */}
               {isMcq && currentCard.options && (
-                <div className="space-y-1.5">
+                <div className={`grid gap-1.5 ${optionColumns(overlayTheme)}`}>
                   {optionOrder.map((origIdx, dispIdx) => {
                     const optText = (displayedOptions ?? currentCard.options)?.[origIdx] ?? "";
                     const isSelected = selectedOption === origIdx;

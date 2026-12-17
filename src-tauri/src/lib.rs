@@ -1,10 +1,12 @@
 mod ai_proxy;
 mod audio_ducking;
+mod companion;
 pub mod db;
 mod fonts;
 mod hotkeys;
 mod monitor;
 mod overlay;
+mod pomodoro;
 mod parser;
 mod platform;
 mod session_feedback;
@@ -137,6 +139,13 @@ fn list_running_window_processes() -> Vec<platform::RunningWindowProcess> {
     platform::list_running_window_processes()
 }
 
+struct StartupReady;
+
+#[tauri::command]
+fn startup_ready(app: tauri::AppHandle) -> bool {
+    app.try_state::<StartupReady>().is_some()
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -267,7 +276,7 @@ pub fn run() {
             let quit = MenuItem::with_id(app, "quit", "退出 / Quit", true, None::<&str>)?;
             let menu = Menu::with_items(app, &[&show_main, &toggle_overlay, &reset_pos, &quit])?;
 
-            let mut tray_builder = TrayIconBuilder::new()
+            let mut tray_builder = TrayIconBuilder::with_id("main")
                 .menu(&menu)
                 .tooltip("PlayScholar")
                 .on_tray_icon_event(|tray, event| {
@@ -314,10 +323,13 @@ pub fn run() {
                 tray_builder = tray_builder.icon(icon.clone());
             }
             tray_builder.build(app)?;
+            pomodoro::launch(app.handle().clone());
+            app.manage(StartupReady);
 
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            startup_ready,
             get_app_runtime_info,
             get_overlay_state,
             get_mcp_binary_path,
@@ -364,6 +376,22 @@ pub fn run() {
             save_card_blitz_batch,
             undo_last_review,
             get_today_stats,
+            db::gamification::rewards,
+            companion::companion_notice,
+            db::stats::get_study_summary,
+            db::stats::get_study_timeline,
+            db::stats::get_study_trends,
+            db::stats::list_study_sessions,
+            db::stats::get_study_session_report,
+            db::stats::record_study_activity,
+            pomodoro::pomodoro,
+            db::todos::todo_command,
+            db::todos::interval_samples,
+            db::goals::list_study_goals,
+            db::goals::get_goals_evaluation,
+            db::goals::upsert_study_goal,
+            db::goals::delete_study_goal,
+            db::goals::get_goal_memory_samples,
             get_study_progress,
             get_overlay_scope_progress,
             get_daily_study_summary,
