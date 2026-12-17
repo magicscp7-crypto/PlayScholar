@@ -5,6 +5,7 @@ import { listen } from "@tauri-apps/api/event";
 import { useTranslation } from "react-i18next";
 import {
   DEFAULT_GAMEPAD_BINDINGS,
+  getForegroundExe,
   listRunningWindowProcesses,
   setAutoSwitchEnabled,
   setGamepadBindings,
@@ -241,6 +242,40 @@ const SAO_KEYMAP_TEMPLATES: Array<{
     },
   },
 ];
+
+const SAO_IGNORED_FG_EXES = new Set([
+  "playscholar.exe",
+  "explorer.exe",
+  "searchhost.exe",
+  "shellexperiencehost.exe",
+  "startmenuexperiencehost.exe",
+  "applicationframehost.exe",
+  "textinputhost.exe",
+  "lockapp.exe",
+  "taskmgr.exe",
+]);
+
+async function waitForExternalGameWindow(
+  onTick: (remainSec: number) => void,
+): Promise<string | null> {
+  const timeoutMs = 20_000;
+  const start = Date.now();
+  while (Date.now() - start < timeoutMs) {
+    onTick(Math.ceil((timeoutMs - (Date.now() - start)) / 1000));
+    try {
+      const exe = (await getForegroundExe())?.trim() ?? "";
+      const lower = exe.toLowerCase();
+      if (exe && !lower.startsWith("playscholar") && !SAO_IGNORED_FG_EXES.has(lower)) {
+        await new Promise((r) => window.setTimeout(r, 1200));
+        return exe;
+      }
+    } catch {
+      // ignore transient foreground query errors
+    }
+    await new Promise((r) => window.setTimeout(r, 250));
+  }
+  return null;
+}
 
 export function SaoProfilesPage({
   globalLayout,
@@ -1591,32 +1626,75 @@ export function SaoProfilesPage({
                     size="sm"
                     variant="primary"
                     onClick={async () => {
-                      const res = await testSmartTriggerOcr({
-                        profileId: draft?.id,
-                        config: activeSmartCfg,
+                      const switched = await waitForExternalGameWindow((sec) => {
+                        setOcrResult(
+                          isEn
+                            ? `Switch to your game window within ${sec}s to test OCR...`
+                            : `请在 ${sec} 秒内切回目标游戏窗口，切窗后自动测试 OCR...`,
+                        );
                       });
-                      setOcrResult(
-                        `${res.latencyMs}ms · ${res.matchedKeyword ? `Matched: ${res.matchedKeyword}` : res.fullText.slice(0, 120) || "No text"}`,
-                      );
+                      if (!switched) {
+                        setOcrResult(
+                          isEn
+                            ? "Timed out waiting for game window."
+                            : "等待切回游戏窗口超时，已取消测试。",
+                        );
+                        return;
+                      }
+                      try {
+                        const res = await testSmartTriggerOcr({
+                          profileId: draft?.id,
+                          config: activeSmartCfg,
+                        });
+                        setOcrResult(
+                          `[${res.foregroundExe || switched}] ${res.latencyMs}ms · ${res.matchedKeyword ? `Matched: ${res.matchedKeyword}` : res.fullText.slice(0, 120) || "No text"}`,
+                        );
+                      } catch (err) {
+                        setOcrResult(err instanceof Error ? err.message : String(err));
+                      }
                     }}
                   >
-                    {isEn ? "Test OCR Now" : "立即测试 OCR 识别"}
+                    {isEn ? "Test OCR Now" : "切窗测试 OCR"}
                   </SaoActionBtn>
                   <SaoActionBtn
                     size="sm"
                     onClick={async () => {
-                      const fp = await captureVisualFingerprint(
-                        `Sample ${activeSmartCfg.visualSamples.length + 1}`,
-                        activeSmartCfg.ocrRoi,
-                      );
-                      await updateSmartCfg({
-                        visualEnabled: true,
-                        visualSamples: [...activeSmartCfg.visualSamples, fp],
+                      const switched = await waitForExternalGameWindow((sec) => {
+                        setOcrResult(
+                          isEn
+                            ? `Switch to your game window within ${sec}s to capture visual sample...`
+                            : `请在 ${sec} 秒内切回目标游戏窗口，切窗后自动采集画面指纹...`,
+                        );
                       });
-                      flash(isEn ? "Captured visual fingerprint." : "已采集当前画面视觉指纹。");
+                      if (!switched) {
+                        flash(
+                          isEn
+                            ? "Timed out waiting for game window."
+                            : "等待切回游戏窗口超时，已取消采集。",
+                        );
+                        return;
+                      }
+                      try {
+                        const fp = await captureVisualFingerprint(
+                          `Sample ${activeSmartCfg.visualSamples.length + 1}`,
+                          activeSmartCfg.ocrRoi,
+                        );
+                        await updateSmartCfg({
+                          visualEnabled: true,
+                          visualSamples: [...activeSmartCfg.visualSamples, fp],
+                        });
+                        setOcrResult(
+                          isEn
+                            ? `Captured visual sample from ${switched}.`
+                            : `已从 ${switched} 采集当前画面视觉指纹。`,
+                        );
+                        flash(isEn ? "Captured visual fingerprint." : "已采集当前画面视觉指纹。");
+                      } catch (err) {
+                        setOcrResult(err instanceof Error ? err.message : String(err));
+                      }
                     }}
                   >
-                    {isEn ? "Capture Visual Fingerprint" : "采集当前画面指纹"}
+                    {isEn ? "Capture Visual Fingerprint" : "切窗采集画面指纹"}
                   </SaoActionBtn>
                   {smartStatus && (
                     <SaoBadge tone="cyan">

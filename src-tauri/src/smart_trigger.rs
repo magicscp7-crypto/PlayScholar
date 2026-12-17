@@ -628,6 +628,39 @@ pub fn save_smart_trigger_settings(
     Ok(settings)
 }
 
+fn is_self_foreground(fg_with_pid: Option<&(String, u32)>) -> bool {
+    match fg_with_pid {
+        Some((exe, pid)) => {
+            *pid == std::process::id() || exe.trim().to_ascii_lowercase().starts_with("playscholar")
+        }
+        None => false,
+    }
+}
+
+fn mask_self_windows_in_bgra(
+    app: &AppHandle,
+    overlay_visible: bool,
+    bgra: &mut [u8],
+    cap_w: u32,
+    cap_h: u32,
+    cap_rect: (i32, i32, i32, i32),
+) {
+    if overlay_visible {
+        if let Some(ov_win) = app.get_webview_window("overlay") {
+            if let Some(ov_rect) = platform::get_window_rect(&ov_win) {
+                mask_overlay_rect_in_bgra(bgra, cap_w, cap_h, cap_rect, ov_rect);
+            }
+        }
+    }
+    if let Some(main_win) = app.get_webview_window("main") {
+        if main_win.is_visible().unwrap_or(false) {
+            if let Some(main_rect) = platform::get_window_rect(&main_win) {
+                mask_overlay_rect_in_bgra(bgra, cap_w, cap_h, cap_rect, main_rect);
+            }
+        }
+    }
+}
+
 #[tauri::command]
 pub fn test_smart_trigger_ocr(
     app: AppHandle,
@@ -656,7 +689,13 @@ pub fn test_smart_trigger_ocr(
             .unwrap_or_default()
     });
 
-    let fg_exe = platform::get_foreground_executable_name();
+    let fg_with_pid = platform::get_foreground_executable_with_pid();
+    if is_self_foreground(fg_with_pid.as_ref()) {
+        return Err(
+            "当前前台是 PlayScholar 自身窗口，请先切到目标游戏窗口再测试 OCR。".to_string(),
+        );
+    }
+    let fg_exe = fg_with_pid.map(|(exe, _)| exe);
     let window_title = platform::get_foreground_window_title().unwrap_or_default();
     let fg_rect = platform::get_foreground_window_rect()
         .ok_or_else(|| "No foreground window available".to_string())?;
@@ -681,13 +720,7 @@ pub fn test_smart_trigger_ocr(
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .visible;
-    if overlay_visible {
-        if let Some(ov_win) = app.get_webview_window("overlay") {
-            if let Some(ov_rect) = platform::get_window_rect(&ov_win) {
-                mask_overlay_rect_in_bgra(&mut bgra, cap_w, cap_h, cap_rect, ov_rect);
-            }
-        }
-    }
+    mask_self_windows_in_bgra(&app, overlay_visible, &mut bgra, cap_w, cap_h, cap_rect);
 
     let ocr = platform::run_windows_offline_ocr(&bgra, cap_w, cap_h)?;
     let matched = if ocr.engine_available {
@@ -719,6 +752,12 @@ pub fn capture_visual_fingerprint(
     name: String,
     roi: Option<NormalizedRect>,
 ) -> Result<VisualFingerprint, String> {
+    let fg_with_pid = platform::get_foreground_executable_with_pid();
+    if is_self_foreground(fg_with_pid.as_ref()) {
+        return Err(
+            "当前前台是 PlayScholar 自身窗口，请先切到目标游戏窗口再采集视觉指纹。".to_string(),
+        );
+    }
     let fg_rect = platform::get_foreground_window_rect()
         .ok_or_else(|| "No foreground window available".to_string())?;
     let cap_rect = if let Some(r) = roi {
@@ -741,13 +780,7 @@ pub fn capture_visual_fingerprint(
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .visible;
-    if overlay_visible {
-        if let Some(ov_win) = app.get_webview_window("overlay") {
-            if let Some(ov_rect) = platform::get_window_rect(&ov_win) {
-                mask_overlay_rect_in_bgra(&mut bgra, cap_w, cap_h, cap_rect, ov_rect);
-            }
-        }
-    }
+    mask_self_windows_in_bgra(&app, overlay_visible, &mut bgra, cap_w, cap_h, cap_rect);
 
     let (dhash, mean_luma, mean_sat) = compute_visual_fingerprint(&bgra, cap_w, cap_h);
     let ts = chrono::Utc::now().timestamp_millis();
@@ -836,17 +869,15 @@ pub fn spawn_smart_trigger_monitor(app: AppHandle) {
                 continue;
             }
 
-            let fg_exe = platform::get_foreground_executable_name();
-            let is_self_fg = fg_exe
-                .as_deref()
-                .map(|e| e.eq_ignore_ascii_case("playscholar.exe"))
-                .unwrap_or(false);
+            let fg_with_pid = platform::get_foreground_executable_with_pid();
+            let is_self_fg = is_self_foreground(fg_with_pid.as_ref());
 
             let apm = current_apm();
             let idle_ms = platform::get_idle_ms();
             let window_title = platform::get_foreground_window_title().unwrap_or_default();
 
             if is_self_fg {
+                match_seen = 0;
                 if now.duration_since(last_status_emit) >= Duration::from_millis(1000) {
                     last_status_emit = now;
                     let _ = app.emit(
@@ -927,15 +958,7 @@ pub fn spawn_smart_trigger_monitor(app: AppHandle) {
                         1280,
                         720,
                     ) {
-                        if visible {
-                            if let Some(ov_win) = app.get_webview_window("overlay") {
-                                if let Some(ov_rect) = platform::get_window_rect(&ov_win) {
-                                    mask_overlay_rect_in_bgra(
-                                        &mut bgra, cap_w, cap_h, cap_rect, ov_rect,
-                                    );
-                                }
-                            }
-                        }
+                        mask_self_windows_in_bgra(&app, visible, &mut bgra, cap_w, cap_h, cap_rect);
 
                         let gate_policy=app.state::<OverlayStore>().0.lock().unwrap().policy.clone();
                         let mut match_signal=false;
