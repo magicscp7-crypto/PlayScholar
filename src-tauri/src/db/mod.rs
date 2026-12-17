@@ -279,14 +279,26 @@ pub fn init_db(app: &AppHandle) -> Result<Connection, String> {
     fs::create_dir_all(&app_dir).map_err(|e| format!("Failed to create app_data_dir: {e}"))?;
 
     let db_path = app_dir.join("playscholar.db");
-    let existed=db_path.exists();
     let conn = Connection::open(&db_path).map_err(|e| format!("SQLite open failed: {e}"))?;
-    if existed && app.config().identifier=="com.playscholar.preview2" && !conn.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='study_epoch')",[],|r|r.get::<_,bool>(0)).map_err(|e|e.to_string())? {
-        let backup=app_dir.join(format!("before-stats-{}.db",Utc::now().timestamp_millis()));
-        conn.execute("VACUUM INTO ?1",[backup.to_string_lossy().as_ref()]).map_err(|e|format!("Backup: {e}"))?;
-    }
+    backup_before_stats(&conn, &db_path)?;
     init_schema(&conn)?;
     Ok(conn)
+}
+
+/// The desktop app and MCP can both be the first client to open a 1.x database.
+/// Snapshot committed data (including WAL) before making any schema changes.
+pub fn backup_before_stats(conn: &Connection, path: &std::path::Path) -> Result<(), String> {
+    let legacy: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='cards')
+         AND NOT EXISTS(SELECT 1 FROM sqlite_master WHERE name='study_epoch')",
+        [], |r| r.get(0),
+    ).map_err(|e| e.to_string())?;
+    if legacy {
+        let backup = path.with_file_name(format!("before-stats-{}.db", Utc::now().timestamp_millis()));
+        conn.execute("VACUUM INTO ?1", [backup.to_string_lossy().as_ref()])
+            .map_err(|e| format!("Pre-upgrade backup failed: {e}"))?;
+    }
+    Ok(())
 }
 
 pub fn init_schema(conn: &Connection) -> Result<(), String> {

@@ -1122,10 +1122,7 @@ fn prepare_database(conn: &Connection, path: &std::path::Path) -> Result<(), Str
     conn.execute_batch("PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;").map_err(|e| e.to_string())?;
     let migrated:bool = conn.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='study_epoch')",[], |r|r.get(0)).map_err(|e|e.to_string())?;
     if migrated { return Ok(()); }
-    if app_identifier()=="com.playscholar.preview2" && conn.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='cards')",[],|r|r.get::<_,bool>(0)).map_err(|e|e.to_string())? {
-        let backup=path.with_file_name(format!("before-stats-{}.db",Utc::now().timestamp_millis()));
-        conn.execute("VACUUM INTO ?1",[backup.to_string_lossy().as_ref()]).map_err(|e|e.to_string())?;
-    }
+    playscholar_lib::db::backup_before_stats(conn, path)?;
     playscholar_lib::db::init_schema(conn)
 }
 

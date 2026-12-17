@@ -38,7 +38,7 @@ export function getFallbackAppVersion(): string {
   } catch {
     // Ignore undefined define in vitest
   }
-  return "1.2.4";
+  return "2.0.0";
 }
 
 let cachedRuntimeInfo: AppRuntimeInfo | null = null;
