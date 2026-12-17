@@ -1,17 +1,56 @@
 # PlayScholar
 
-**Learn While Playing · Open-Source Floating Study Overlay, Skill-Learning & FSRS Companion (v1.1.0)**
+**Learn While Playing · Open-Source Floating Study Overlay, Skill-Learning, Vocab & FSRS Companion (v2.0.0)**
 
 [简体中文](./README.md) | **English**
 
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-indigo.svg)](./LICENSE)
+[![Version](https://img.shields.io/badge/Version-v2.0.0-emerald.svg)](https://github.com/magicscp7-crypto/PlayScholar/releases/tag/v2.0.0)
 [![Tauri v2](https://img.shields.io/badge/Tauri-v2-24C8DB.svg)](https://tauri.app/)
 [![Windows](https://img.shields.io/badge/Platform-Windows%2010%2F11-0078D6.svg)](#)
 [![GitHub Release](https://img.shields.io/github/v/release/magicscp7-crypto/PlayScholar?color=emerald)](https://github.com/magicscp7-crypto/PlayScholar/releases)
 
-PlayScholar turns **PC gaming micro-downtime** (matchmaking queues, opponent turns, cutscenes, spectating, or casual grinding) into steady progress across **structured learning—from university exam prep and certifications to technical interviews, foreign languages, textbooks, and picking up new skills from scratch**.
+PlayScholar turns **PC gaming micro-downtime** (matchmaking queues, opponent turns, cutscenes, post-match screens, or casual single-player pauses) into steady progress across **structured learning—university exam prep, certifications, foreign vocabulary, textbook study, and picking up new skills from scratch**—reinforced by **anti-slacking mastery goals, a built-in Pomodoro timer, pause/post-match TODO gates, and companion rewards**.
 
-Built with **Tauri v2 + React + TypeScript + `ts-fsrs`**, it ships as a compact native Windows app with zero Python dependencies and **strictly zero DLL injection, zero process memory reads, and zero graphics-layer hooks**.
+Built with **Tauri v2 + React 19 + TypeScript + SQLite + `ts-fsrs`**, it ships as a compact native Windows app with zero Python dependencies and **strictly zero DLL injection, zero process memory reads, and zero graphics-layer hooks**.
+
+---
+
+## What's New in v2.0.0 (vs. v1.2.4)
+
+> **Upgrade Safety**: v2.0.0 adds automatic **pre-migration database backups** for both the desktop app and `playscholar-mcp`, creating a local safety snapshot before applying schema migrations so existing `v1.2.4` decks and progress upgrade safely.
+
+### 1. Mastery-Driven Goals & Anti-Slacking Engine
+- Set targets grounded in real FSRS data (daily reviews, deck mastery, weakness clearance, daily focus minutes) with daily snapshots and automatic deck-revision tracking, surfacing today's remaining gap and pace so partial progress never lulls you into slacking.
+- Embedded cleanly into the existing workspace with **zero new main navigation tabs**, plus an optional compact goal-gap indicator in the floating overlay.
+
+### 2. Built-In Minimalist Pomodoro & Unified Activity Debrief
+- Rust-driven single-source **Pomodoro timer** (Focus / Short Break / Long Break, cycles, auto-advance, and chimes) synchronized across the main header, optional overlay widget, and system tray.
+- New **Unified Activity Statistics & Daily Study Debrief** combining card reviews, focus sessions, goal progress, and rewards in one view.
+
+### 3. Independent TODO List + Pause-Game / Post-Match Task Gates
+- Lightweight **independent TODO list** decoupled from study decks (supporting priorities, due dates, and daily recurring tasks).
+- **Zero-injection Game Task Gates**: during **offline/emulator auto-pause** or **real-time post-match screens** (via offline OCR keywords, visual fingerprints, and cooldown guards), a non-activating topmost TODO bar appears and requires completing your configured task quota before jumping into the next match.
+
+### 4. Achievements, Companion Pets, Scholar Codex Packs & SSP (Ukagaka) Sync
+- Earn **XP and Stardust** from reviews, focus sessions, goals, and TODO gates to unlock achievements, evolve **6 study companions**, customize overlay skins/titles, and open **Scholar Codex card packs** (featuring scientist/scholar trivia cards such as Euclid, Gauss, Euler, Newton, Einstein, and Noether with SR/SSR pity and duplicate fragment crafting)—all tucked neatly inside a header rewards drawer.
+- Optional **SSP (Ukagaka)** desktop pet integration that sends live notices on Pomodoro focus, break, completion, and level-up events.
+
+### 5. Courseware Parsing & AI Card-Gen Engine v2
+- **Multi-Column PDF Sorting & Multi-Format Zero-Python Ingestion**: Improved reading-order extraction for multi-column PDFs plus native local parsing for **`.docx` / `.md` / `.txt`**.
+- **Semantic Topic-Boundary Chunking**: Groups consecutive slides by heading/section boundaries instead of rigid page slices so multi-slide concepts stay intact.
+- **One-Click External High-Precision Parser Presets**: Built-in adapters for **MinerU / Docling Serve / Marker / Mistral OCR** with multi-page Markdown splitting and an explicit upload confirmation dialog.
+- **Automated Card Quality Audit & One-Click AI Refine**: Flags overly long prompts, duplicate stems, unclosed LaTeX delimiters, weak distractors, length-clue options, and ambiguous clozes—with single-card AI refinement.
+- **Exam-Rigor Generation Modes**: Enforces Bloom C3–C5 novel scenario rigor and self-contained stems, adds **I/II/III/IV multi-statement trap MCQs**, plus card format presets and volume budget controls.
+
+### 6. Unified Vocab Mode & Built-In Wordbook Store
+- Full **Vocab Mode** unified across Editorial and SAO themes with a dedicated **Vocab Overlay HUD**, built-in **Wordbook Store**, and custom vocabulary import wizard.
+- Supports **Context Cloze**, smart confusable distractor generation, word/example audio playback, and **AI Vocab Micro-Story cards**.
+
+### 7. Overlay Polish (Focus Burst, Blitz, Glance Highlight & Zero-Flicker)
+- Added dual-form real-time **Focus Burst**, **English Glance Highlighter**, and **AI-distilled Blitz half-progress** cards.
+- Added **scoped overlay progress**, direct Card Type selection in overlay settings, **optimistic card switching** to eliminate flicker, and opt-in overlay mini-widgets (focus timer / companion / daily & session stats).
+- Fixed scroll-wheel option cycling accidentally revealing translations, colliding curriculum module/lesson IDs across decks, and batch micro-lesson JSON parsing/error persistence.
 
 ---
 
@@ -76,67 +115,45 @@ Built with **Tauri v2 + React + TypeScript + `ts-fsrs`**, it ships as a compact 
 
 1. Download the latest Windows installer (`.exe` / `.msi`) from **[GitHub Releases](https://github.com/magicscp7-crypto/PlayScholar/releases)**.
 2. Install and launch—or run `start-playscholar.bat` from the app/source directory. If your game runs as Administrator and Windows UIPI isolates global hotkeys, launch with `start-playscholar-admin.bat` for elevated hotkey parity.
-3. **Zero-Key Out of the Box**: Includes a built-in bilingual starter deck so you can test the floating overlay, FSRS scheduling, and Edge-TTS voice playback immediately without any API key.
-4. **BYOK OpenAI-Compatible Endpoints**: Connect DeepSeek, Qwen, OpenAI, local Ollama / LM Studio, or any custom OpenAI-compatible relay in Settings for AI card generation, dynamic examiner variants, and misconception diagnosis.
+3. **Zero-Key Out of the Box**: Includes a built-in bilingual starter deck and Wordbook Store so you can immediately use the floating overlay, Vocab Mode, FSRS scheduling, Pomodoro timer, TODO gates, and Edge-TTS voice playback without any API key.
+4. **BYOK OpenAI-Compatible Endpoints**: Connect DeepSeek, Qwen, OpenAI, Gemini, local Ollama / LM Studio, or any custom OpenAI-compatible relay in Settings—or use the zero-key **Manual Bridge** prompt workflow.
 
 ---
 
-## What's New in v1.1.0 (vs. v1.0.4)
+## Core Features (v2.0.0)
 
-- **Course → Learn Deck / Review Deck Dual-Layer Isolation**: Share course PDFs and exam dates under a single course while keeping Learn Deck and Review Deck cards, FSRS schedules, and statistics 100% isolated, with independent deletion and progress reset.
-- **Learn From Scratch Workspace**: New 3-step creation wizard, dual-pane interactive lecture sheet (`Beat 1 Intuition → Beat 2 Core Principle → End-of-Lesson Check`), `[P.n]` slide peek previews, 4 authoring/import paths (Built-in API, Manual Bridge, MCP `save_curriculum_tree`, Mode B Markdown), dedicated progress/minute stats, and a collapsible slide coverage heatmap.
-- **Separate Review vs. Learn Coverage Heatmaps**: Track and compare per-page slide coverage independently for Review Decks and Learn Decks side by side in the Coverage Audit view.
-- **Overlay v1.1.0 Upgrades**: Zero-dependency, XSS-safe Markdown + Mermaid + KaTeX `<RichText>` renderer, single-key sequential `[Teach]` reveal chain respecting "Hide Chinese First", `answer_then_support` bilingual reveal order, lesson/step progress top bar (`1/14 节` + `2/5 步`), and smart Learn/Review deck selection in Overlay Config.
-- **Game-Style Spotlight Tours & UX Polish**: 5 built-in interactive spotlight tours, non-intrusive floating `?` `HelpTip` popovers, unified `PaginationBar` across views, and an automated i18n completeness test guard.
-- **SQLite-Persisted Voice Settings**: All TTS engine, voice, speed, and auto-read preferences now persist reliably in SQLite.
+### 1. Anti-Slacking Loop: Mastery Goals, Pomodoro & TODO Game Gates
+- **Data-Driven Study Goals**: Track daily reviews, deck mastery, weakness clearance, and focus minutes with daily gap calculations and revision-aware snapshots.
+- **Built-In Minimalist Pomodoro**: Rust-synced 1Hz focus/break timer across the main header, optional overlay pill, and system tray, feeding focus minutes into unified daily stats.
+- **Independent TODO List & Pause/Post-Match Gates**: Decoupled real-life task list that enforces completing a chosen number of tasks during offline auto-pauses or after real-time matches before starting the next round.
 
----
+### 2. Positive Motivation: Achievements, Companions, Codex Packs & SSP Sync
+- **Zero-Chore Collection System**: Study actions grant XP and Stardust for unlocking achievements, evolving 6 companion pets, customizing HUD skins/titles, and opening **N/R/SR/SSR Scholar Codex card packs** with pity and fragment crafting.
+- **SSP (Ukagaka) Desktop Pet Sync**: Optional bridge to local SSP desktop pets for live focus, break, completion, and level-up reactions.
+- **Unified Activity Stats & Daily Debrief**: Consolidated analytics across reviews, focus sessions, heatmaps, due forecasts, and daily debriefs.
 
-## Core Features (v1.1.0)
+### 3. Courseware Parsing & AI Card-Gen Engine v2
+- **Zero-Python Multi-Format Parsing**: Locally parses **PDF (multi-column reading order) / PPTX / DOCX / Markdown / TXT** with **semantic topic-boundary chunking** to avoid splitting related slides.
+- **External High-Precision Parser Presets**: One-click integration with **MinerU / Docling Serve / Marker / Mistral OCR** for multi-page Markdown enrichment while preserving local slide screenshots.
+- **2-Stage Coverage Audit & Card Quality Review**: Per-page coverage heatmaps flag zero-concept slides for vision rescan; automated quality checks catch long/duplicate prompts, broken LaTeX, weak distractors, and length-clue answers with one-click AI refinement.
+- **Exam-Rigor Question Formats**: Supports Bloom C3–C5 scenario questions, **I/II/III/IV multi-statement trap MCQs**, Cloze cards, card format presets, and volume budget controls.
 
-### 1. Dual-Layer Course Isolation, Learn From Scratch & Coverage Audit
-- **Course → Learn Deck / Review Deck Dual-Layer Isolation**: Unify courseware PDFs and exam countdowns at the course level while keeping **Learn Decks** and **Review Decks** 100% isolated across cards, FSRS history, and stats—allowing independent progress resets or deck deletion without side effects.
-- **Learn From Scratch Workbench**:
-  - **3-Step Wizard & 4 Input Paths**: Build structured lesson curricula via **Built-in API**, **Manual Bridge**, **MCP (`save_curriculum_tree`)**, or **Mode B Markdown import**.
-  - **Dual-Pane Interactive Lecture Sheet & `[P.n]` Slide Peek**: Walk through `Beat 1 Intuition → Beat 2 Core Principle → End-of-Lesson Check` cleanly, and click any `[P.n]` reference to peek at the exact source slide.
-  - **Dedicated Learn Stats & Slide Heatmap**: Monitor lesson completion, lecture vs. check card counts, estimated remaining study minutes, and an inline collapsible slide coverage heatmap.
-- **Separate Review vs. Learn Coverage Heatmaps**: Inspect per-page slide coverage independently for Review Decks and Learn Decks side by side in the Coverage Audit view to catch missed slides immediately.
+### 4. Vocab Mode & Built-In Wordbook Store
+- **Built-In Wordbook Store & Importer**: One-click wordbook installation and custom vocabulary import across both Editorial and SAO themes.
+- **Multi-Modal Word Drills**: 4-option MCQ with confusable distractors, flashcards, listening drills, **Context Cloze**, audio playback, and **AI Micro-Story cards**.
 
-### 2. Editorial UI, Spotlight Tours, 3×3 Palette Matrix & Zero-Bundle Fonts
-- **Game-Style Spotlight Interactive Tours & `HelpTip` Popovers**: Includes **5 built-in interactive tours** plus non-intrusive floating `?` `HelpTip` popovers across complex panels, unified `PaginationBar` filtering/paging throughout the app, and an automated i18n test guard.
-- **Editorial Design System**: Clean typographic hierarchy, calm contrast, and synchronized tokens across the main workspace and floating HUD progress bar.
-- **3×3 Palette Matrix**: Combine **3 Canvas Bases** (`Warm Paper / Charcoal`, `Slate Light / Night`, `Ink & Moss`) × **3 Accents** (`Ochre`, `Cobalt`, `Moss`) across **Light / Dark / Follow System** modes, with optional **split light/dark palette pairing**.
-- **Zero-Bundle Runtime Font Manager**: Uses your native system font stack by default (**0 MB added to the installer**). Import local `.ttf/.otf/.woff2` fonts or download verified open-source font packs on demand in one click (`IBM Plex Sans`, `JetBrains Mono`, `Inter`, `LXGW WenKai`, `Source Han Sans CN`).
+### 5. Dual-Layer Course Isolation & Learn From Scratch Workbench
+- **Course → Learn Deck / Review Deck Isolation**: Share PDFs and exam dates under one course while isolating Learn Deck and Review Deck cards, FSRS schedules, and coverage heatmaps.
+- **Learn From Scratch Workbench**: 3-step creation wizard, 4 authoring paths (Built-in API / Manual Bridge / MCP `save_curriculum_tree` / Mode B Markdown), progressive lecture beats, and instant `[P.n]` source slide peeks.
 
-### 3. Anti-Cheat Safe Overlay (v1.1.0 Rich Rendering) & Smart Scene Trigger
-- **Overlay v1.1.0 RichText & Teach Mode**: Renders zero-dependency, XSS-safe **Markdown + Mermaid + KaTeX** via `<RichText>`; supports a single-key sequential `[Teach]` reveal chain respecting "Hide Chinese First", `answer_then_support` bilingual reveal order, a lesson/step top progress bar (`1/14 节` + `2/5 步`), and smart Learn/Review deck selection in Overlay Config.
-- **External Non-Activating HUD**: Built on standard Windows topmost transparent windows (`WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW`) so it never steals game focus.
-- **Click-Through Safety & 5 Layouts**: Full click-through lock by default with hold-`Alt` temporary unlock, 5 HUD layouts, and a **1-click on-demand hotkey sheet** that stays hidden until needed.
-- **Running Window Process Picker**: Lists active desktop applications while filtering Windows shell noise so binding a game `.exe` takes seconds.
-- **Offline `Windows.Media.Ocr` Scene Trigger**: Performs local WinRT OCR full-window scans with **automatic coordinate follow-up tracking** (ideal for draggable UI elements like Identity V's queue bar) and **overlay self-masking** prior to capture so the HUD never triggers itself.
-- **Visual `dHash` Sampling & Ranked Guard**: Computes 8×8 perceptual `dHash` + luma/saturation fingerprints (including switch-to-game auto-capture) alongside **High-APM Ranked Focus Guard** to suppress prompts during intense mechanical play.
-- **Opt-In Tactile & Session Feedback**: Optional **XInput controller micro-rumble** cues and an automatic **game-exit study summary report**.
+### 6. Anti-Cheat Safe Overlay & Smart Scene Trigger
+- **Fluid, Restrained HUD**: External non-activating topmost window (`WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW`), click-through lock with hold-`Alt` unlock, zero-flicker optimistic card advance, **Focus Burst**, **English Glance Highlighter**, **Blitz cards**, XSS-safe Markdown/Mermaid/KaTeX `<RichText>`, and opt-in mini-widgets.
+- **Smart Scene Trigger**: Running window process picker, offline `Windows.Media.Ocr` with automatic UI coordinate follow-up and overlay self-masking, 8×8 `dHash` visual fingerprints, **High-APM Ranked Focus Guard**, and optional XInput controller micro-rumble.
 
-### 4. FSRS Scheduling, Review Safety & Dynamic Examiner
-- **Dual-Track Cards & Crunch Mode**: Generates paired **Cloze** and **4-Option MCQ** cards per concept, independently scheduled via `ts-fsrs` with sibling burying and exam-countdown crunch mode.
-- **Offline 21-Parameter FSRS Optimizer**: Trains all 21 FSRS weights locally against your personal review log history without uploading data.
-- **5s Review Undo (`Ctrl+Alt+Z`)**: Instant 5-second rollback for mispressed ratings or accidental advances, restoring exact FSRS state.
-- **Session Micro-Goals & Non-Punitive Streak Freeze**: Track bite-sized session targets and protect study streaks with automatic streak freezes rather than punishing missed days.
-- **Dynamic Examiner 5-Stage Mastery Matrix**: Tracks concept progression (`Unseen → Fragile → Developing → Verified → Mastered`) via fresh multi-angle questions rather than static wording recall.
-- **Post-Match Wrong-Answer Drill & AI Misconception Micro-Diagnosis**: Automatically queues missed in-game cards (`Again`) into a closed-loop post-match review drill, with optional one-click **AI misconception micro-diagnosis** appendable directly to card explanations.
-
-### 5. Hands-Free Voice (SQLite-Persisted) & Shadowing Mode
-- **Native Multi-Engine TTS & SQLite Persistence**: Rust-native **Edge-TTS** (free, no key required, bilingual-ready, pre-cached) plus custom TTS endpoints and Windows SAPI offline fallback, with all voice settings **persisted in SQLite**.
-- **Quiz Voice Mode vs. Listening & Shadowing Mode**:
-  - **Quiz Voice Mode**: Automated `Read Prompt → Think Pause → Reveal Answer & Explanation`.
-  - **Listening & Shadowing Mode**: Dedicated normal/slow repeat cycles and metronome cues with **manual advance only (never auto-skips)** for focused listening and speaking drills.
-- **Read-Only WASAPI Game Audio Auto-Ducking**: Monitors game audio peak levels via read-only Windows WASAPI to automatically duck or pause study speech when in-game sound or voice comms spike.
-
-### 6. Zero-Python Import, Cloud Sync & Ecosystem
-- **Local Document Parsing & 2-Stage Audit**: Parses **PDF / PPTX / DOCX** locally without Python, runs a 2-stage coverage heatmap audit to flag zero-concept slides for targeted vision rescan, and batches dual-track card generation.
-- **Bundled MCP Server (`playscholar-mcp`)**: Ships ready for **Claude Desktop / Cursor** integration so AI agents can structure study plans, call `save_curriculum_tree` for Learn From Scratch curricula, and author cards directly into your local database.
-- **WebDAV Cloud Sync**: Bidirectional WebDAV sync with automatic secret scrubbing before upload and pre-pull local safety snapshots before restoring.
-- **AnkiConnect Bridge & Open Formats**: Bidirectional **AnkiConnect (`127.0.0.1:8765`)** integration plus import/export for **`.apkg`**, **Markdown**, **CSV**, and **JSON**.
+### 7. FSRS Scheduling, Hands-Free Voice & Open Ecosystem
+- **FSRS & Dynamic Mastery**: Dual-track scheduling via `ts-fsrs`, sibling burying, exam crunch mode, offline 21-parameter FSRS optimizer, 5s undo (`Ctrl+Alt+Z`), Dynamic Examiner 5-stage mastery matrix, and AI misconception micro-diagnosis.
+- **Hands-Free Voice & Shadowing**: Rust-native Edge-TTS (free, pre-cached) + custom TTS + Windows SAPI fallback, Quiz Voice vs. manual-advance Shadowing Mode, and read-only **WASAPI game audio auto-ducking**.
+- **Editorial & SAO Themes + Open Ecosystem**: Editorial (3×3 palette matrix + zero-bundle font manager) and SAO holographic themes; bundled **`playscholar-mcp`** (Claude Desktop / Cursor), encrypted **WebDAV sync**, **AnkiConnect** bridge, and `.apkg` / Markdown / CSV / JSON support.
 
 ---
 
@@ -146,7 +163,7 @@ PlayScholar operates strictly through documented, read-only or user-authorized W
 
 - **Zero Injection / Zero Hooks**: No DLL injection, no kernel drivers, no process memory reads, and no DirectX/Vulkan graphics hooks. Uses only external `WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW` windows, `PROCESS_QUERY_LIMITED_INFORMATION` foreground checks, global hotkeys, Raw Input, and read-only XInput polling. Online multiplayer profiles enforce `online_strict` mode and block all simulated keystrokes.
 - **SSRF-Hardened AI Proxy**: All model requests pass through Rust-side URL validation blocking loopback/private network probing, link-local metadata endpoints (`169.254.169.254`), and unsafe redirects.
-- **DPAPI Secret Encryption & Scrubbed Backups**: API keys and WebDAV credentials are encrypted locally via Windows **DPAPI** and automatically stripped from exported backups and cloud sync payloads.
+- **DPAPI Secret Encryption & Safe Backups**: API keys and WebDAV credentials are encrypted locally via Windows **DPAPI** and stripped from exported backups and cloud sync payloads; automatic local backups are created prior to major database migrations.
 - **Least-Privilege Window Capabilities**: Separate Tauri capability manifests isolate the `main` window from the `overlay` window, restricting the overlay strictly to IPC events, window dragging, and resizing.
 - **Usage Notes**:
   - Set games to **Borderless Windowed** mode for consistent topmost overlay rendering.
@@ -168,11 +185,23 @@ pnpm install
 pnpm tauri dev
 ```
 
-### Production Build
+### Test & Production Build
 ```bash
+pnpm typecheck
+pnpm test
+cargo test --manifest-path src-tauri/Cargo.toml
 pnpm build
 pnpm tauri build
 ```
+
+---
+
+## Release History
+
+- **v2.0.0** (Current): Mastery goals & anti-slacking engine, built-in Pomodoro timer, independent TODO list with pause/post-match game gates, achievements / companion pets / Scholar Codex packs / SSP desktop pet sync, Courseware & Card-Gen v2 (multi-column PDF, DOCX/MD/TXT, semantic chunking, MinerU/Docling/Marker/Mistral OCR presets, Card Quality Audit, I/II/III/IV trap MCQs), unified Vocab Mode & Wordbook Store, Focus Burst / Blitz / zero-flicker overlay, unified activity debrief, and pre-migration backups.
+- **v1.2.x**: SAO holographic theme, Smart Trigger & game profile enhancements, Manual Bridge, and sync improvements.
+- **v1.1.0**: Dual-layer Course → Learn/Review Deck isolation, Learn From Scratch dual-pane workbench, separate coverage heatmaps, overlay `<RichText>`, spotlight tours, and SQLite-persisted voice settings.
+- **v1.0.x**: Initial public release with zero-injection floating overlay, dual-track FSRS scheduling, Edge-TTS voice study, 2-stage zero-omission AI card generation, and `playscholar-mcp`.
 
 ---
 
