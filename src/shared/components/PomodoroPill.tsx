@@ -3,9 +3,28 @@ import { useEffect, useState, useRef } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { useTranslation } from "react-i18next";
-import { Timer } from "lucide-react";
-import { playSubtleChime } from "../audio/ttsEngine";
+import { Music, Pause, Play, SkipForward, Timer, Trash2, Upload, Volume2 } from "lucide-react";
 import { isTauriRuntime } from "../ipc/overlay";
+import {
+  BUILTIN_CHIMES,
+  deleteStoredAudioAsset,
+  ensureAudioUnlocked,
+  getBgmPlaybackState,
+  importAudioFile,
+  listStoredAudioAssets,
+  loadPomodoroAudioPrefs,
+  pauseStudyBgm,
+  playNextStudyBgm,
+  playPomodoroChime,
+  playStudyBgm,
+  savePomodoroAudioPrefs,
+  subscribeBgmPlaybackState,
+  subscribePomodoroAudioPrefs,
+  syncStudyBgmWithPomodoro,
+  type BgmPlaybackState,
+  type PomodoroAudioPrefs,
+  type StoredAudioMeta,
+} from "../audio/pomodoroAudio";
 interface Config {
   focus: number;
   short: number;
@@ -94,30 +113,76 @@ export function PomodoroPill({
   const [timer, set] = useState<Clock>();
   const [show] = useWidget("ps.time");
   const [draft, edit] = useState<Config>();
+  const [audioPrefs, setAudioPrefs] = useState<PomodoroAudioPrefs>(loadPomodoroAudioPrefs);
+  const [customChimes, setCustomChimes] = useState<StoredAudioMeta[]>([]);
+  const [bgmTracks, setBgmTracks] = useState<StoredAudioMeta[]>([]);
+  const [bgmState, setBgmState] = useState<BgmPlaybackState>(getBgmPlaybackState);
+  const [audioMsg, setAudioMsg] = useState("");
+  const chimeInputRef = useRef<HTMLInputElement>(null);
+  const bgmInputRef = useRef<HTMLInputElement>(null);
   const dialog = useRef<HTMLDialogElement>(null);
   const en = useTranslation().i18n.language.startsWith("en");
+
+  const refreshAudioLibrary = async () => {
+    try {
+      const [chimes, bgms] = await Promise.all([
+        listStoredAudioAssets("chime"),
+        listStoredAudioAssets("bgm"),
+      ]);
+      setCustomChimes(chimes);
+      setBgmTracks(bgms);
+    } catch {
+      // ignore IndexedDB errors in restricted environments
+    }
+  };
+
+  useEffect(() => {
+    if (hud) return;
+    ensureAudioUnlocked();
+    const unsubPrefs = subscribePomodoroAudioPrefs(setAudioPrefs);
+    const unsubBgm = subscribeBgmPlaybackState(setBgmState);
+    if (open) {
+      void refreshAudioLibrary();
+    }
+    return () => {
+      unsubPrefs();
+      unsubBgm();
+    };
+  }, [hud, open]);
+
   useEffect(() => {
     if (!isTauriRuntime() || (hud && !show)) return;
+    const isMainWindowOwner = !hud;
     const subs = [
-      listen<Clock>("playscholar://pomodoro-tick", (e) => set(e.payload)),
+      listen<Clock>("playscholar://pomodoro-tick", (e) => {
+        set(e.payload);
+        if (isMainWindowOwner) {
+          syncStudyBgmWithPomodoro(e.payload.phase, e.payload.running);
+        }
+      }),
     ];
     let timeout = 0;
-    if (!hud) {
+    if (isMainWindowOwner) {
       subs.push(
         listen<string>("playscholar://study-round", ({ payload }) => {
           showNotice(payload);
           clearTimeout(timeout);
           timeout = window.setTimeout(() => showNotice(""), 6500);
         }),
-      );
-      subs.push(
-        listen("playscholar://pomodoro-finished", () => playSubtleChime()),
+        listen("playscholar://pomodoro-finished", () => {
+          void playPomodoroChime({ dedupeMs: 1200 });
+        }),
         listen("playscholar://manual-resume", () =>
           alert(en ? "Resume the emulator manually." : "请手动恢复模拟器。"),
         ),
       );
     }
-    void command("get").then(set);
+    void command("get").then((clock) => {
+      set(clock);
+      if (isMainWindowOwner) {
+        syncStudyBgmWithPomodoro(clock.phase, clock.running);
+      }
+    });
     return () => {
       clearTimeout(timeout);
       subs.forEach((s) => void s.then((f) => f()));
@@ -299,6 +364,296 @@ export function PomodoroPill({
             </button>
           )}
         </div>
+
+        {/* Sound Effects & Study BGM */}
+        <details className="mt-4 rounded-lg border border-current/15 p-3 text-xs" open>
+          <summary className="flex cursor-pointer items-center justify-between font-medium">
+            <span className="flex items-center gap-1.5">
+              <Volume2 size={14} />
+              {en ? "Notification Sound & Study BGM" : "提示音与学习 BGM"}
+            </span>
+            {bgmState.playing && (
+              <span className="flex items-center gap-1 text-[11px] opacity-80">
+                <Music size={12} />
+                {en ? "BGM On" : "BGM 播放中"}
+              </span>
+            )}
+          </summary>
+
+          <div className="mt-3 space-y-3">
+            {/* Chime selection */}
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="opacity-80">{en ? "Alert chime" : "结束提示音"}</span>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    className="rounded border border-current/20 px-2 py-0.5 hover:bg-current/10"
+                    onClick={() => void playPomodoroChime()}
+                  >
+                    {en ? "Test" : "试听"}
+                  </button>
+                  <button
+                    type="button"
+                    className="flex items-center gap-1 rounded border border-current/20 px-2 py-0.5 hover:bg-current/10"
+                    onClick={() => chimeInputRef.current?.click()}
+                  >
+                    <Upload size={11} />
+                    {en ? "Import" : "导入音效"}
+                  </button>
+                  <input
+                    ref={chimeInputRef}
+                    type="file"
+                    accept="audio/*"
+                    className="hidden"
+                    onChange={async (e) => {
+                      const file = e.target.files?.[0];
+                      e.target.value = "";
+                      if (!file) return;
+                      try {
+                        const meta = await importAudioFile(file, "chime");
+                        await refreshAudioLibrary();
+                        savePomodoroAudioPrefs({ chimeId: meta.id });
+                        setAudioMsg(
+                          en ? `Imported chime: ${meta.name}` : `已导入提示音：${meta.name}`,
+                        );
+                        void playPomodoroChime({ chimeId: meta.id });
+                      } catch {
+                        setAudioMsg(en ? "Failed to import audio." : "导入音频失败。");
+                      }
+                    }}
+                  />
+                </div>
+              </div>
+
+              <div className="flex items-center gap-1.5">
+                <select
+                  className="min-w-0 flex-1 rounded border border-current/20 bg-transparent px-2 py-1"
+                  value={audioPrefs.chimeId}
+                  onChange={(e) => {
+                    const nextId = e.target.value;
+                    savePomodoroAudioPrefs({ chimeId: nextId });
+                    void playPomodoroChime({ chimeId: nextId });
+                  }}
+                >
+                  <optgroup label={en ? "Built-in Chimes" : "内置提示音"}>
+                    {BUILTIN_CHIMES.map((item) => (
+                      <option key={item.id} value={item.id}>
+                        {en ? item.en : item.zh}
+                      </option>
+                    ))}
+                  </optgroup>
+                  {customChimes.length > 0 && (
+                    <optgroup label={en ? "Imported Chimes" : "自定义导入"}>
+                      {customChimes.map((item) => (
+                        <option key={item.id} value={item.id}>
+                          {item.name}
+                        </option>
+                      ))}
+                    </optgroup>
+                  )}
+                </select>
+                {customChimes.some((x) => x.id === audioPrefs.chimeId) && (
+                  <button
+                    type="button"
+                    title={en ? "Delete imported chime" : "删除该自定义提示音"}
+                    className="rounded border border-current/20 p-1 hover:bg-current/10"
+                    onClick={async () => {
+                      await deleteStoredAudioAsset(audioPrefs.chimeId);
+                      await refreshAudioLibrary();
+                    }}
+                  >
+                    <Trash2 size={12} />
+                  </button>
+                )}
+              </div>
+
+              <label className="flex items-center gap-2 opacity-85">
+                <span className="w-16 shrink-0">{en ? "Volume" : "提示音量"}</span>
+                <input
+                  type="range"
+                  min={0.05}
+                  max={1}
+                  step={0.05}
+                  className="flex-1"
+                  value={audioPrefs.chimeVolume}
+                  onChange={(e) =>
+                    savePomodoroAudioPrefs({ chimeVolume: Number(e.target.value) })
+                  }
+                />
+                <span className="w-9 text-right tabular-nums">
+                  {Math.round(audioPrefs.chimeVolume * 100)}%
+                </span>
+              </label>
+            </div>
+
+            {/* Study BGM */}
+            <div className="space-y-1.5 border-t border-current/10 pt-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="flex items-center gap-1 opacity-80">
+                  <Music size={12} />
+                  {en ? "Study BGM" : "学习 BGM"}
+                </span>
+                <button
+                  type="button"
+                  className="flex items-center gap-1 rounded border border-current/20 px-2 py-0.5 hover:bg-current/10"
+                  onClick={() => bgmInputRef.current?.click()}
+                >
+                  <Upload size={11} />
+                  {en ? "Import BGM" : "导入 BGM"}
+                </button>
+                <input
+                  ref={bgmInputRef}
+                  type="file"
+                  accept="audio/*"
+                  multiple
+                  className="hidden"
+                  onChange={async (e) => {
+                    const files = Array.from(e.target.files ?? []);
+                    e.target.value = "";
+                    if (files.length === 0) return;
+                    try {
+                      let firstId = "";
+                      for (const f of files) {
+                        const meta = await importAudioFile(f, "bgm");
+                        if (!firstId) firstId = meta.id;
+                      }
+                      await refreshAudioLibrary();
+                      if (!audioPrefs.bgmId && firstId) {
+                        savePomodoroAudioPrefs({ bgmId: firstId });
+                      }
+                      setAudioMsg(
+                        en
+                          ? `Imported ${files.length} BGM track(s).`
+                          : `已导入 ${files.length} 首学习 BGM。`,
+                      );
+                    } catch {
+                      setAudioMsg(en ? "Failed to import BGM." : "导入 BGM 失败。");
+                    }
+                  }}
+                />
+              </div>
+
+              {bgmTracks.length === 0 ? (
+                <div className="opacity-65">
+                  {en
+                    ? "Import local MP3/WAV/OGG tracks for ambient study music."
+                    : "支持导入本地 MP3 / WAV / OGG / M4A 作为学习背景音乐（离线保存在本地）。"}
+                </div>
+              ) : (
+                <>
+                  <div className="flex items-center gap-1.5">
+                    <select
+                      className="min-w-0 flex-1 rounded border border-current/20 bg-transparent px-2 py-1"
+                      value={audioPrefs.bgmId}
+                      onChange={(e) => {
+                        const nextId = e.target.value;
+                        savePomodoroAudioPrefs({ bgmId: nextId });
+                        if (bgmState.playing && nextId) {
+                          void playStudyBgm(nextId);
+                        }
+                      }}
+                    >
+                      <option value="">{en ? "Select BGM track..." : "选择 BGM 曲目..."}</option>
+                      {bgmTracks.map((t) => (
+                        <option key={t.id} value={t.id}>
+                          {t.name}
+                        </option>
+                      ))}
+                    </select>
+                    <button
+                      type="button"
+                      title={bgmState.playing ? (en ? "Pause BGM" : "暂停 BGM") : en ? "Play BGM" : "播放 BGM"}
+                      className="rounded border border-current/20 p-1 hover:bg-current/10"
+                      onClick={() => {
+                        if (bgmState.playing) {
+                          pauseStudyBgm();
+                        } else {
+                          void playStudyBgm(audioPrefs.bgmId || bgmTracks[0]?.id);
+                        }
+                      }}
+                    >
+                      {bgmState.playing ? <Pause size={12} /> : <Play size={12} />}
+                    </button>
+                    {bgmTracks.length > 1 && (
+                      <button
+                        type="button"
+                        title={en ? "Next track" : "下一首"}
+                        className="rounded border border-current/20 p-1 hover:bg-current/10"
+                        onClick={() => void playNextStudyBgm()}
+                      >
+                        <SkipForward size={12} />
+                      </button>
+                    )}
+                    {audioPrefs.bgmId && (
+                      <button
+                        type="button"
+                        title={en ? "Delete selected BGM" : "删除当前 BGM"}
+                        className="rounded border border-current/20 p-1 hover:bg-current/10"
+                        onClick={async () => {
+                          await deleteStoredAudioAsset(audioPrefs.bgmId);
+                          await refreshAudioLibrary();
+                        }}
+                      >
+                        <Trash2 size={12} />
+                      </button>
+                    )}
+                  </div>
+
+                  <label className="flex items-center gap-2 opacity-85">
+                    <span className="w-16 shrink-0">{en ? "BGM Vol" : "BGM 音量"}</span>
+                    <input
+                      type="range"
+                      min={0}
+                      max={1}
+                      step={0.05}
+                      className="flex-1"
+                      value={audioPrefs.bgmVolume}
+                      onChange={(e) =>
+                        savePomodoroAudioPrefs({ bgmVolume: Number(e.target.value) })
+                      }
+                    />
+                    <span className="w-9 text-right tabular-nums">
+                      {Math.round(audioPrefs.bgmVolume * 100)}%
+                    </span>
+                  </label>
+
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <label className="flex items-center gap-1.5">
+                      <input
+                        type="checkbox"
+                        checked={audioPrefs.bgmAutoWithFocus}
+                        onChange={(e) =>
+                          savePomodoroAudioPrefs({ bgmAutoWithFocus: e.target.checked })
+                        }
+                      />
+                      {en ? "Auto-play during focus" : "专注自动播放，休息暂停"}
+                    </label>
+                    <button
+                      type="button"
+                      className="rounded border border-current/20 px-2 py-0.5 hover:bg-current/10"
+                      onClick={() =>
+                        savePomodoroAudioPrefs({
+                          bgmLoopMode: audioPrefs.bgmLoopMode === "single" ? "list" : "single",
+                        })
+                      }
+                    >
+                      {audioPrefs.bgmLoopMode === "single"
+                        ? en
+                          ? "Loop: Single"
+                          : "单曲循环"
+                        : en
+                          ? "Loop: Playlist"
+                          : "列表循环"}
+                    </button>
+                  </div>
+                </>
+              )}
+            </div>
+
+            {audioMsg && <div className="text-[11px] opacity-75">{audioMsg}</div>}
+          </div>
+        </details>
         {open && (
           <SessionHistory
             live={["free", "focus"].includes(timer.phase) ? timer.id : ""}

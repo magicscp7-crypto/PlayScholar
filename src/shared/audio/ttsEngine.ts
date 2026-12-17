@@ -313,18 +313,28 @@ export function stopAllSpeech(): void {
 export function playSubtleChime(): void {
   try {
     const ctx = new AudioContext();
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-    osc.type = "sine";
-    osc.frequency.value = 660;
-    gain.gain.value = 0.06;
-    osc.connect(gain);
-    gain.connect(ctx.destination);
-    osc.start();
-    osc.stop(ctx.currentTime + 0.09);
-    osc.onended = () => {
-      void ctx.close();
+    const startTone = () => {
+      const now = ctx.currentTime + 0.01;
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = "sine";
+      osc.frequency.setValueAtTime(784, now);
+      gain.gain.setValueAtTime(0.0001, now);
+      gain.gain.linearRampToValueAtTime(0.24, now + 0.015);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.24);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now);
+      osc.stop(now + 0.26);
+      osc.onended = () => {
+        void ctx.close();
+      };
     };
+    if (ctx.state === "suspended") {
+      void ctx.resume().then(startTone).catch(() => {});
+    } else {
+      startTone();
+    }
   } catch {
     // AudioContext blocked or unavailable
   }
