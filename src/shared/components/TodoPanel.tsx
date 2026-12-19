@@ -329,20 +329,11 @@ export function TaskGateOverlay() {
     const t = setInterval(() => void send("refresh"), 60000);
     return () => clearInterval(t);
   }, [g]);
-  if (!s?.visible || s.panicHidden) return null;
-  if (!g)
-    return s.gamepadStudyMode && s.autoPauseRemainingCards > 0 ? (
-      <button
-        className="absolute bottom-1 right-2 z-[210] rounded bg-zinc-900/90 px-2 text-xs text-white"
-        onClick={() => void send("exit")}
-      >
-        {en ? "Emergency exit" : "紧急退出"}
-      </button>
-    ) : null;
+  if (!s?.visible || s.panicHidden || !g) return null;
   return (
-    <aside className="absolute inset-x-2 bottom-1 z-[200] max-h-[45vh] overflow-auto rounded-lg border border-amber-200/40 bg-zinc-950/95 p-2 text-xs text-white">
-      <div className="flex justify-between gap-2">
-        <b>
+    <aside className="absolute inset-x-2 bottom-1.5 z-[200] max-h-[45vh] overflow-auto rounded-lg border border-amber-300/35 bg-zinc-950/92 p-2.5 text-xs text-zinc-100 shadow-xl backdrop-blur-md">
+      <div className="flex items-center justify-between gap-2">
+        <b className="font-medium text-amber-200">
           {g.source === "post"
             ? en
               ? "Match ended"
@@ -350,28 +341,37 @@ export function TaskGateOverlay() {
             : en
               ? "Paused"
               : "暂停待办"}{" "}
-          · {g.done}/{g.required}　Alt
+          · {g.done}/{g.required}
+          <span className="ml-1.5 text-[10px] font-normal text-zinc-400">Alt</span>
         </b>
-        {g.source === "pause" && (
-          <button onClick={() => void send("exit")}>
-            {en ? "Emergency exit" : "紧急退出"}
+        <div className="flex items-center gap-1.5">
+          {g.source === "pause" && (
+            <button
+              type="button"
+              className="rounded border border-white/15 px-2 py-0.5 text-[11px] text-zinc-300 transition hover:bg-white/10 hover:text-white"
+              onClick={() => void send("exit")}
+            >
+              {en ? "Exit pause" : "退出暂停"}
+            </button>
+          )}
+          <button
+            type="button"
+            className="rounded border border-white/15 px-2 py-0.5 text-[11px] text-zinc-300 transition hover:bg-white/10 hover:text-white"
+            onPointerDown={() => (hold.current = Date.now())}
+            onPointerUp={() => {
+              if (g.strength !== 2 || Date.now() - hold.current >= 1000)
+                void send("skip", { id: g.id });
+            }}
+          >
+            {g.strength === 2
+              ? en
+                ? "Hold 1s"
+                : "长按 1 秒跳过"
+              : en
+                ? "Skip"
+                : "跳过"}
           </button>
-        )}
-        <button
-          onPointerDown={() => (hold.current = Date.now())}
-          onPointerUp={() => {
-            if (g.strength !== 2 || Date.now() - hold.current >= 1000)
-              void send("skip", { id: g.id });
-          }}
-        >
-          {g.strength === 2
-            ? en
-              ? "Hold 1s"
-              : "长按 1 秒跳过"
-            : en
-              ? "Skip"
-              : "跳过"}
-        </button>
+        </div>
       </div>
       {tasks
         .filter((t) => g.ids.includes(t.id))

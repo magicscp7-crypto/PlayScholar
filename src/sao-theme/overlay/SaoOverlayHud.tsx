@@ -1,3 +1,4 @@
+import { invoke } from "@tauri-apps/api/core";
 import {StudyStrip} from "../../shared/study/Stats";
 import {GoalWidget} from "../../shared/goals/GoalWidget";
 import {PomodoroPill} from "../../shared/components/PomodoroPill";
@@ -165,9 +166,26 @@ export function SaoOverlayHud({
 
   const countdownBadge = overlay.gamepadStudyMode ? (
     <SaoBadge tone="gold" className="shrink-0">
-      {overlay.autoPauseRemainingCards > 0
-        ? t("overlayExtra.timedQuizRemaining", { count: overlay.autoPauseRemainingCards })
-        : t("overlayExtra.studyModeBadge")}
+      {overlay.autoPauseRemainingCards > 0 ? (
+        <span className="inline-flex items-center gap-1.5">
+          <span>
+            {t("overlayExtra.timedQuizRemaining", { count: overlay.autoPauseRemainingCards })}
+          </span>
+          <button
+            type="button"
+            title={isEn ? "End timed quiz early & resume" : "提前结束本轮定时答题并恢复"}
+            className="inline-flex h-3.5 w-3.5 items-center justify-center rounded-sm opacity-70 transition hover:bg-white/15 hover:opacity-100"
+            onClick={(e) => {
+              e.stopPropagation();
+              void invoke("todo_command", { op: "exit", value: {} });
+            }}
+          >
+            ×
+          </button>
+        </span>
+      ) : (
+        t("overlayExtra.studyModeBadge")
+      )}
     </SaoBadge>
   ) : overlay.activeSafetyTier === "offline_emulator" &&
     overlay.autoPauseCountdownSec !== null ? (
@@ -308,7 +326,7 @@ export function SaoOverlayHud({
                 {onToggleFocusBurst && (
                   <SaoActionBtn
                     size="sm"
-                    variant={focusBurstActive ? "gold" : "default"}
+                    variant="default"
                     onClick={onToggleFocusBurst}
                     title={isEn ? "Toggle Focus Burst (Alt+F)" : "开关脉冲专注模式 (Alt+F)"}
                   >

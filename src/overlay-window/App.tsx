@@ -3148,6 +3148,23 @@ export function OverlayApp() {
                       })
                     : t("overlayExtra.studyModeBadge")}
                 </span>
+                {overlay.autoPauseRemainingCards > 0 && (
+                  <button
+                    type="button"
+                    title={t("overlayExtra.exitTimedQuiz", {
+                      defaultValue: "提前结束本轮定时答题并恢复",
+                    })}
+                    className="ml-0.5 inline-flex h-3.5 w-3.5 items-center justify-center rounded-sm opacity-70 transition hover:bg-white/15 hover:opacity-100"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      void import("@tauri-apps/api/core").then(({ invoke }) =>
+                        invoke("todo_command", { op: "exit", value: {} }),
+                      );
+                    }}
+                  >
+                    ×
+                  </button>
+                )}
               </span>
             ) : (
               overlay.activeSafetyTier === "offline_emulator" &&
